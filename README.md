@@ -5,4 +5,4 @@ RapidsSE is an exploration project under RapidsDB.  It aims to build a very larg
 storage engine, with Nested SQL support, and adopted a distributed extension of Unix pipe filter model as its core architecture style which
 has successfully patented in US.
 
-For further information contact dowson.liu@boraydata.com
+For further information contact rocepool1@outlook.com
