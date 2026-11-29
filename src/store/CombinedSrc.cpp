@@ -3,6 +3,7 @@
 /* CombinedSrc.cpp -- Combined source                                         */
 /*============================================================================*/
 
+#include <map>
 #include <string>
 #include <cstring>
 #include <vector>
@@ -95,6 +96,7 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
   bool bHasIndexInflate = false;
 	bool bHasOrdAgg = false;
   char* azPruneStart = nullptr;   // start of a table-scan inflate whose columns may be pruned
+  char* azHandlerStart = nullptr; // the table-buffer handler being made
   i8 iPruneEnd = -1;              // sketch that ends the consumers of the inflated row
   std::vector<char*> vJoinPrune;  // starts of index joins whose unread columns may be skipped
   bool bStageGbyAgg = false;      // the stage has a group by (its EOS emits the groups)
@@ -175,15 +177,22 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
 
         // - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
         // initialize the indexJoin
-        if (pOpSketch->m_pIndexDef->eKeyKind() == KE_INT)
+        if (pOpSketch->m_pIndexDef->eKeyKind() == KE_INT) {
+          char* azInit = m_azCodeCrs;
           vAppendCodeFragment(pOpSketch, "vIndexJoinIntKey"_Stz, pOperatorFile);
+          vJoinHashAttach(pOpSketch, azInit);
+        }
         else
           vAppendCodeFragment(pOpSketch, "vIndexJoinGenKey"_Stz, pOperatorFile);
 
         // - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
         // generate expressions for null check
         if (pOpSketch->m_pNullStack->nValues()) {
+            char* azNullCheck = m_azCodeCrs;
             vAppendCodeFragment(pOpSketch, "vNullCheck"_Stz);
+            // NOT EXISTS: a row whose key is NULL has no match and goes on
+            if (pOpSketch->m_bNullPasses)
+              vNullPasses(pOpSketch, azNullCheck);
         }
 
         // - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -502,7 +511,11 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
         
         // - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
         // new INDEXBUFFER handler
+        azHandlerStart = m_azCodeCrs;
         vAppendFunctionHeader(pOpSketch, eCurrentHandler, pStencil->szStageNm(), bHasIndexInflate);
+        // a stream of replicated tables only: read in the first partition
+        if (pOpSketch->m_bScanOnce)
+          vScanOnce(azHandlerStart);
 
         // - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
         // operator stub
@@ -568,8 +581,11 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
 
         // - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
         // initialize with key kind
-        if (pOpSketch->m_pIndexDef->eKeyKind() == KE_INT)
+        if (pOpSketch->m_pIndexDef->eKeyKind() == KE_INT) {
+          char* azInit = m_azCodeCrs;
           vAppendCodeFragment(pOpSketch, "vIndexJoinIntKey"_Stz, pOperatorFile);
+          vJoinHashAttach(pOpSketch, azInit);
+        }
         else
           vAppendCodeFragment(pOpSketch, "vIndexJoinGenKey"_Stz, pOperatorFile);
 
@@ -705,11 +721,16 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
 
         // - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
         // new CRWBUFFER handler
+        azHandlerStart = m_azCodeCrs;
         vAppendFunctionHeader(pOpSketch, eCurrentHandler, pStencil->szStageNm(), bHasIndexInflate);
 
         // - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
         // operator stub
         vAppendCodeFragment(pOpSketch, "vOperatorStub"_Stz);
+
+        // a stream of replicated tables only: read in the first partition
+        if (pOpSketch->m_bScanOnce)
+          vScanOnce(azHandlerStart);
 
         // - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
         // append to-stencil
@@ -1166,6 +1187,70 @@ bool CombinedSrc::bHashJoinEligible(Stencil* pStencil, i8 iOpSketch, eHK eHandle
       return false;
   }
   return true;
+}
+
+// An index join on one integer key takes the ranges of its keys from the join
+// hash of the index (IndexTree.cpp, JoinHash) when the index has one: the
+// stage asks for it once, behind the lookup of the index in the join's
+// initialisation (from azInit). Not a cross join, which reads every entry.
+// Job tag /optimiser_off_join_hash: the index, or the scanning hash join.
+void CombinedSrc::vJoinHashAttach(OpSketch* pOpSketch, char* azInit)
+{
+  _precondition_(_ADDRESS_,_MAGIC_,CN_COMBINEDSRC,_FOOTER_);
+
+  if (pOpSketch->m_bCrossJoin || pOpSketch->m_pIndexDef->nColumns() != 1 ||
+      AM::JOB::bHasTag("<optimiser_off_join_hash>"_Stz) || AM::JOB::bHasTag("<optimiser_off_all>"_Stz))
+    return;
+  char* azFind = strstr(azInit, "m_fp_vExtern_IndexFind(&");
+  if (! azFind)
+    return;
+  char* azInfo = azFind + strlen("m_fp_vExtern_IndexFind(");
+  char* azComma = strchr(azInfo, ',');
+  char* azEol = strchr(azFind, '\n');
+  if (! azComma || ! azEol || azComma > azEol)
+    return;
+  std::string sCall = "    vExtern_JoinHashAttach(" + std::string(azInfo, azComma - azInfo) + ");\n";
+  vInsertText(azEol + 1, sCall.c_str());
+}
+
+// A scan of a replicated table whose stream meets no inner join to a
+// partitioned table before it leaves the partitions is read in the first
+// partition of the grid only (Card_Deck::vMarkReplicatedScanOnce): the
+// handler that starts at azHandler returns at once in the others. (A
+// replicated table's buffers carry partition 0 in every partition: the
+// partition of the running operator decides.)
+void CombinedSrc::vScanOnce(char* azHandler)
+{
+  _precondition_(_ADDRESS_,_MAGIC_,CN_COMBINEDSRC,_FOOTER_);
+
+  char* azBody = azHandler ? strstr(azHandler, "(struct Dynamic_T* aDynamicT) {\n") : nullptr;
+  RASSERT(azBody);
+  azBody = strchr(azBody, '\n') + 1;
+  vInsertText(azBody, "\n  if (aDynamicT->m_iOpLglPtn != 0)\n"
+                      "    return 1;\n");
+}
+
+// The NULL check of an anti join (from azNullCheck) drops the row whose key
+// is NULL. For NOT EXISTS (OpSketch::m_bNullPasses) the row has no match and
+// passes: it goes to the operator after the join.
+void CombinedSrc::vNullPasses(OpSketch* pOpSketch, char* azNullCheck)
+{
+  _precondition_(_ADDRESS_,_MAGIC_,CN_COMBINEDSRC,_FOOTER_);
+
+  static const char* szDrop = "aDynamicT->m_bProcessRow = false;\n";
+  char* azDrop = strstr(azNullCheck, szDrop);
+  RASSERT(azDrop);
+  char* azGoto = strstr(azDrop, "goto ");
+  char* azEnd = azGoto ? strchr(azGoto, ';') : nullptr;
+  RASSERT(azEnd && azEnd < m_azCodeCrs);
+  std::string sTail(azEnd);
+  std::string sNew = std::string("aDynamicT->m_bProcessRow = true;\n") +
+                     std::string(azDrop + strlen(szDrop), azGoto - azDrop - strlen(szDrop)) +
+                     "goto " + pOpSketch->m_sLabelNext.azChar();
+  m_azCodeCrs = azDrop;
+  *m_azCodeCrs = '\0';
+  vAppendText(sNew.c_str());
+  vAppendText(sTail.c_str());
 }
 
 // insert text at a place in the code already generated
@@ -2011,6 +2096,188 @@ void CombinedSrc::vGbyKeyCache(void)
 /* Without the cache for a buffer the handler runs as before. Job tag         */
 /* /optimiser_off_vec_filter: as before.                                      */
 /*----------------------------------------------------------------------------*/
+/*----------------------------------------------------------------------------*/
+/* A join constraint that reads the joined row only, from the column cache     */
+/* (the cells loaded from aaCcJ), is evaluated a buffer at a time.             */
+/*                                                                            */
+/* TPC-H Q13 joins each customer with its orders and tests                    */
+/* o_comment NOT LIKE '%special%requests%' on every joined row. The rows come */
+/* in the order of the customers, so each comment was a cache miss and the   */
+/* match ran on it in isolation: 200 ms of the stage's 313 (local, four      */
+/* partitions), where a scan of all orders with the same test takes 35. Now  */
+/* the first time a row of a buffer is joined, a generated function          */
+/* (vJoinPred_<stage>_<n>) evaluates the constraint for every row of that     */
+/* buffer in storage order, from the cached columns, into a byte per row     */
+/* that the column cache keeps with the buffer's snapshot                    */
+/* (aExtern_ColCacheJoinPred, keyed by a hash of the function). The join     */
+/* reads the byte. A row whose test raised an error (byte 2), a buffer that   */
+/* is not cached, or no slot left: the constraint as before.                  */
+/* Job tag /optimiser_off_join_pred.                                          */
+/*----------------------------------------------------------------------------*/
+void CombinedSrc::vJoinPred(void)
+{
+  _precondition_(_ADDRESS_,_MAGIC_,CN_COMBINEDSRC,_FOOTER_);
+
+  if (AM::JOB::bHasTag("<optimiser_off_join_pred>"_Stz) || AM::JOB::bHasTag("<optimiser_off_all>"_Stz))
+    return;
+
+  // the handler
+  char* azHandler = nullptr;
+  for (char* a = m_azCodeCrs - 16; a > m_caCode; a--)
+    if ((strncmp(a, "int iPdsRowHandler_", 19) == 0 || strncmp(a, "int iRowHandler_", 16) == 0 ||
+         strncmp(a, "int iCrwHandler_", 16) == 0) && a[-1] == '\n') {
+      azHandler = a;
+      break;
+    }
+  if (! azHandler)
+    return;
+  // (the HAVING rewrite keeps offsets into this handler: leave it alone)
+  if (m_iHgBefore >= azHandler - m_caCode || m_iHgInside >= azHandler - m_caCode)
+    return;
+  std::string sCode(azHandler, m_azCodeCrs - azHandler);
+  size_t pName = sCode.find(' ') + 1;
+  size_t pParen = sCode.find('(');
+  std::string sStage = sCode.substr(pName, pParen - pName);
+  for (char& c : sStage)
+    if (! isalnum((unsigned char) c))
+      c = '_';
+
+  static const std::string sCcj = "    i8** aaCcJ = (i8**)aDynamicT->m_fp_aExtern_ColCacheJoin(iIndexBuffer, iIndexItem, (u8)";
+  static const std::string sJc  = "  // join constraint\n\tszStrArea = aDynamicT->m_xRowInfoTJ[0].m_acStrArea;\n";
+  static const std::string sAsg = "    _ASSIGN(bFilterResult)\n";
+  std::string sFuns;
+  int nDone = 0;
+  size_t pFrom = 0;
+  for (;;) {
+    // a join's column cache block, then its constraint
+    size_t pC = sCode.find(sCcj, pFrom);
+    if (pC == std::string::npos)
+      break;
+    pFrom = pC + sCcj.size();
+    size_t pNextC = sCode.find(sCcj, pFrom);
+    size_t pJ = sCode.find(sJc, pFrom);
+    if (pJ == std::string::npos || (pNextC != std::string::npos && pJ > pNextC))
+      continue;
+    // the cells loaded: "      pSR_TJ_<n>->C..._X.m_iAsI8 = aaCcJ[k][iIndexItem];"
+    std::map<std::string, int> oCellCol;
+    size_t pLoad = sCode.find('\n', pC) + 1;
+    size_t pLoadEnd = sCode.find("      goto L_CcJoinRet", pLoad);
+    if (pLoadEnd == std::string::npos || pLoadEnd > pJ)
+      continue;
+    for (size_t a = pLoad; a < pLoadEnd; ) {
+      size_t b = sCode.find('\n', a);
+      std::string sLine = sCode.substr(a, b - a);
+      a = b + 1;
+      size_t q = sLine.find(" = aaCcJ[");
+      size_t f = sLine.find_first_not_of(' ');
+      if (q == std::string::npos || f == std::string::npos)
+        continue;
+      oCellCol[sLine.substr(f, q - f)] = atoi(sLine.c_str() + q + 9);
+    }
+    if (oCellCol.empty())
+      continue;
+    // the constraint: macros only, up to the assignment
+    size_t pM = pJ + sJc.size();
+    size_t pA = sCode.find(sAsg, pM);
+    if (pA == std::string::npos || (pNextC != std::string::npos && pA > pNextC))
+      continue;
+    std::string sMacros = sCode.substr(pM, pA - pM);
+    bool bOk = true;
+    u8 uMask = 0;
+    std::string sBody;
+    for (size_t a = 0; a < sMacros.size() && bOk; ) {
+      size_t b = sMacros.find('\n', a);
+      std::string sLine = sMacros.substr(a, b - a);
+      a = b + 1;
+      size_t f = sLine.find_first_not_of(" \t");
+      if (f == std::string::npos)
+        continue;
+      if (sLine[f] != '_' || sLine.find("ALLOC") != std::string::npos || sLine.find("szStrArea") != std::string::npos ||
+          sLine.find("pSR_IT_") != std::string::npos || sLine.find("pSR_PT_") != std::string::npos ||
+          sLine.find("pSR_TO_") != std::string::npos || sLine.find("_CELL_ADDRESS") != std::string::npos) {
+        bOk = false;
+        break;
+      }
+      // cells of the joined row: from the cached columns of the buffer
+      for (size_t c = sLine.find("pSR_TJ_"); c != std::string::npos; c = sLine.find("pSR_TJ_", c)) {
+        size_t e = sLine.find(".m_iAsI8", c);
+        if (e == std::string::npos) { bOk = false; break; }
+        std::string sCell = sLine.substr(c, e + 8 - c);
+        auto it = oCellCol.find(sCell);
+        if (it == oCellCol.end()) { bOk = false; break; }
+        uMask |= (u8) 1 << it->second;
+        std::string sNew = "aaCcJ[" + std::to_string(it->second) + "][i_JpRow]";
+        sLine.replace(c, sCell.size(), sNew);
+        c += sNew.size();
+      }
+      // nothing else of the handler's state
+      if (bOk && sLine.find("aDynamicT->") != std::string::npos &&
+          sLine.find("(aDynamicT->m_iErrorCode)") == std::string::npos)
+        bOk = false;
+      sBody += "    " + sLine.substr(f) + "\n";
+    }
+    if (! bOk || ! uMask)
+      continue;
+
+    // the function and its id (a hash of its text)
+    std::string sFun = "vJoinPred_" + sStage + "_" + std::to_string(nDone);
+    u8 uId = 1469598103934665603ull;
+    for (char c : sBody)
+      uId = (uId ^ (unsigned char) c) * 1099511628211ull;
+    uId = (uId ^ uMask) * 1099511628211ull;
+    if (uId == 0)
+      uId = 1;
+    sFuns += "/* join constraint of " + sStage + " over the cached columns of a buffer, in storage order\n"
+             "   (CombinedSrc::vJoinPred): a byte a row, 1 pass, 0 fail, 2 to test in the join */\n"
+             "static void " + sFun + "(struct Dynamic_T* aDynamicT, i8** aaCcJ, i8 nJpRows, unsigned char* abJp) __attribute__((noinline));\n"
+             "static void " + sFun + "(struct Dynamic_T* aDynamicT, i8** aaCcJ, i8 nJpRows, unsigned char* abJp)\n{\n"
+             "  #include \"../src/store/Fragments/vFLAT_FunctionLocals.h\"\n"
+             "  i8 aJpW[64];\n  i8 i_JpRow;\n  i8 iJpError = aDynamicT->m_iErrorCode;\n"
+             "  for (i_JpRow = 0; i_JpRow < nJpRows; i_JpRow++) {\n"
+             "    paW = aJpW;\n" + sBody +
+             "    bFilterResult = *(--paW);\n"
+             "    if (aDynamicT->m_iErrorCode != (i8)EC_NONE) {\n"
+             "      aDynamicT->m_iErrorCode = (i8)EC_NONE;\n"
+             "      abJp[i_JpRow] = 2;\n    }\n"
+             "    else\n"
+             "      abJp[i_JpRow] = (bFilterResult && bFilterResult != C_DATUM_NULL) ? 1 : 0;\n"
+             "  }\n  aDynamicT->m_iErrorCode = iJpError;\n}\n\n";
+    char szId[32];
+    snprintf(szId, sizeof szId, "0x%llxULL", (unsigned long long) uId);
+    std::string sLabel = "L_JpDone_" + sStage + "_" + std::to_string(nDone);
+    std::string sFast =
+      "  {\n"
+      "    i8** aaCcJ = (i8**)aDynamicT->m_fp_aExtern_ColCacheJoin(iIndexBuffer, iIndexItem, (u8)" + std::to_string(uMask) + "ULL);\n"
+      "    i8 nJpRows = 0;\n"
+      "    unsigned char* abJp = aaCcJ ? aExtern_ColCacheJoinPred(iIndexBuffer, " + szId + ", &nJpRows) : 0;\n"
+      "    if (abJp) {\n"
+      "      if (__atomic_load_n(&abJp[nJpRows], __ATOMIC_ACQUIRE) == 0) {\n"
+      "        " + sFun + "(aDynamicT, aaCcJ, nJpRows, abJp);\n"
+      "        __atomic_store_n(&abJp[nJpRows], 1, __ATOMIC_RELEASE);\n"
+      "      }\n"
+      "      if (abJp[iIndexItem] != 2) {\n"
+      "        bFilterResult = abJp[iIndexItem];\n"
+      "        goto " + sLabel + ";\n"
+      "      }\n"
+      "    }\n"
+      "  }\n";
+    // into the handler: the fast path in front of the macros, the label
+    // behind the assignment (later position first)
+    size_t pAfter = pA + sAsg.size();
+    sCode.insert(pAfter, "  " + sLabel + ":;\n");
+    sCode.insert(pM, sFast);
+    pFrom = pAfter + sFast.size();
+    nDone++;
+  }
+  if (! nDone)
+    return;
+
+  m_azCodeCrs = azHandler;
+  *m_azCodeCrs = '\0';
+  vAppendText(sFuns.c_str());
+  vAppendText(sCode.c_str());
+}
+
 void CombinedSrc::vVecFilter(void)
 {
   _precondition_(_ADDRESS_,_MAGIC_,CN_COMBINEDSRC,_FOOTER_);
@@ -2948,6 +3215,9 @@ void CombinedSrc::vAppendFunctionFooter(OpSketch* pOpSketch, eHK eHandlerKind, b
   // vectorized filter of a columnar scan (see vVecFilter)
   if (eHandlerKind == HK_CRWBUFFER && ! bHasOrdAgg)
     vVecFilter();
+  // join constraints on the cached columns of the joined row, per buffer
+  if (eHandlerKind == HK_CRWBUFFER || eHandlerKind == HK_PDSROWBUFFER || eHandlerKind == HK_ROWBUFFER)
+    vJoinPred();
 
   s16KB sCode;
   bool bExtracted;
