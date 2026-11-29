@@ -311,7 +311,18 @@ extern "C" i8 iExtern_ColCache(void* aDynamic, u8 uColMask)
 // buffers would otherwise decode whole buffers for them.
 namespace {
 
+  // the results of a join constraint for the rows of a buffer (generated
+  // vJoinPred_*, CombinedSrc::vJoinPred): a byte a row and one more, set when
+  // they are all in
+  struct JoinPred {
+    u8 uId;
+    unsigned char ab[1];
+  };
+  const int C_JOIN_PREDS = 4;
+
   struct JoinSnap {
+    ~JoinSnap() { for (auto& r : apPred) free(r.load()); }
+    std::atomic<JoinPred*> apPred[C_JOIN_PREDS] = {};
     std::atomic<i8> nTouch{0};    // pending: rows asked for so far
     i8    iEpoch = 0;
     i8    nHeads = 0;
@@ -513,3 +524,37 @@ extern "C" void* aExtern_ColCacheJoin(i8 iBuffer, i8 iItem, u8 uMask)
 /*============================================================================*/
 /* end                                                                        */
 /*============================================================================*/
+
+// The bytes of a join constraint for the rows of a CRW buffer (see JoinPred):
+// kept with the buffer's snapshot, made empty the first time a constraint
+// asks; *pnRows the rows. nullptr: no snapshot, or no slot left.
+extern "C" unsigned char* aExtern_ColCacheJoinPred(i8 iBuffer, u8 uPredId, i8* pnRows)
+{
+  u8 uBuffer = (u8)iBuffer;
+  if (uBuffer >> 32)
+    return nullptr;
+  std::atomic<JoinSnap*>* aPage = g_aapJoinTab[uBuffer >> C_JOIN_PAGE_BITS].load(std::memory_order_acquire);
+  JoinSnap* pSnap = aPage ? aPage[uBuffer & (((u8)1 << C_JOIN_PAGE_BITS) - 1)].load(std::memory_order_acquire)
+                          : nullptr;
+  if (! pSnap || pSnap->uMask == 0 || pSnap->iEpoch != g_iColCacheEpoch.load(std::memory_order_relaxed))
+    return nullptr;
+  *pnRows = pSnap->nHeads;
+  for (int i = 0; i < C_JOIN_PREDS; i++) {
+    JoinPred* p = pSnap->apPred[i].load(std::memory_order_acquire);
+    if (p && p->uId == uPredId)
+      return p->ab;
+    if (! p) {
+      JoinPred* pNew = (JoinPred*) calloc(1, sizeof(JoinPred) + (size_t) pSnap->nHeads + 1);
+      if (! pNew)
+        return nullptr;
+      pNew->uId = uPredId;
+      JoinPred* pNull = nullptr;
+      if (pSnap->apPred[i].compare_exchange_strong(pNull, pNew, std::memory_order_acq_rel))
+        return pNew->ab;
+      free(pNew);
+      if (pNull->uId == uPredId)
+        return pNull->ab;
+    }
+  }
+  return nullptr;
+}

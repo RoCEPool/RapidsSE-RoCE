@@ -68,6 +68,28 @@ that A stores with a plain assignment.
 
 Job tag `/optimiser_off_eos_filter`: as before.
 
+## Join constraints a buffer at a time
+
+A join constraint that reads only the joined row (TPC-H Q13:
+`o_comment NOT LIKE '%special%requests%'` in the ON of the outer join) was
+tested on every joined row, in the order of the arriving rows: each comment
+was a cache miss, and the stage spent 200 of its 313 ms (local, four
+partitions) there, where a scan of all orders with the same test takes 35.
+
+`CombinedSrc::vJoinPred` moves such a constraint, when all its cells come from
+the column cache of the joined buffer, into a generated function
+`vJoinPred_<stage>_<n>`. The first time a row of a buffer is joined, it
+evaluates the constraint for every row of the buffer in storage order into one
+byte per row; the column cache keeps the bytes with the buffer's snapshot
+(`aExtern_ColCacheJoinPred`, keyed by a hash of the function, four slots per
+buffer), so they are dropped with the snapshot when the table changes. The
+join reads the byte. A row whose test raised an error, a buffer that is not
+cached, or no slot left: the constraint runs as before.
+
+Q13 local, four partitions: execute 201 to 123 ms.
+
+Job tag `/optimiser_off_join_pred`: as before.
+
 ## What was tried and dropped
 
 - Keeping the groups of an integer key as ascending runs instead of in the
@@ -85,4 +107,5 @@ Job tag `/optimiser_off_eos_filter`: as before.
 ## Test
 
 `seth/tests/tests1N4P/Regression/execStage.test` runs each case with and
-without its job tag.
+without its job tag; `Regression/joinPred.test` does the same for the join
+constraints, before and after rows are loaded.
