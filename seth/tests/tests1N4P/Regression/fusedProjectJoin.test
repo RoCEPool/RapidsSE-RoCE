@@ -1,0 +1,70 @@
+/*----------------------------------------------------------------------------*/
+/* fusedProjectJoin.test -- an index join with its project fused into it      */
+/*----------------------------------------------------------------------------*/
+
+// The project behind an index join stays in the stage of the join and is
+// fused into it. Its emit then holds injected columns next to the arriving
+// ones, and an injected column can have the name of an arriving column (d.k
+// and f.k below). The arriving f.k was taken as propagated into the emitted
+// d.k, and the join failed its column count (Stencil::pSketchIndexJoin,
+// "Error: EC_NONE"). Each query also runs with /optimiser_off_join_project.
+
+create table ${testName2}_d (k integer not null, name varchar(20));
+success
+create index ${testName2}_d_Ix on ${testName2}_d (k);
+affected: 0
+create table ${testName2}_f (id integer not null, k integer, v integer);
+success
+create index ${testName2}_f_Ix on ${testName2}_f (k);
+affected: 0
+load ${testName2}_d "../DATA/JoinHash/d1.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_f "../DATA/JoinHash/f1.tbl" <field_delimiter> = "|";
+success
+
+select d.k, f.id from ${testName2}_d d, ${testName2}_f f where d.k = f.k and f.v <> 110 order by d.k, f.id;
+rows: (1, 10)
+      (2, 12)
+      (5, 15)
+
+/optimiser_off_join_project
+select d.k, f.id from ${testName2}_d d, ${testName2}_f f where d.k = f.k and f.v <> 110 order by d.k, f.id;
+rows: (1, 10)
+      (2, 12)
+      (5, 15)
+
+select f.k, f.id, d.name from ${testName2}_f f, ${testName2}_d d where d.k = f.k and d.name <> 'two' order by f.id;
+rows: (1, 10, 'one')
+      (1, 11, 'one')
+      (5, 15, 'five')
+
+/optimiser_off_join_project
+select f.k, f.id, d.name from ${testName2}_f f, ${testName2}_d d where d.k = f.k and d.name <> 'two' order by f.id;
+rows: (1, 10, 'one')
+      (1, 11, 'one')
+      (5, 15, 'five')
+
+select d.k, f.k, f.id from ${testName2}_d d, ${testName2}_f f where d.k = f.k and f.id > 11 order by f.id;
+rows: (2, 2, 12)
+      (5, 5, 15)
+
+/optimiser_off_join_project
+select d.k, f.k, f.id from ${testName2}_d d, ${testName2}_f f where d.k = f.k and f.id > 11 order by f.id;
+rows: (2, 2, 12)
+      (5, 5, 15)
+
+select f.id, f.k, d.k, d.name from ${testName2}_f f, ${testName2}_d d where d.k = f.k and f.v > 100 order by f.id;
+rows: (11, 1, 1, 'one')
+      (12, 2, 2, 'two')
+      (15, 5, 5, 'five')
+
+/optimiser_off_join_project
+select f.id, f.k, d.k, d.name from ${testName2}_f f, ${testName2}_d d where d.k = f.k and f.v > 100 order by f.id;
+rows: (11, 1, 1, 'one')
+      (12, 2, 2, 'two')
+      (15, 5, 5, 'five')
+
+drop table ${testName2}_f;
+success
+drop table ${testName2}_d;
+success
