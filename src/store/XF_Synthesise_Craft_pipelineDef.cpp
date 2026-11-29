@@ -646,6 +646,54 @@ void XF_Synthesise_Craft_pipelineDef::vCraftColPpg(void)
 }
 
 /*----------------------------------------------------------------------------*/
+/* true when two columns read different table columns ($t.c)                  */
+/*----------------------------------------------------------------------------*/
+// An emitted column found by name is an arriving column only when both read
+// the same table column. With the project fused into an index join the emit
+// also holds the injected columns, and one of them can have the name of an
+// arriving column, or its itemised name (C0_k): in "select d.k, f.id from d,
+// f where d.k = f.k and f.v <> 110" the arriving f.k was taken as propagated
+// into the emitted d.k, and the join failed its column count; in "select d.k,
+// f.k, f.id ..." f.k came out as 0.
+static bool bOtherTblCol(Card_Expr* p_expr_a, Card_Expr* p_expr_e)
+{
+  if (! p_expr_a->bIsScalarCol() || ! p_expr_e->bIsScalarCol())
+    return false;
+  Symbol* pSym_a = p_expr_a->pGet_term0()->pSymbol();
+  Symbol* pSym_e = p_expr_e->pGet_term0()->pSymbol();
+  return pSym_a->bHasFacet(SF_TBL_COL) && pSym_e->bHasFacet(SF_TBL_COL) &&
+         ! pSym_a->szFacet(SF_TBL_COL)->bSame(pSym_e->szFacet(SF_TBL_COL));
+}
+
+/*----------------------------------------------------------------------------*/
+/* the one emitted column that reads the table column of an arriving column   */
+/*----------------------------------------------------------------------------*/
+// For the case above when the column found by name was another one: in
+// "select d.k, f.k ... where d.k = f.k" the arriving f.k is the emitted f.k.
+static Card_Expr* pFind_sameTblCol(Card_Emit* p_emit, Card_Expr* p_expr_a)
+{
+  if (! p_expr_a->bIsScalarCol())
+    return nullptr;
+  Symbol* pSym_term_a = p_expr_a->pGet_term0()->pSymbol();
+  if (! pSym_term_a->bHasFacet(SF_TBL_COL))
+    return nullptr;
+  Stz* szTblCol_a = pSym_term_a->szFacet(SF_TBL_COL);
+  Card_Expr* p_found = nullptr;
+  for (Kid xEmit(p_emit); xEmit.bEach(CK_EXPR); /**/) {
+    Card_Expr* p_expr_x = xEmit.p_expr();
+    if (! p_expr_x->bIsScalarCol())
+      continue;
+    Symbol* pSym_term_x = p_expr_x->pGet_term0()->pSymbol();
+    if (! pSym_term_x->bHasFacet(SF_TBL_COL) || ! pSym_term_x->szFacet(SF_TBL_COL)->bSame(szTblCol_a))
+      continue;
+    if (p_found)
+      return nullptr;     // emitted twice: not this rule
+    p_found = p_expr_x;
+  }
+  return p_found;
+}
+
+/*----------------------------------------------------------------------------*/
 /* craft the columns propagated for given card                                */
 /*----------------------------------------------------------------------------*/
 void XF_Synthesise_Craft_pipelineDef::vCraftColPpg(ColPpg* pColPpg, Card *pSubCard)
@@ -709,7 +757,8 @@ void XF_Synthesise_Craft_pipelineDef::vCraftColPpg(ColPpg* pColPpg, Card *pSubCa
         bSym_term_a_Is_tblCol_only = true;
       }
 
-      if (bSym_term_a_Is_tblCol_only && (p_expr_e = p_emit->pFind_expr(pSym_term_a))) {
+      if (bSym_term_a_Is_tblCol_only && (p_expr_e = p_emit->pFind_expr(pSym_term_a)) &&
+          ! bOtherTblCol(p_expr_a, p_expr_e)) {
         pSym_In_a = pSym_term_a;
       }
 //      else
@@ -717,11 +766,17 @@ void XF_Synthesise_Craft_pipelineDef::vCraftColPpg(ColPpg* pColPpg, Card *pSubCa
 //        pSym_In_a = pSym_expr_a;
 //      }
       else
-      if ((p_expr_e = p_emit->pFind_expr(SF_ITM_COL,pSym_expr_a))) {
+      if ((p_expr_e = p_emit->pFind_expr(SF_ITM_COL,pSym_expr_a)) &&
+          ! bOtherTblCol(p_expr_a, p_expr_e)) {
         pSym_In_a = pSym_expr_a;
       }
       else
-      if ((p_expr_e = p_emit->pFind_expr_ignoring(pSym_expr_a, SF_EXP_COL))) {
+      if ((p_expr_e = p_emit->pFind_expr_ignoring(pSym_expr_a, SF_EXP_COL)) &&
+          ! bOtherTblCol(p_expr_a, p_expr_e)) {
+        pSym_In_a = pSym_expr_a;
+      }
+      else
+      if ((p_expr_e = pFind_sameTblCol(p_emit, p_expr_a))) {
         pSym_In_a = pSym_expr_a;
       }
       else {
