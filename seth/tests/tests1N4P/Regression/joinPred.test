@@ -1,0 +1,112 @@
+/*----------------------------------------------------------------------------*/
+/* joinPred.test -- join constraints computed once per joined buffer          */
+/*----------------------------------------------------------------------------*/
+
+// A join constraint that reads only columns of the joined table is computed
+// once for every row of a joined buffer and kept with the buffer's column
+// cache (CombinedSrc::vJoinPred, ColCache.cpp aExtern_ColCacheJoinPred). The
+// kept results have to follow the table: the queries below run again after
+// rows are loaded. Each runs twice and once with /optimiser_off_join_pred.
+// The tables are partitioned on the join column, as outer joins need.
+
+create table ${testName2}_d (k integer not null, name varchar(20)) partition by (k);
+success
+create index ${testName2}_d_Ix on ${testName2}_d (k);
+affected: 0
+create table ${testName2}_f (id integer not null, k integer not null, v integer) partition by (k);
+success
+create index ${testName2}_f_Ix on ${testName2}_f (k);
+affected: 0
+load ${testName2}_d "../DATA/JoinHash/d1.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_f "../DATA/JoinHash/f1.tbl" <field_delimiter> = "|";
+success
+
+select d.k, count(f.id) from ${testName2}_d d left outer join ${testName2}_f f on d.k = f.k and f.v <> 110 group by d.k order by d.k;
+rows: (1, 1)
+      (2, 1)
+      (3, 0)
+      (5, 1)
+
+select d.k, count(f.id) from ${testName2}_d d left outer join ${testName2}_f f on d.k = f.k and f.v <> 110 group by d.k order by d.k;
+rows: (1, 1)
+      (2, 1)
+      (3, 0)
+      (5, 1)
+
+/optimiser_off_join_pred
+select d.k, count(f.id) from ${testName2}_d d left outer join ${testName2}_f f on d.k = f.k and f.v <> 110 group by d.k order by d.k;
+rows: (1, 1)
+      (2, 1)
+      (3, 0)
+      (5, 1)
+
+select f.id, d.name from ${testName2}_f f left outer join ${testName2}_d d on f.k = d.k and d.name not like '%o%' order by f.id;
+rows: (10, NULL)
+      (11, NULL)
+      (12, NULL)
+      (13, NULL)
+      (14, NULL)
+      (15, 'five')
+
+select f.id, d.name from ${testName2}_f f left outer join ${testName2}_d d on f.k = d.k and d.name not like '%o%' order by f.id;
+rows: (10, NULL)
+      (11, NULL)
+      (12, NULL)
+      (13, NULL)
+      (14, NULL)
+      (15, 'five')
+
+/optimiser_off_join_pred
+select f.id, d.name from ${testName2}_f f left outer join ${testName2}_d d on f.k = d.k and d.name not like '%o%' order by f.id;
+rows: (10, NULL)
+      (11, NULL)
+      (12, NULL)
+      (13, NULL)
+      (14, NULL)
+      (15, 'five')
+
+// rows are added: a new key, a second row of a key
+load ${testName2}_d "../DATA/JoinHash/d2.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_f "../DATA/JoinHash/f2.tbl" <field_delimiter> = "|";
+success
+
+select d.k, count(f.id) from ${testName2}_d d left outer join ${testName2}_f f on d.k = f.k and f.v <> 110 group by d.k order by d.k;
+rows: (1, 1)
+      (2, 2)
+      (3, 1)
+      (4, 1)
+      (5, 1)
+
+/optimiser_off_join_pred
+select d.k, count(f.id) from ${testName2}_d d left outer join ${testName2}_f f on d.k = f.k and f.v <> 110 group by d.k order by d.k;
+rows: (1, 1)
+      (2, 2)
+      (3, 1)
+      (4, 1)
+      (5, 1)
+
+select f.id, d.name from ${testName2}_f f left outer join ${testName2}_d d on f.k = d.k and d.name not like '%o%' order by f.id;
+rows: (10, NULL)
+      (11, NULL)
+      (12, 'deux')
+      (13, NULL)
+      (14, NULL)
+      (15, 'five')
+      (16, 'three')
+
+/optimiser_off_join_pred
+select f.id, d.name from ${testName2}_f f left outer join ${testName2}_d d on f.k = d.k and d.name not like '%o%' order by f.id;
+rows: (10, NULL)
+      (11, NULL)
+      (12, 'deux')
+      (13, NULL)
+      (14, NULL)
+      (15, 'five')
+      (16, 'three')
+
+drop table ${testName2}_f;
+success
+drop table ${testName2}_d;
+success
