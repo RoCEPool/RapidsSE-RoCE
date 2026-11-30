@@ -1763,6 +1763,7 @@ namespace
     u8                 uMask = 0;
     i8                 nUsed = 0;
     std::vector<char*> xSorted;       // the blocks in key order (traversal)
+    std::vector<char*> xArrive;       // the blocks as they were made (in memory order)
     size_t             iNext = 0;
     bool               bSorted = false;
     // general keys (KE_GENERAL): the hash of the key per slot, the blocks are
@@ -1872,6 +1873,7 @@ namespace
       memcpy(p, pEntWrk, nBytes);
       auHash[u] = uH;
       apBlock[u] = p;
+      xArrive.push_back(p);
       nUsed++;
       bSorted = false;
       *pbNew = true;
@@ -1893,6 +1895,7 @@ namespace
       char* p = pNewBlock();
       ((Ent_int*) p)->m_iIntElm0 = iKey;
       axSlot[u] = Slot{iKey, p};
+      xArrive.push_back(p);
       nUsed++;
       bSorted = false;
       *pbNew = true;
@@ -1930,8 +1933,14 @@ namespace {
     std::vector<u8> auBloom;             // Bloom filter of the keys (walk)
     // scan: the buffers of the joined table partition and the cached cells
     // of its key column, read in place of a walk of the index
-    struct ScanBuf { i8 iBuffer; i8 nHeads; const i8* aiKeys; void* pPin; };
+    struct ScanBuf { i8 iBuffer; i8 nHeads; const i8* aiKeys; void* pPin; void* pCrw; std::vector<const i8*> vaiRange; };
     std::vector<ScanBuf> vScan;
+    // scan: ranges [lo, hi] of columns of the joined table that a row must be
+    // in (the filter behind the join, CombinedSrc::vJoinEqPre), tested on the
+    // cached cells before its key is looked up; the pins of those cells
+    struct Range { i8 iCol; i8 iLo; i8 iHi; };
+    std::vector<Range> vRange;
+    std::vector<void*> vRangePin;
     std::vector<i8> aiScanHit;           // the hits of the buffer being joined (iExtern_HashJoinScanHits)
     bool bBuilt = true;                  // axSlot holds every stored row
 
@@ -2022,6 +2031,8 @@ namespace {
         free(a);
       for (const ScanBuf& x : vScan)
         vColCacheUnpin(x.pPin);
+      for (void* pPin : vRangePin)
+        vColCacheUnpin(pPin);
     }
   };
 }
@@ -2050,6 +2061,9 @@ static bool bHashJoinScanPrepare(IndexInfo* pIndexInfo, HashJoin* pHash)
   for (const HashJoin::ScanBuf& x : pHash->vScan)
     vColCacheUnpin(x.pPin);
   pHash->vScan.clear();
+  for (void* pPin : pHash->vRangePin)
+    vColCacheUnpin(pPin);
+  pHash->vRangePin.clear();
   TablePtn* pTablePtn = (TablePtn*) pIndexInfo->m_aTable;
   IndexDef* pIndexDef = (IndexDef*) pIndexInfo->m_aIndexDef;
   IndexTree* pIndexTree = (IndexTree*) pIndexInfo->m_aIndexTree;
@@ -2074,7 +2088,7 @@ static bool bHashJoinScanPrepare(IndexInfo* pIndexInfo, HashJoin* pHash)
     const i8* aiKeys = aColCacheColumn(pCrwBuffer, iCol, &pPin);
     if (! aiKeys)
       return false;
-    pHash->vScan.push_back(HashJoin::ScanBuf{(i8) (uHead0 >> 20), nHeads, aiKeys, pPin});
+    pHash->vScan.push_back(HashJoin::ScanBuf{(i8) (uHead0 >> 20), nHeads, aiKeys, pPin, (void*) pCrwBuffer, {}});
     nRows += nHeads;
     return true;
   });
@@ -2128,7 +2142,34 @@ extern "C" i8 iExtern_HashJoinScanHits(void* aIndexInfo, i8 i, i8* piBuffer, voi
   i8 iPrevKey = 0;
   char* aPrev = nullptr;
   bool bPrev = false;
+  // the ranges of the filter behind the join, on the cached cells of the
+  // buffer: a row out of one is not looked up (job tag
+  // /optimiser_off_hash_join_scan_range: none set)
+  HashJoin::ScanBuf& rBufW = pHash->vScan[i];
+  if (rBufW.vaiRange.size() != pHash->vRange.size()) {
+    rBufW.vaiRange.clear();
+    for (const HashJoin::Range& x : pHash->vRange) {
+      void* pPin = nullptr;
+      const i8* ai = aColCacheColumn(rBufW.pCrw, x.iCol, &pPin);
+      if (pPin)
+        pHash->vRangePin.push_back(pPin);
+      rBufW.vaiRange.push_back(ai);
+    }
+  }
+  const HashJoin::Range* axRange = pHash->vRange.data();
+  const i8* const* aaiRange = rBufW.vaiRange.data();
+  const i8 nRange = (i8) rBufW.vaiRange.size();
   for (i8 k = 0; k < rBuf.nHeads; k++) {
+    if (nRange) {
+      bool bOut = false;
+      for (i8 r = 0; r < nRange && ! bOut; r++)
+        if (aaiRange[r]) {
+          i8 iV = aaiRange[r][k];
+          bOut = iV == C_DATUM_NULL || iV < axRange[r].iLo || iV > axRange[r].iHi;
+        }
+      if (bOut)
+        continue;
+    }
     i8 iKey = aiKeys[k];
     char* aFirst;
     if (bPrev && iKey == iPrevKey)
@@ -2163,6 +2204,25 @@ extern "C" i8 iExtern_HashJoinScanHits(void* aIndexInfo, i8 i, i8* piBuffer, voi
   aiOut[2 * nHits + 1] = 0;
   *paiHits = (void*) aiOut;
   return nHits;
+}
+
+// scan: a range [iLo, iHi] that column iCol of a row of the joined table must
+// be in for the row to be joined (iCol -1: forget the ranges set before). Only
+// a shortcut: the filter of the stage still tests every joined row.
+extern "C" void vExtern_HashJoinScanRange(void* aIndexInfo, i8 iCol, i8 iLo, i8 iHi)
+{
+  IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
+  HashJoin* pHash = (HashJoin*) pIndexInfo->m_aHashJoin;
+  if (! pHash)
+    return;
+  if (iCol < 0) {
+    pHash->vRange.clear();
+    for (HashJoin::ScanBuf& x : pHash->vScan)
+      x.vaiRange.clear();
+    return;
+  }
+  if (pHash->vRange.size() < 8)
+    pHash->vRange.push_back(HashJoin::Range{iCol, iLo, iHi});
 }
 
 // iFlags (job tags, read when the code was made: the tag set is not read
@@ -2549,6 +2609,26 @@ extern "C" void* aExtern_PLBegin(void* aIndexInfo)
     }
     pHash->bSorted = true;
   }
+  pHash->iNext = 0;
+  if (pHash->xSorted.empty())
+    return nullptr;
+  return pHash->xSorted[pHash->iNext++];
+}
+
+// first entry of the payload when the groups may leave in any order (the
+// stages after this one group, join or look the rows up again before anything
+// sees their order: Stencil::eSynthesise): the groups of a hash table in the
+// order they were made, not sorted by key
+extern "C" void* aExtern_PLBeginAnyOrder(void* aIndexInfo)
+{
+  IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
+  GbyHash* pHash = (GbyHash*) pIndexInfo->m_aGbyHash;
+  if (! pHash || pIndexInfo->m_aGbyHash == C_GBYHASH_OFF || pHash->bSorted)
+    return aExtern_PLBegin(aIndexInfo);
+  // (in the order they were made, which is the order of their memory: in the
+  // order of the slots each group was a cache miss)
+  pHash->xSorted = pHash->xArrive;
+  pHash->bSorted = true;   // (the traversal list is made: a second traversal reads it)
   pHash->iNext = 0;
   if (pHash->xSorted.empty())
     return nullptr;
