@@ -2,6 +2,7 @@
 /* Lock.cpp -- Shared Read / Exclusive Write Lock                             */
 /*============================================================================*/
 
+#include <sched.h>
 #include "BASE.h"
 
 #include "Timer.hpp"
@@ -584,18 +585,18 @@ void Lock::vGrabWrite(void)
     ++AM::pLocks()->m_ixWriteCollisions[m_eLockKind];
 #endif
   
-  Timer oTimer;
-  oTimer.vStart();
-  
-  while (! Lock::iLockGrabWrite(&m_uLockWord)) {
-
-    if (! m_pObjectLocked )
-      continue;
-    
-    oTimer.vUpdate();
-    if (oTimer.iMilliseconds() < 100)
-      continue;
-    
+  // spin with a pause, and give the CPU away now and then: the holder may be
+  // a thread that is not running (more threads than CPUs). The loop read the
+  // clock on every turn for a timer it never acted on: the clock was most of
+  // what the spinning threads did in the TPC-H stack samples.
+  for (u8 nSpins = 1; ! Lock::iLockGrabWrite(&m_uLockWord); nSpins++) {
+#if defined(__x86_64__) || defined(__i386__)
+    __asm__ __volatile__("pause" ::: "memory");   // and the lock word is read again
+#else
+    __asm__ __volatile__("" ::: "memory");
+#endif
+    if ((nSpins & 63) == 0)
+      sched_yield();
   }
   
   // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
