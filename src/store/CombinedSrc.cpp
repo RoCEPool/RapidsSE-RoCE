@@ -2097,6 +2097,162 @@ void CombinedSrc::vGbyKeyCache(void)
 /* /optimiser_off_vec_filter: as before.                                      */
 /*----------------------------------------------------------------------------*/
 /*----------------------------------------------------------------------------*/
+/* The aggregates of a GROUP BY, computed with fewer loads and once.          */
+/*                                                                            */
+/* The macros of the aggregates read and write the error code and the payload */
+/* through aDynamicT, and every value they push is an i8 store that may alias */
+/* them, so each macro loads both again. Here they use locals, written back   */
+/* at the end. An aggregate whose expression is the start of a later one      */
+/* (TPC-H Q01: l_extendedprice * (1 - l_discount) in sum_disc_price and in    */
+/* sum_charge) keeps its value in a local that the later one pushes.          */
+/* Only blocks of macros on the row and the payload; job tag                  */
+/* /optimiser_off_agg_locals.                                                 */
+/*----------------------------------------------------------------------------*/
+void CombinedSrc::vAggLocals(void)
+{
+  _precondition_(_ADDRESS_,_MAGIC_,CN_COMBINEDSRC,_FOOTER_);
+
+  if (AM::JOB::bHasTag("<optimiser_off_agg_locals>"_Stz) || AM::JOB::bHasTag("<optimiser_off_all>"_Stz))
+    return;
+
+  // the handler
+  char* azHandler = nullptr;
+  for (char* a = m_azCodeCrs - 16; a > m_caCode; a--)
+    if ((strncmp(a, "int iPdsRowHandler_", 19) == 0 || strncmp(a, "int iRowHandler_", 16) == 0 ||
+         strncmp(a, "int iCrwHandler_", 16) == 0) && a[-1] == '\n') {
+      azHandler = a;
+      break;
+    }
+  if (! azHandler)
+    return;
+  // (the HAVING rewrite keeps offsets into this handler: leave it alone)
+  if (m_iHgBefore >= azHandler - m_caCode || m_iHgInside >= azHandler - m_caCode)
+    return;
+  std::string sCode(azHandler, m_azCodeCrs - azHandler);
+
+  static const std::string sAgg = "// aggregate the payload\n";
+  static const std::string sEnd = "  // check for error\n  if (aDynamicT->m_iErrorCode != (i8)EC_NONE) {\n";
+  static const std::string sErr = "(aDynamicT->m_iErrorCode)";
+  static const std::string sPl  = "aDynamicT->m_aiPayload[";
+  bool bChanged = false;
+  int nBlock = 0;
+  size_t a = 0;
+  while ((a = sCode.find(sAgg, a)) != std::string::npos) {
+    a += sAgg.size();
+    // the macros: from the first "  _" line to the error check
+    size_t b = a;
+    while (b < sCode.size() && sCode.compare(b, 3, "  _") != 0) {
+      size_t e = sCode.find('\n', b);
+      if (e == std::string::npos) break;
+      b = e + 1;
+    }
+    size_t z = sCode.find(sEnd, b);
+    if (z == std::string::npos)
+      break;
+    std::vector<std::string> vLines;
+    bool bOk = true;
+    for (size_t c = b; c < z; ) {
+      size_t e = sCode.find('\n', c);
+      std::string sLine = sCode.substr(c, e - c);
+      c = e + 1;
+      if (sLine.find_first_not_of(" \t") == std::string::npos)
+        continue;
+      if (sLine.compare(0, 3, "  _") != 0 || sLine.find("aExtern") != std::string::npos ||
+          sLine.find("m_fp_") != std::string::npos || sLine.find("STR") != std::string::npos ||
+          sLine.find("VCH") != std::string::npos) {
+        bOk = false;
+        break;
+      }
+      vLines.push_back(sLine);
+    }
+    if (! bOk || vLines.empty()) {
+      a = z;
+      continue;
+    }
+
+    // the aggregates: each ends with _ASSIGN of its payload cell; its
+    // expression is what comes before the push of that cell
+    struct Agg { size_t iFrom, iTo, nExpr; };
+    std::vector<Agg> vAgg;
+    for (size_t i = 0, iFrom = 0; i < vLines.size(); i++)
+      if (vLines[i].compare(0, 10 + sPl.size(), "  _ASSIGN(" + sPl) == 0) {
+        Agg x = {iFrom, i + 1, 0};
+        std::string sCell = vLines[i].substr(10);
+        sCell.pop_back();                       // ")"
+        for (size_t k = iFrom; k < i; k++)
+          if (vLines[k] == "  _PSH_COL(" + sCell + ")") { x.nExpr = k - iFrom; break; }
+        vAgg.push_back(x);
+        iFrom = i + 1;
+      }
+    if (vAgg.empty() || vAgg.back().iTo != vLines.size()) {
+      a = z;
+      continue;
+    }
+
+    // shared expressions: one aggregate's whole expression (two lines at
+    // least) starting a later one
+    std::vector<std::string> vOut;
+    std::vector<int> viCse(vAgg.size(), -1);       // the local an aggregate keeps
+    std::vector<std::pair<int,size_t>> vxUse(vAgg.size(), {-1, 0});  // local used, lines it replaces
+    int nCse = 0;
+    for (size_t i = 0; i < vAgg.size(); i++) {
+      size_t n = vAgg[i].nExpr;
+      if (n < 2)
+        continue;
+      for (size_t j = i + 1; j < vAgg.size(); j++) {
+        if (vxUse[j].first >= 0 || vAgg[j].nExpr < n)
+          continue;
+        bool bSame = true;
+        for (size_t k = 0; k < n && bSame; k++)
+          bSame = vLines[vAgg[i].iFrom + k] == vLines[vAgg[j].iFrom + k];
+        if (! bSame)
+          continue;
+        if (viCse[i] < 0)
+          viCse[i] = nCse++;
+        vxUse[j] = {viCse[i], n};
+      }
+    }
+    std::string sBlock;
+    for (size_t i = 0; i < vAgg.size(); i++) {
+      size_t k = vAgg[i].iFrom;
+      if (vxUse[i].first >= 0) {
+        sBlock += "  _PSH_COL(iAggCse" + std::to_string(vxUse[i].first) + ")\n";
+        k += vxUse[i].second;
+      }
+      for (; k < vAgg[i].iTo; k++) {
+        if (viCse[i] >= 0 && k == vAgg[i].iFrom + vAgg[i].nExpr)
+          sBlock += "  _ASSIGN(iAggCse" + std::to_string(viCse[i]) + ")\n  _PSH_COL(iAggCse" +
+                    std::to_string(viCse[i]) + ")\n";
+        sBlock += vLines[k] + "\n";
+      }
+      sBlock += "\n";
+    }
+    for (size_t p; (p = sBlock.find(sErr)) != std::string::npos; )
+      sBlock.replace(p, sErr.size(), "(iAggErr)");
+    for (size_t p; (p = sBlock.find(sPl)) != std::string::npos; )
+      sBlock.replace(p, sPl.size(), "aiAggPl[");
+    if (sBlock.find("aDynamicT") != std::string::npos) {
+      a = z;
+      continue;                                 // something else of aDynamicT: leave it
+    }
+    std::string sHead = "  {\n  i8 iAggErr = aDynamicT->m_iErrorCode;\n  i8* aiAggPl = aDynamicT->m_aiPayload;\n";
+    for (int k = 0; k < nCse; k++)
+      sHead += "  i8 iAggCse" + std::to_string(k) + ";\n";
+    sBlock = sHead + sBlock + "  aDynamicT->m_iErrorCode = iAggErr;\n  }\n";
+    sCode.replace(b, z - b, sBlock);
+    bChanged = true;
+    nBlock++;
+    a = b + sBlock.size();
+  }
+  if (! bChanged)
+    return;
+
+  m_azCodeCrs = azHandler;
+  *m_azCodeCrs = '\0';
+  StrLib::vAppendString(&m_azCodeCrs, azCodeLastChar(), sCode.c_str());
+}
+
+/*----------------------------------------------------------------------------*/
 /* A join constraint that reads the joined row only, from the column cache     */
 /* (the cells loaded from aaCcJ), is evaluated a buffer at a time.             */
 /*                                                                            */
@@ -3218,6 +3374,9 @@ void CombinedSrc::vAppendFunctionFooter(OpSketch* pOpSketch, eHK eHandlerKind, b
   // join constraints on the cached columns of the joined row, per buffer
   if (eHandlerKind == HK_CRWBUFFER || eHandlerKind == HK_PDSROWBUFFER || eHandlerKind == HK_ROWBUFFER)
     vJoinPred();
+  // the aggregates of a GROUP BY: shared expressions, error code in a local
+  if (eHandlerKind == HK_CRWBUFFER || eHandlerKind == HK_PDSROWBUFFER || eHandlerKind == HK_ROWBUFFER)
+    vAggLocals();
 
   s16KB sCode;
   bool bExtracted;
