@@ -1,0 +1,63 @@
+/*----------------------------------------------------------------------------*/
+/* joinEqPre.test -- equalities of the filter behind an index join            */
+/*----------------------------------------------------------------------------*/
+
+// The integer equalities of the filter that follows an inner index join and
+// compare an arriving column with a cached column of the joined table are
+// tested on the index entry first (CombinedSrc::vJoinEqPre; TPC-H Q09
+// l_suppkey = ps_suppkey). Each query also runs with
+// /optimiser_off_join_eq_pre.
+
+create table ${testName2}_f (id integer not null, k integer, v integer);
+success
+create index ${testName2}_f_Ix on ${testName2}_f (k);
+affected: 0
+load ${testName2}_f "../DATA/JoinHash/f1.tbl" <field_delimiter> = "|";
+success
+create table ${testName2}_g (id integer not null, k integer, v integer);
+success
+create index ${testName2}_g_Ix on ${testName2}_g (k);
+affected: 0
+load ${testName2}_g "../DATA/JoinHash/f1.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_g "../DATA/JoinHash/f2.tbl" <field_delimiter> = "|";
+success
+
+select x.id, y.id from ${testName2}_f x, ${testName2}_g y where x.k = y.k and x.v = y.v;
+rows: (10, 10)
+      (11, 11)
+      (12, 12)
+      (13, 13)
+      (14, 14)
+      (15, 15)
+
+/optimiser_off_join_eq_pre
+select x.id, y.id from ${testName2}_f x, ${testName2}_g y where x.k = y.k and x.v = y.v;
+rows: (10, 10)
+      (11, 11)
+      (12, 12)
+      (13, 13)
+      (14, 14)
+      (15, 15)
+
+select x.id, y.id from ${testName2}_f x, ${testName2}_g y where x.k = y.k and x.id = y.id and x.v = y.v + 0;
+rows: (10, 10)
+      (11, 11)
+      (12, 12)
+      (13, 13)
+      (14, 14)
+      (15, 15)
+
+select x.id, y.id from ${testName2}_f x, ${testName2}_g y where x.k = y.k and x.v <> y.v;
+rows: (10, 11)
+      (11, 10)
+
+/optimiser_off_join_eq_pre
+select x.id, y.id from ${testName2}_f x, ${testName2}_g y where x.k = y.k and x.v <> y.v;
+rows: (10, 11)
+      (11, 10)
+
+drop table ${testName2}_g;
+success
+drop table ${testName2}_f;
+success
