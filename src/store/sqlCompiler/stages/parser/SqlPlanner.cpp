@@ -10,6 +10,8 @@
 #include "UnionOp.hpp"
 #include "IntegerLiteral.hpp"
 #include "AM.hpp"
+#include "Table.hpp"
+#include <map>
 
 #include "sqlLexer.h"
 #include "sqlParser.h"
@@ -472,6 +474,392 @@ SqlPlanner::~SqlPlanner(void) noexcept
   }
 }
 
+
+/*----------------------------------------------------------------------------*/
+/* Eager aggregation: GROUP BY before the join of the tables it groups by     */
+/*----------------------------------------------------------------------------*/
+// TPC-H Q10 groups the revenue of lineitem (joined with orders) by seven
+// columns of customer and nation. The rows of all four tables were joined
+// first, carrying the customer's strings for each of 114 thousand lineitems,
+// and then grouped by seven keys, five of them strings. Here the statement
+//
+//   SELECT <keys of B>, AGG(<expr of A>) ... FROM <A tables>, <B tables>
+//   WHERE <on A> AND <on B> AND <a column of A> = <a column of B> ...
+//   GROUP BY <columns of B> ...
+//
+// becomes
+//
+//   SELECT <keys of B>, AGG'(eagg_aN) ... FROM <B tables>,
+//     (SELECT <columns of A joined to B> AS eagg_kN, AGG(<expr>) AS eagg_aN
+//      FROM <A tables> WHERE <on A> GROUP BY <columns of A joined to B>) eagg_t
+//   WHERE <on B> AND <column of B> = eagg_t.eagg_kN ... GROUP BY <columns of B> ...
+//
+// where B is the tables of the GROUP BY and A the others. It is the same
+// result for SUM, MIN and MAX (AGG' is AGG) and COUNT (AGG' is SUM): each
+// group of the statement is a union of the groups of the inner query. It is
+// made only where it pays: one column joins A to B, the GROUP BY has three
+// columns or more, A has a condition of its own, and the statement has no
+// subquery, DISTINCT, AVG, UNION, WITH, hint or join syntax. Job tag
+// /optimiser_off_eager_agg.
+namespace {
+  std::string sEaLower(std::string s) {
+    for (char& c : s) c = (char) tolower((unsigned char) c);
+    return s;
+  }
+  struct EaTable { std::string sName, sAlias, sText; STORE::Table* pTable; };
+  struct EaRef { int iTable; };
+
+  bool bEaFindColumn(STORE::Table* pTable, const std::string& sCol) {
+    std::string sUp = sCol;
+    for (char& c : sUp) c = (char) toupper((unsigned char) c);
+    return pTable->pFindColumn((Stz*) sCol.c_str()) || pTable->pFindColumn((Stz*) sUp.c_str());
+  }
+
+  // the table of a column reference: its index, -1 if unknown or ambiguous
+  int iEaTableOf(sqlParser::ColumnRefContext* pRef, std::vector<EaTable>& vTables) {
+    if (pRef->catalogName() || pRef->schemaName())
+      return -1;
+    std::string sCol = pRef->columnName()->getText();
+    if (pRef->tableName()) {
+      std::string sQ = sEaLower(pRef->tableName()->getText());
+      int iFound = -1;
+      for (size_t i = 0; i < vTables.size(); i++)
+        if ((! vTables[i].sAlias.empty() && sQ == vTables[i].sAlias) || (vTables[i].sAlias.empty() && sQ == vTables[i].sName))
+          iFound = iFound < 0 ? (int) i : -2;
+      return iFound < 0 ? -1 : iFound;
+    }
+    int iFound = -1;
+    for (size_t i = 0; i < vTables.size(); i++)
+      if (bEaFindColumn(vTables[i].pTable, sCol))
+        iFound = iFound < 0 ? (int) i : -2;
+    return iFound < 0 ? -1 : iFound;
+  }
+
+  struct EaWalk {
+    std::vector<sqlParser::ColumnRefContext*> vRefs;       // outside aggregates
+    std::vector<sqlParser::ExprContext*> vAggs;            // AggFunc, CountAll
+    bool bSubquery = false;
+    bool bAggInAgg = false;
+    void vWalk(antlr4::tree::ParseTree* p, bool bInAgg) {
+      if (dynamic_cast<sqlParser::SubqueryExprContext*>(p) || dynamic_cast<sqlParser::SubqueryExistsOpContext*>(p) ||
+          dynamic_cast<sqlParser::SubqueryInOpContext*>(p)) {
+        bSubquery = true;
+        return;
+      }
+      if (dynamic_cast<sqlParser::AggFuncContext*>(p) || dynamic_cast<sqlParser::CountAllContext*>(p)) {
+        if (bInAgg) bAggInAgg = true;
+        vAggs.push_back(dynamic_cast<sqlParser::ExprContext*>(p));
+        return;
+      }
+      if (auto pRef = dynamic_cast<sqlParser::ColumnRefContext*>(p)) {
+        if (! bInAgg) vRefs.push_back(pRef);
+        return;
+      }
+      for (auto pChild : p->children)
+        vWalk(pChild, bInAgg);
+    }
+  };
+
+  void vEaRefs(antlr4::tree::ParseTree* p, std::vector<sqlParser::ColumnRefContext*>& vRefs, bool& bSubquery) {
+    if (dynamic_cast<sqlParser::SubqueryExprContext*>(p) || dynamic_cast<sqlParser::SubqueryExistsOpContext*>(p) ||
+        dynamic_cast<sqlParser::SubqueryInOpContext*>(p)) {
+      bSubquery = true;
+      return;
+    }
+    if (auto pRef = dynamic_cast<sqlParser::ColumnRefContext*>(p)) {
+      vRefs.push_back(pRef);
+      return;
+    }
+    for (auto pChild : p->children)
+      vEaRefs(pChild, vRefs, bSubquery);
+  }
+
+  void vEaConjuncts(sqlParser::ExprContext* p, std::vector<sqlParser::ExprContext*>& v) {
+    if (auto pLogic = dynamic_cast<sqlParser::LogicOpContext*>(p))
+      if (pLogic->op && pLogic->op->getType() == sqlParser::AND && pLogic->expr().size() == 2) {
+        vEaConjuncts(pLogic->expr(0), v);
+        vEaConjuncts(pLogic->expr(1), v);
+        return;
+      }
+    v.push_back(p);
+  }
+
+  // the text of a part of the statement, with some of its parts replaced
+  std::string sEaText(antlr4::CommonTokenStream& tokens, antlr4::ParserRuleContext* p,
+                      const std::map<size_t, std::pair<size_t, std::string>>& mRepl) {
+    std::string s;
+    size_t a = p->getStart()->getTokenIndex(), z = p->getStop()->getTokenIndex();
+    for (size_t i = a; i <= z; i++) {
+      auto it = mRepl.find(i);
+      if (it != mRepl.end()) {
+        s += it->second.second;
+        i = it->second.first;
+        continue;
+      }
+      s += tokens.get(i)->getText();
+    }
+    return s;
+  }
+}
+
+namespace STORE { class Table; bool bColumnKeysUnique(Table* pTable, const char* azCol); }
+
+static bool bEagerAggregation(sqlParser::StatementContext* pStmt, antlr4::CommonTokenStream& tokens, std::string& sOut)
+{
+  if (AM::JOB::bHasTag("<optimiser_off_eager_agg>"_Stz) || AM::JOB::bHasTag("<optimiser_off_all>"_Stz))
+    return false;
+  auto pChoice = pStmt->statementChoice();
+  if (! pChoice || ! pChoice->queryCmd() || ! pChoice->queryCmd()->query())
+    return false;
+  auto pQuery = pChoice->queryCmd()->query();
+  if (! pQuery->queryHint().empty())
+    return false;
+  auto pSetQ = pQuery->setQuery();
+  if (! pSetQ || ! pSetQ->withQuery().empty() || ! pSetQ->setExpr() || ! pSetQ->setExpr()->selectExpr() || pSetQ->offset)
+    return false;
+  auto pSel = pSetQ->setExpr()->selectExpr();
+  if (pSel->distinct || ! pSel->tableExpr() || ! pSel->groupBy || ! pSel->where || ! pSel->selectList() || ! pSel->SELECT())
+    return false;
+
+  // the tables: plain, joined by commas
+  std::vector<EaTable> vTables;
+  std::vector<sqlParser::TableExprContext*> vStack(1, pSel->tableExpr());
+  while (! vStack.empty()) {
+    auto p = vStack.back(); vStack.pop_back();
+    if (auto pCross = dynamic_cast<sqlParser::CrossJoinContext*>(p)) {
+      if (! pCross->queryHint().empty() || pCross->CROSS())
+        return false;
+      vStack.push_back(pCross->tableExpr(1));
+      vStack.push_back(pCross->tableExpr(0));
+      continue;
+    }
+    auto pFetch = dynamic_cast<sqlParser::FetchContext*>(p);
+    if (! pFetch || pFetch->tableReference()->schemaName() || pFetch->tableReference()->catalogName())
+      return false;
+    EaTable x;
+    x.sName = sEaLower(pFetch->tableReference()->tableName()->getText());
+    x.sAlias = pFetch->tableAlias() ? sEaLower(pFetch->tableAlias()->getText()) : "";
+    x.sText = tokens.getText(pFetch->getSourceInterval());
+    x.pTable = AM::pTableFind((Stz*) x.sName.c_str());
+    if (! x.pTable)
+      return false;
+    vTables.push_back(x);
+  }
+  if (vTables.size() < 3 || vTables.size() > 16)
+    return false;
+
+  // GROUP BY: columns; their tables are B
+  std::vector<bool> vbB(vTables.size(), false);
+  auto vGby = pSel->groupBy->groupByListItem();
+  if (vGby.size() < 3)
+    return false;
+  for (auto pItem : vGby) {
+    auto pColRef = dynamic_cast<sqlParser::ColRefContext*>(pItem->expr());
+    if (! pColRef)
+      return false;
+    int i = iEaTableOf(pColRef->columnRef(), vTables);
+    if (i < 0)
+      return false;
+    vbB[i] = true;
+  }
+  size_t nB = 0;
+  for (bool b : vbB) nB += b;
+  if (nB == 0 || nB == vTables.size())
+    return false;
+
+  // the aggregates and the columns outside them: select list, HAVING, ORDER BY
+  EaWalk xW;
+  xW.vWalk(pSel->selectList(), false);
+  if (pSel->having) xW.vWalk(pSel->having, false);
+  if (pSetQ->orderBy) xW.vWalk(pSetQ->orderBy, false);
+  if (xW.bSubquery || xW.bAggInAgg || xW.vAggs.empty())
+    return false;
+  for (auto pItem : pSel->selectList()->selectListItem())
+    if (pItem->wild)
+      return false;
+  for (auto pRef : xW.vRefs) {
+    int i = iEaTableOf(pRef, vTables);
+    // an alias of the select list in HAVING or ORDER BY is not a column
+    if (i == -1 && ! pRef->tableName())
+      continue;
+    if (i < 0 || ! vbB[i])
+      return false;
+  }
+  std::vector<std::string> vsAggInner, vsAggOuter;
+  std::map<std::string, size_t> mAgg;
+  std::map<size_t, std::pair<size_t, std::string>> mReplAgg;
+  for (auto pAgg : xW.vAggs) {
+    std::string sInner, sFunc;
+    if (auto pF = dynamic_cast<sqlParser::AggFuncContext*>(pAgg)) {
+      if (pF->distinct)
+        return false;
+      sFunc = sEaLower(pF->func->getText());
+      if (sFunc != "sum" && sFunc != "count" && sFunc != "min" && sFunc != "max")
+        return false;
+      std::vector<sqlParser::ColumnRefContext*> vRefs;
+      bool bSub = false;
+      vEaRefs(pF->expr(), vRefs, bSub);
+      if (bSub)
+        return false;
+      for (auto pRef : vRefs) {
+        int i = iEaTableOf(pRef, vTables);
+        if (i < 0 || vbB[i])
+          return false;
+      }
+      sInner = sFunc + "(" + tokens.getText(pF->expr()->getSourceInterval()) + ")";
+    }
+    else {
+      sFunc = "count";
+      sInner = "count(*)";
+    }
+    std::string sKey = sEaLower(sInner);
+    size_t n;
+    if (mAgg.count(sKey))
+      n = mAgg[sKey];
+    else {
+      n = vsAggInner.size();
+      mAgg[sKey] = n;
+      vsAggInner.push_back(sInner + " AS eagg_a" + std::to_string(n));
+    }
+    std::string sOuter = (sFunc == "count" ? std::string("sum") : sFunc) + "(eagg_t.eagg_a" + std::to_string(n) + ")";
+    mReplAgg[pAgg->getStart()->getTokenIndex()] = {pAgg->getStop()->getTokenIndex(), sOuter};
+  }
+
+  // the conditions: on A, on B, or a column of A = a column of B
+  std::vector<sqlParser::ExprContext*> vConj;
+  vEaConjuncts(pSel->where->expr(), vConj);
+  std::vector<std::string> vsInnerWhere, vsOuterWhere, vsKeyA;
+  std::vector<std::string> vsKeyB;
+  std::vector<sqlParser::ExprContext*> vOuterConj;
+  int iKeyBTable = -1;
+  std::string sKeyBCol;
+  for (auto pC : vConj) {
+    std::vector<sqlParser::ColumnRefContext*> vRefs;
+    bool bSub = false;
+    vEaRefs(pC, vRefs, bSub);
+    if (bSub)
+      return false;
+    bool bHasA = false, bHasB = false;
+    for (auto pRef : vRefs) {
+      int i = iEaTableOf(pRef, vTables);
+      if (i < 0)
+        return false;
+      (vbB[i] ? bHasB : bHasA) = true;
+    }
+    std::string sText = tokens.getText(pC->getSourceInterval());
+    if (bHasA && ! bHasB)
+      vsInnerWhere.push_back(sText);
+    else if (! bHasA) {
+      vsOuterWhere.push_back(sText);
+      vOuterConj.push_back(pC);
+    }
+    else {
+      auto pEq = dynamic_cast<sqlParser::BinaryOpContext*>(pC);
+      if (! pEq || pEq->op->getText() != "=")
+        return false;
+      auto pL = dynamic_cast<sqlParser::ColRefContext*>(pEq->expr(0));
+      auto pR = dynamic_cast<sqlParser::ColRefContext*>(pEq->expr(1));
+      if (! pL || ! pR)
+        return false;
+      if (vbB[iEaTableOf(pL->columnRef(), vTables)])
+        std::swap(pL, pR);
+      std::string sA = tokens.getText(pL->getSourceInterval());
+      size_t k = vsKeyA.size();
+      for (size_t j = 0; j < vsKeyA.size(); j++)
+        if (sEaLower(vsKeyA[j]) == sEaLower(sA)) k = j;
+      if (k == vsKeyA.size())
+        vsKeyA.push_back(sA);
+      vsKeyB.push_back(tokens.getText(pR->getSourceInterval()) + " = eagg_t.eagg_k" + std::to_string(k));
+      iKeyBTable = iEaTableOf(pR->columnRef(), vTables);
+      sKeyBCol = pR->columnRef()->columnName()->getText();
+    }
+  }
+  if (vsKeyA.size() != 1 || vsKeyB.size() != 1 || vsInnerWhere.empty())
+    return false;
+
+  // One row of B at most for each row of the inner query: B's column joined
+  // to it is unique in its table, and each other table of B is joined by an
+  // equality on a unique column of its own to a table reached before
+  // (customer by c_custkey, nation by n_nationkey). Each group of the
+  // statement is then one row of the inner query: no GROUP BY outside.
+  bool bOneToOne = ! pSel->having && STORE::bColumnKeysUnique(vTables[iKeyBTable].pTable, sKeyBCol.c_str());
+  if (bOneToOne) {
+    std::vector<bool> vbReached(vTables.size(), false);
+    vbReached[iKeyBTable] = true;
+    for (bool bMore = true; bMore; ) {
+      bMore = false;
+      for (auto pC : vOuterConj) {
+        auto pEq = dynamic_cast<sqlParser::BinaryOpContext*>(pC);
+        if (! pEq || pEq->op->getText() != "=")
+          continue;
+        auto pL = dynamic_cast<sqlParser::ColRefContext*>(pEq->expr(0));
+        auto pR = dynamic_cast<sqlParser::ColRefContext*>(pEq->expr(1));
+        if (! pL || ! pR)
+          continue;
+        int iL = iEaTableOf(pL->columnRef(), vTables), iR = iEaTableOf(pR->columnRef(), vTables);
+        if (iL < 0 || iR < 0 || iL == iR)
+          continue;
+        for (int iSide = 0; iSide < 2; iSide++) {
+          int iFrom = iSide ? iR : iL, iTo = iSide ? iL : iR;
+          auto pTo = iSide ? pL : pR;
+          if (vbReached[iFrom] && ! vbReached[iTo] &&
+              STORE::bColumnKeysUnique(vTables[iTo].pTable, pTo->columnRef()->columnName()->getText().c_str())) {
+            vbReached[iTo] = true;
+            bMore = true;
+          }
+        }
+      }
+    }
+    for (size_t i = 0; i < vTables.size(); i++)
+      if (vbB[i] && ! vbReached[i])
+        bOneToOne = false;
+  }
+  if (bOneToOne)
+    for (auto& x : mReplAgg) {
+      size_t p = x.second.second.find("(eagg_t.");
+      x.second.second = x.second.second.substr(p + 1, x.second.second.size() - p - 2);
+    }
+
+  // the statement again
+  std::string sInner = "SELECT ";
+  for (size_t k = 0; k < vsKeyA.size(); k++)
+    sInner += vsKeyA[k] + " AS eagg_k" + std::to_string(k) + ", ";
+  for (size_t n = 0; n < vsAggInner.size(); n++)
+    sInner += vsAggInner[n] + (n + 1 < vsAggInner.size() ? ", " : "");
+  sInner += " FROM ";
+  bool bFirst = true;
+  for (size_t i = 0; i < vTables.size(); i++)
+    if (! vbB[i]) { sInner += (bFirst ? "" : ", ") + vTables[i].sText; bFirst = false; }
+  sInner += " WHERE ";
+  for (size_t j = 0; j < vsInnerWhere.size(); j++)
+    sInner += (j ? " AND " : "") + vsInnerWhere[j];
+  sInner += " GROUP BY ";
+  for (size_t k = 0; k < vsKeyA.size(); k++)
+    sInner += (k ? ", " : "") + vsKeyA[k];
+
+  std::string sNew = tokens.getText(antlr4::misc::Interval((size_t) 0, (size_t) pSel->getStart()->getTokenIndex() - (pSel->getStart()->getTokenIndex() ? 1 : 0)));
+  if (pSel->getStart()->getTokenIndex() == 0) sNew.clear();
+  sNew += "SELECT " + sEaText(tokens, pSel->selectList(), mReplAgg) + " FROM ";
+  bFirst = true;
+  for (size_t i = 0; i < vTables.size(); i++)
+    if (vbB[i]) { sNew += (bFirst ? "" : ", ") + vTables[i].sText; bFirst = false; }
+  sNew += ", (" + sInner + ") eagg_t WHERE ";
+  std::vector<std::string> vsW = vsOuterWhere;
+  vsW.insert(vsW.end(), vsKeyB.begin(), vsKeyB.end());
+  for (size_t j = 0; j < vsW.size(); j++)
+    sNew += (j ? " AND " : "") + vsW[j];
+  if (! bOneToOne)
+    sNew += " GROUP BY " + tokens.getText(pSel->groupBy->getSourceInterval());
+  if (pSel->having)
+    sNew += " HAVING " + sEaText(tokens, pSel->having, mReplAgg);
+  if (pSetQ->orderBy)
+    sNew += " ORDER BY " + sEaText(tokens, pSetQ->orderBy, mReplAgg);
+  if (pSetQ->limit)
+    sNew += " LIMIT " + pSetQ->limit->getText();
+  sNew += ";";
+  sOut = sNew;
+  return true;
+}
 /*----------------------------------------------------------------------------*/
 /*-- Public ------------------------------------------------------------------*/
 /*----------------------------------------------------------------------------*/
@@ -536,6 +924,17 @@ PlanNode* SqlPlanner::plan(Stz* pStr, const PlanNode* pTemplate)
     SyntaxException::vThrowAntlr(nullptr, errorListener.iLine(), errorListener.iColumn(), errorListener.szErrorMsg());
   }
   
+  // GROUP BY before the join of the tables it groups by: the statement is
+  // planned as written again (bEagerAggregation)
+  {
+    std::string sRewritten;
+    if (bEagerAggregation(pStatementCtx, tokens, sRewritten)) {
+      if (AM::JOB::bHasTag("<eager_agg_trace>"_Stz))
+        vTrace("eager aggregation: %s\n"_Stz, sRewritten.c_str());
+      return plan((Stz*) sRewritten.c_str(), pTemplate);
+    }
+  }
+
   // Visit the parse tree that resulted from the above parsing.
   // May throw a SyntaxException or SemanticException.
   this->visitStatement(pStatementCtx);

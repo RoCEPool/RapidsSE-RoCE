@@ -1,0 +1,168 @@
+/*----------------------------------------------------------------------------*/
+/* eagerAgg.test -- GROUP BY before the join of the tables it groups by       */
+/*----------------------------------------------------------------------------*/
+
+// A statement that groups the rows of some tables (ord, li) by columns of
+// others (cust, nat) is planned with the GROUP BY on the first ones, by the
+// column that joins them to the others, inside (SqlPlanner, eager
+// aggregation; TPC-H Q10). With cust.id and nat.nk unique the outer GROUP BY
+// goes as well. After a load makes cust.id not unique it stays. Customer ids
+// 13 and 14 of ord have no customer. Each query also runs with
+// /optimiser_off_eager_agg. Expected rows from SQLite on the same data.
+
+create table ${testName2}_cust (id integer not null, name varchar(10), nat integer not null);
+success
+create index ${testName2}_cust_Ix on ${testName2}_cust (id);
+affected: 0
+create index ${testName2}_cust_Ix2 on ${testName2}_cust (nat);
+affected: 0
+create table ${testName2}_nat (nk integer not null, nname varchar(10));
+success
+create index ${testName2}_nat_Ix on ${testName2}_nat (nk);
+affected: 0
+create table ${testName2}_ord (ok integer not null, cid integer not null, q integer not null);
+success
+create index ${testName2}_ord_Ix on ${testName2}_ord (ok);
+affected: 0
+create index ${testName2}_ord_Ix2 on ${testName2}_ord (cid);
+affected: 0
+create table ${testName2}_li (ok integer not null, v integer not null, f varchar(1));
+success
+create index ${testName2}_li_Ix on ${testName2}_li (ok);
+affected: 0
+load ${testName2}_cust "../DATA/EagerAgg/cust.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_nat "../DATA/EagerAgg/nat.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_ord "../DATA/EagerAgg/ord.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_li "../DATA/EagerAgg/li.tbl" <field_delimiter> = "|";
+success
+
+select id, name, sum(v), nname from ${testName2}_cust, ${testName2}_ord o, ${testName2}_li l, ${testName2}_nat where id = cid and l.ok = o.ok and q <= 3 and f = 'R' and nat = nk group by id, name, nname;
+rows: (1, 'cust01', 94, 'one')
+      (2, 'cust02', 200, 'two')
+      (3, 'cust03', 53, 'zero')
+      (4, 'cust04', 83, 'one')
+      (5, 'cust05', 94, 'two')
+      (6, 'cust06', 178, 'zero')
+      (7, 'cust07', 106, 'one')
+      (9, 'cust09', 83, 'zero')
+      (10, 'cust10', 176, 'one')
+      (12, 'cust12', 96, 'zero')
+
+/optimiser_off_eager_agg
+select id, name, sum(v), nname from ${testName2}_cust, ${testName2}_ord o, ${testName2}_li l, ${testName2}_nat where id = cid and l.ok = o.ok and q <= 3 and f = 'R' and nat = nk group by id, name, nname;
+rows: (1, 'cust01', 94, 'one')
+      (2, 'cust02', 200, 'two')
+      (3, 'cust03', 53, 'zero')
+      (4, 'cust04', 83, 'one')
+      (5, 'cust05', 94, 'two')
+      (6, 'cust06', 178, 'zero')
+      (7, 'cust07', 106, 'one')
+      (9, 'cust09', 83, 'zero')
+      (10, 'cust10', 176, 'one')
+      (12, 'cust12', 96, 'zero')
+
+select id, name, count(*), min(v), max(v), nname from ${testName2}_cust, ${testName2}_ord o, ${testName2}_li l, ${testName2}_nat where id = cid and l.ok = o.ok and q <= 3 and f = 'R' and nat = nk group by id, name, nname;
+rows: (1, 'cust01', 3, 22, 43, 'one')
+      (2, 'cust02', 8, 1, 50, 'two')
+      (3, 'cust03', 2, 26, 27, 'zero')
+      (4, 'cust04', 5, 5, 43, 'one')
+      (5, 'cust05', 5, 5, 31, 'two')
+      (6, 'cust06', 9, 2, 47, 'zero')
+      (7, 'cust07', 4, 1, 47, 'one')
+      (9, 'cust09', 3, 17, 43, 'zero')
+      (10, 'cust10', 8, 3, 50, 'one')
+      (12, 'cust12', 2, 46, 50, 'zero')
+
+/optimiser_off_eager_agg
+select id, name, count(*), min(v), max(v), nname from ${testName2}_cust, ${testName2}_ord o, ${testName2}_li l, ${testName2}_nat where id = cid and l.ok = o.ok and q <= 3 and f = 'R' and nat = nk group by id, name, nname;
+rows: (1, 'cust01', 3, 22, 43, 'one')
+      (2, 'cust02', 8, 1, 50, 'two')
+      (3, 'cust03', 2, 26, 27, 'zero')
+      (4, 'cust04', 5, 5, 43, 'one')
+      (5, 'cust05', 5, 5, 31, 'two')
+      (6, 'cust06', 9, 2, 47, 'zero')
+      (7, 'cust07', 4, 1, 47, 'one')
+      (9, 'cust09', 3, 17, 43, 'zero')
+      (10, 'cust10', 8, 3, 50, 'one')
+      (12, 'cust12', 2, 46, 50, 'zero')
+
+select id, name, sum(v), nname from ${testName2}_cust, ${testName2}_ord o, ${testName2}_li l, ${testName2}_nat where id = cid and l.ok = o.ok and q <= 3 and f = 'R' and nat = nk group by id, name, nname order by sum(v) desc limit 5;
+ordered rows: (2, 'cust02', 200, 'two')
+      (6, 'cust06', 178, 'zero')
+      (10, 'cust10', 176, 'one')
+      (7, 'cust07', 106, 'one')
+      (12, 'cust12', 96, 'zero')
+
+/optimiser_off_eager_agg
+select id, name, sum(v), nname from ${testName2}_cust, ${testName2}_ord o, ${testName2}_li l, ${testName2}_nat where id = cid and l.ok = o.ok and q <= 3 and f = 'R' and nat = nk group by id, name, nname order by sum(v) desc limit 5;
+ordered rows: (2, 'cust02', 200, 'two')
+      (6, 'cust06', 178, 'zero')
+      (10, 'cust10', 176, 'one')
+      (7, 'cust07', 106, 'one')
+      (12, 'cust12', 96, 'zero')
+
+// cust.id 5 twice
+load ${testName2}_cust "../DATA/EagerAgg/cust2.tbl" <field_delimiter> = "|";
+success
+
+select id, name, sum(v), nname from ${testName2}_cust, ${testName2}_ord o, ${testName2}_li l, ${testName2}_nat where id = cid and l.ok = o.ok and q <= 3 and f = 'R' and nat = nk group by id, name, nname;
+rows: (1, 'cust01', 94, 'one')
+      (2, 'cust02', 200, 'two')
+      (3, 'cust03', 53, 'zero')
+      (4, 'cust04', 83, 'one')
+      (5, 'cust05', 188, 'two')
+      (6, 'cust06', 178, 'zero')
+      (7, 'cust07', 106, 'one')
+      (9, 'cust09', 83, 'zero')
+      (10, 'cust10', 176, 'one')
+      (12, 'cust12', 96, 'zero')
+
+/optimiser_off_eager_agg
+select id, name, sum(v), nname from ${testName2}_cust, ${testName2}_ord o, ${testName2}_li l, ${testName2}_nat where id = cid and l.ok = o.ok and q <= 3 and f = 'R' and nat = nk group by id, name, nname;
+rows: (1, 'cust01', 94, 'one')
+      (2, 'cust02', 200, 'two')
+      (3, 'cust03', 53, 'zero')
+      (4, 'cust04', 83, 'one')
+      (5, 'cust05', 188, 'two')
+      (6, 'cust06', 178, 'zero')
+      (7, 'cust07', 106, 'one')
+      (9, 'cust09', 83, 'zero')
+      (10, 'cust10', 176, 'one')
+      (12, 'cust12', 96, 'zero')
+
+select id, name, count(*), min(v), max(v), nname from ${testName2}_cust, ${testName2}_ord o, ${testName2}_li l, ${testName2}_nat where id = cid and l.ok = o.ok and q <= 3 and f = 'R' and nat = nk group by id, name, nname;
+rows: (1, 'cust01', 3, 22, 43, 'one')
+      (2, 'cust02', 8, 1, 50, 'two')
+      (3, 'cust03', 2, 26, 27, 'zero')
+      (4, 'cust04', 5, 5, 43, 'one')
+      (5, 'cust05', 10, 5, 31, 'two')
+      (6, 'cust06', 9, 2, 47, 'zero')
+      (7, 'cust07', 4, 1, 47, 'one')
+      (9, 'cust09', 3, 17, 43, 'zero')
+      (10, 'cust10', 8, 3, 50, 'one')
+      (12, 'cust12', 2, 46, 50, 'zero')
+
+/optimiser_off_eager_agg
+select id, name, count(*), min(v), max(v), nname from ${testName2}_cust, ${testName2}_ord o, ${testName2}_li l, ${testName2}_nat where id = cid and l.ok = o.ok and q <= 3 and f = 'R' and nat = nk group by id, name, nname;
+rows: (1, 'cust01', 3, 22, 43, 'one')
+      (2, 'cust02', 8, 1, 50, 'two')
+      (3, 'cust03', 2, 26, 27, 'zero')
+      (4, 'cust04', 5, 5, 43, 'one')
+      (5, 'cust05', 10, 5, 31, 'two')
+      (6, 'cust06', 9, 2, 47, 'zero')
+      (7, 'cust07', 4, 1, 47, 'one')
+      (9, 'cust09', 3, 17, 43, 'zero')
+      (10, 'cust10', 8, 3, 50, 'one')
+      (12, 'cust12', 2, 46, 50, 'zero')
+
+drop table ${testName2}_li;
+success
+drop table ${testName2}_ord;
+success
+drop table ${testName2}_nat;
+success
+drop table ${testName2}_cust;
+success
