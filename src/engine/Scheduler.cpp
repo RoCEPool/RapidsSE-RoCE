@@ -988,8 +988,21 @@ void Scheduler::vScheduleTask(Task* pKnownTask)
   
   pSchedule->vGrabThreadIdleQueue();
   
-  if (bThread_AssignIdle(pKnownTask)) {
+  // an idle thread is taken off the idle queue under its lock and handed the
+  // task after the lock is dropped: the hand-over (the thread's mutex, a
+  // signal that wakes it) took the lock of the idle queue with it, and every
+  // other thread that scheduled a task spun on that lock meanwhile (TPC-H
+  // stack samples: 40% of the busy stacks). The thread taken off cannot be
+  // taken by another; it waits on its own mutex until it has the task.
+  // (bThread_AssignIdle does the same under the lock.)
+  Thread* pIdle = pSchedule->pThreadPopIdleNL();
+  if (pIdle) {
     pSchedule->vDropThreadIdleQueue();
+    RASSERT(HS_IDLE == pIdle->eThreadState());
+    pIdle->pMutex()->vLock(pKnownTask);
+    pIdle->vTask(pKnownTask);
+    pIdle->pMutex()->vSignalAndUnlock(pKnownTask);
+    // DO NOT TOUCH TASK
     return;
   }
   
