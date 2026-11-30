@@ -47,6 +47,7 @@ Stz* P_FixedNm      = "bFixedNm"_Stz;
 Stz* P_FixedPos     = "bFixedPos"_Stz;
 Stz* P_NotFirst     = "bNotFirst"_Stz;
 Stz* P_NullPasses   = "bNullPasses"_Stz;
+Stz* P_PtnDir       = "iPtnDir"_Stz;
 Stz* P_FanOut       = "nFanOut"_Stz;
 Stz* P_EstRows      = "nEstRows"_Stz;
 Stz* P_Fn           = "Fn"_Stz;

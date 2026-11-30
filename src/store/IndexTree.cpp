@@ -36,6 +36,8 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <atomic>
+#include <unordered_map>
 #include <cstddef>
 #include "StatementCache.hpp"
 #include <stdlib.h>
@@ -2582,4 +2584,182 @@ static void* aGbyHashFindGen(void* aIndexInfo, void* pEntWrk, void* aKey, i8 nPa
     pIndexInfo->m_aGbyHash = pHash;
   }
   return pHash->pFindInsertGen((Ent*) pEntWrk, (Key*) aKey, nPayloadBytes, pbNew);
+}
+
+/*----------------------------------------------------------------------------*/
+/* partition directory: which partition holds the rows of a key               */
+/*----------------------------------------------------------------------------*/
+// A join on a column that the joined table is not partitioned by sent each
+// arriving row to every partition (broadcast): TPC-H Q09 joins about 320
+// thousand lineitem rows to orders by o_orderkey, orders being partitioned by
+// o_custkey, and every partition stored all of them. When the table lives in
+// this process (a grid of one node) and every key of an integer index is in
+// one partition only (o_orderkey, unique), the directory maps each key to its
+// partition and the row is sent there alone (Card_Deck, the stage cast of the
+// join; vExtern_PotAllotRowPdsDir). A key the table does not have goes where
+// its hash says: no partition has it. A directory is made once per table data
+// epoch (STORE::iColCacheDataEpoch) and index; dense keys take a byte each,
+// others a hash map.
+namespace {
+  struct PtnDir {
+    Table* pTable = nullptr;
+    i8 iIndexNo = 0;
+    i8 iEpoch = -1;
+    bool bUsable = false;
+    i8 iMin = 0;
+    std::vector<signed char> aiDense;            // partition + 1, 0: none
+    std::unordered_map<i8, signed char> mSparse;
+  };
+  std::mutex goPtnDirLock;
+  std::vector<std::atomic<PtnDir*>*> gapPtnDir;    // by directory number
+  std::vector<std::pair<Table*, i8>> gaxPtnDirKey;
+  std::vector<PtnDir*> gapPtnDirRetired;           // freed one replacement later
+
+  PtnDir* pPtnDirBuild(Table* pTable, i8 iIndexNo)
+  {
+    PtnDir* p = new PtnDir;
+    p->pTable = pTable;
+    p->iIndexNo = iIndexNo;
+    p->iEpoch = STORE::iColCacheDataEpoch();
+    i8 nPtns = AM::PTNMAP::nPtnsInGrid();
+    if (AM::GRID::nKnownNodes() != 1 || nPtns < 2 || nPtns > 120)
+      return p;
+    std::vector<IndexTree*> apTree;
+    for (i8 t = 0; t < nPtns; t++) {
+      LglPtn tLglPtn;
+      tLglPtn = t;
+      TablePtn* pTablePtn = pTable->pTablePtn(pTable->iPtnNoToTablePtn(tLglPtn));
+      IndexTree* pTree = pTablePtn ? pTablePtn->pIndexTree(iIndexNo) : nullptr;
+      if (! pTree)
+        return p;
+      apTree.push_back(pTree);
+    }
+    // the range of the keys
+    i8 iMin = 0, iMax = 0, nKeys = 0;
+    for (IndexTree* pTree : apTree) {
+      void* aBuf = nullptr;
+      for (void* aEnt = aExtern_IndexTreeBegin(pTree, &aBuf); aEnt; aEnt = aExtern_EntBufferNextEntry(&aBuf, aEnt)) {
+        i8 iKey = ((Ent_int*) aEnt)->m_iIntElm0;
+        if (nKeys == 0 || iKey < iMin) iMin = iKey;
+        if (nKeys == 0 || iKey > iMax) iMax = iKey;
+        nKeys++;
+      }
+    }
+    if (nKeys == 0)
+      return p;
+    bool bDense = (u8) (iMax - iMin) < (u8) 256 << 20 && (u8) (iMax - iMin) <= (u8) nKeys * 8;
+    if (bDense)
+      p->aiDense.assign((size_t) (iMax - iMin + 1), 0);
+    p->iMin = iMin;
+    for (i8 t = 0; t < nPtns; t++) {
+      void* aBuf = nullptr;
+      for (void* aEnt = aExtern_IndexTreeBegin(apTree[t], &aBuf); aEnt; aEnt = aExtern_EntBufferNextEntry(&aBuf, aEnt)) {
+        i8 iKey = ((Ent_int*) aEnt)->m_iIntElm0;
+        if (iKey == C_DATUM_NULL)
+          continue;
+        signed char& c = bDense ? p->aiDense[(size_t) (iKey - iMin)] : p->mSparse[iKey];
+        if (c == 0)
+          c = (signed char) (t + 1);
+        else if (c != (signed char) (t + 1)) {
+          p->aiDense.clear();                  // a key in two partitions: no directory
+          p->mSparse.clear();
+          return p;
+        }
+      }
+    }
+    p->bUsable = true;
+    return p;
+  }
+
+  PtnDir* pPtnDirCurrent(i8 iDir)
+  {
+    std::atomic<PtnDir*>* pa;
+    {
+      std::lock_guard<std::mutex> oGuard(goPtnDirLock);
+      if (iDir < 0 || iDir >= (i8) gapPtnDir.size())
+        return nullptr;
+      pa = gapPtnDir[iDir];
+      PtnDir* p = pa->load(std::memory_order_acquire);
+      if (p && p->iEpoch == STORE::iColCacheDataEpoch())
+        return p;
+      if (! gaxPtnDirKey[iDir].first)
+        return nullptr;                        // the table was dropped
+      PtnDir* pNew = pPtnDirBuild(gaxPtnDirKey[iDir].first, gaxPtnDirKey[iDir].second);
+      pa->store(pNew, std::memory_order_release);
+      // a lookup reads a directory only while the epoch it was made at holds
+      // (iExtern_PtnDirectoryLookup), so the one replaced now is freed at the
+      // next replacement
+      if (p) {
+        for (PtnDir* q : gapPtnDirRetired)
+          delete q;
+        gapPtnDirRetired.assign(1, p);
+      }
+      return pNew;
+    }
+  }
+}
+
+namespace STORE {
+  // the directory of the partitions of the keys of an index (plan time):
+  // its number, or -1 when the rows of a key may be in more than one
+  // partition, or the table is not all in this process
+  i8 iPtnDirectory(Table* pTable, i8 iIndexNo)
+  {
+    i8 iDir = -1;
+    {
+      std::lock_guard<std::mutex> oGuard(goPtnDirLock);
+      for (size_t i = 0; i < gaxPtnDirKey.size(); i++)
+        if (gaxPtnDirKey[i].first == pTable && gaxPtnDirKey[i].second == iIndexNo)
+          iDir = (i8) i;
+      if (iDir < 0) {
+        iDir = (i8) gapPtnDir.size();
+        gapPtnDir.push_back(new std::atomic<PtnDir*>(nullptr));
+        gaxPtnDirKey.push_back({pTable, iIndexNo});
+      }
+    }
+    PtnDir* p = pPtnDirCurrent(iDir);
+    return p && p->bUsable ? iDir : -1;
+  }
+
+  // a table or index is dropped: its directories go (a new table may get the
+  // address of the old one)
+  void vPtnDirectoryForget(Table* pTable)
+  {
+    std::lock_guard<std::mutex> oGuard(goPtnDirLock);
+    for (size_t i = 0; i < gaxPtnDirKey.size(); i++)
+      if (gaxPtnDirKey[i].first == pTable) {
+        gaxPtnDirKey[i].first = nullptr;
+        PtnDir* p = gapPtnDir[i]->exchange(nullptr, std::memory_order_acq_rel);
+        if (p)
+          gapPtnDirRetired.push_back(p);
+      }
+  }
+}
+
+// the partition (logical partition number) of the rows of the key, or -1:
+// the table has no such key, or the directory no longer holds (the data
+// changed since the plan and a key is now in two partitions)
+extern "C" i8 iExtern_PtnDirectoryLookup(i8 iDir, i8 iKey)
+{
+  static thread_local i8 st_iDir = -1;
+  static thread_local i8 st_iEpoch = -1;
+  static thread_local PtnDir* st_pDir = nullptr;
+  i8 iEpoch = STORE::iColCacheDataEpoch();
+  PtnDir* p = st_pDir;
+  if (iDir != st_iDir || iEpoch != st_iEpoch) {
+    p = pPtnDirCurrent(iDir);
+    st_iDir = iDir;
+    st_iEpoch = p ? p->iEpoch : -1;
+    st_pDir = p;
+  }
+  if (! p || ! p->bUsable)
+    return -1;
+  if (! p->aiDense.empty()) {
+    u8 u = (u8) (iKey - p->iMin);
+    if (u >= p->aiDense.size())
+      return -1;
+    return (i8) p->aiDense[u] - 1;
+  }
+  auto it = p->mSparse.find(iKey);
+  return it == p->mSparse.end() ? -1 : (i8) it->second - 1;
 }

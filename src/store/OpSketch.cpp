@@ -216,6 +216,7 @@ void OpSketch::vCopyColHsh(ColHsh* pColHsh)
 	m_pColHsh = new ColHsh(__FILE__,__LINE__);
 
 	m_pColHsh->m_nCols = pColHsh->m_nCols;
+	m_pColHsh->m_iPtnDir = pColHsh->m_iPtnDir;
 	for (i8 i_Col = 0; i_Col < pColHsh->m_nCols; i_Col++) {
 		m_pColHsh->m_axCols[i_Col].m_i_Col = pColHsh->m_axCols[i_Col].m_i_Col;
 		m_pColHsh->m_axCols[i_Col].m_eColumnType = pColHsh->m_axCols[i_Col].m_eColumnType;

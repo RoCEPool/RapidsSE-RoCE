@@ -15,6 +15,7 @@ namespace STORE
   public:
 
     i8 m_nCols;
+    i8 m_iPtnDir;   // >= 0: send each row to the partition of its key (IndexTree.cpp partition directory)
 
     struct {
       i8   m_i_Col;

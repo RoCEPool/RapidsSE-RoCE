@@ -3,6 +3,7 @@
 /*============================================================================*/
 
 #include "Card_Deck.hpp"
+namespace STORE { class Table; i8 iPtnDirectory(Table* pTable, i8 iIndexNo); }
 #include <set>
 #include <string>
 #include "AM.hpp"
@@ -16,6 +17,13 @@
 #include "Card_StreamPtn.hpp"
 
 #include "Card_OP.hpp"
+#include "Card_Table.hpp"
+#include "Card_Index.hpp"
+#include "Card_TableNm.hpp"
+#include "Card_Hash.hpp"
+#include "Index.hpp"
+#include "IndexDef.hpp"
+#include "Table.hpp"
 #include "CardIter.hpp"
 #include "Grid.hpp"
 #include "MY.hpp"
@@ -603,6 +611,35 @@ eXK Card_Deck::eAddStageCast_toPrev_cast(CardIter*        pCI,
       // These need the table to be partitioned on the column that is looked
       // up (PARTITION BY), so that one partition holds all matches. Refuse
       // the query instead of returning a wrong result.
+      // The partition directory (IndexTree.cpp): when every key of the
+      // joined index is in one partition and the table is all in this
+      // process, each row goes to the partition that holds its key, as a
+      // hash cast goes to the partition of its hash (TPC-H Q09 broadcast 320
+      // thousand lineitem rows to every partition of orders, joined by
+      // o_orderkey and partitioned by o_custkey). All the matches of a row
+      // are then in the partition it reaches, so the operators below are
+      // right too. Job tag /optimiser_off_ptn_directory: broadcast.
+      if (AM::PTNMAP::nPtnsInGrid() > 1 && p_cast_prev && p_term_tblCol_hash &&
+          p_term_tblCol_hash->eCTVal() == CT_INTEGER &&
+          ! AM::JOB::bHasTag("<optimiser_off_ptn_directory>"_Stz) && ! AM::JOB::bHasTag("<optimiser_off_all>"_Stz)) {
+        i8 iDir = -1;
+        Card_Table* p_table_dir = p_OP_curr->pSub_table();
+        if (p_table_dir && p_table_dir->pSub_tableNm() && p_idxColList_join->nChildCards() == 1) {
+          Index* pIndex = p_index_join->pGetIndex(p_table_dir->pSub_tableNm());
+          Table* pTable = Card_Table::pAccess_Table(p_table_dir->pSub_tableNm()->szFacet(SF_TBL_NM));
+          if (pIndex && pTable && pIndex->pIndexDef()->eKeyKind() == KE_INT && pIndex->pIndexDef()->nColumns() == 1)
+            iDir = STORE::iPtnDirectory(pTable, pIndex->iIndexNo());
+        }
+        if (iDir >= 0) {
+          p_cast_prev->SYM(SF_STG_CAST,"hashcast"_Stz);
+          pCI->E.p_expr = pCI->pBackSearch_expr_For_col(p_term_tblCol_hash->pSymbol(), pCI->E.i_Op);
+          p_hash_prior_new = Card_Hash::pDerive(pCI->E.p_expr, p_emitted_prev);
+          p_hash_prior_new->pSymbol()->Y_vSet(P_PtnDir, iDir);
+          pCI->vInsertBefore(p_hash_prior_new, p_cast_prev);
+          return XK_HASHCAST;
+        }
+      }
+
       if (AM::PTNMAP::nPtnsInGrid() > 1) {
         bool bOuterJoin = CK_o_INDEXJOIN == p_OP_curr->eCard() && p_OP_curr->pSub_outerJoin();
         if (CK_o_KEYEXISTS    == p_OP_curr->eCard() ||

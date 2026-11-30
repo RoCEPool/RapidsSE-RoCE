@@ -4,7 +4,7 @@
 
 #include <array>
 #include "BASE.h"
-namespace STORE { void vColCacheCatalogueChanged(void); }
+namespace STORE { void vColCacheCatalogueChanged(void); class Table; void vPtnDirectoryForget(Table* pTable); }
 
 #include "RowCoder.hpp"
 #include "HeadLine.hpp"
@@ -126,6 +126,7 @@ Table::Table(Stz* szTableNm, eTT eKind)
 Table::~Table(void) noexcept(false)
 {
   STORE::vColCacheCatalogueChanged();   // statement caches (Steps_SqlCompiler.cpp)
+  STORE::vPtnDirectoryForget(this);     // partition directories (IndexTree.cpp)
   _precondition_(_ADDRESS_,_MAGIC_,CN_TABLE,_FOOTER_);
   //vTrace(">>>>>>>>>>>>>>>>>>>>> ~Table gets called\n"_Stz);
   m_pIdxVec->vClear();

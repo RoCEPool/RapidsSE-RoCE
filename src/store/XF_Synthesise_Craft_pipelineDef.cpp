@@ -292,6 +292,8 @@ void XF_Synthesise_Craft_pipelineDef::vCraftArgDefs(void)
       m_pOpDef->vAppend(new ArgDef(0, "expr"_Stz, sExpr, __FILE__, __LINE__));
       m_pOpDef->m_pColHsh = new ColHsh(__FILE__,__LINE__);
       m_pOpDef->m_pColHsh->vUpdate(_pCard_Hash(p_OP)->pSub_hashing());
+      if (p_OP->pSymbol()->Y_bHas(P_PtnDir))
+        m_pOpDef->m_pColHsh->m_iPtnDir = p_OP->pSymbol()->Y_iGet(P_PtnDir);
       break;
 
     case CK_o_HAVING:
