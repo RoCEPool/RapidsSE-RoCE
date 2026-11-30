@@ -31,6 +31,7 @@ ColHsh::ColHsh(const char* azFile, i8 iLine)
     m_axCols[i_Col].m_sHashOf     = "?"_Stz;
   }
   m_nCols = 0;
+  m_iPtnDir = -1;
 
   _postcondition_(_ADDRESS_,_MAGIC_,CN_COLHSH,_FOOTER_);
 }

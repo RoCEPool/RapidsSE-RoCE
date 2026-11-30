@@ -683,6 +683,14 @@ void CodeSynthUtils::vReplaceTubPot(String* sLine, OpSketch* pOpSketch) {
     }
     else {
       RASSERT(pOpSketch->m_eSketchKind == SK_POT || pOpSketch->m_eSketchKind == SK_PRJPOT);
+      // to the partition that holds the key (Card_Deck, partition directory)
+      if (pOpSketch->m_pColHsh && pOpSketch->m_pColHsh->m_iPtnDir >= 0) {
+        s256 sCall;
+        sCall.vSprint("vExtern_PotAllotRowPdsDir((void*)aDynamicT,%lld,aMixVal,iMixLen,&azStringDyn,&nMaxStrAreaLen) /* m_fp_vExtern_PotAllotRowPds */"_Stz,
+                      (long long) pOpSketch->m_pColHsh->m_iPtnDir);
+        bResult = StrLib::bReplace(sLine->azStr(), sLine->nAreaBytes(), "__EXTERN_ALLOTROW__()", sCall.azChar());
+      }
+      else
 			bResult = StrLib::bReplace(sLine->azStr(), sLine->nAreaBytes(), "__EXTERN_ALLOTROW__()",
 																 "aDynamicT->m_fp_vExtern_PotAllotRowPds((void*)aDynamicT,aMixVal,iMixLen,&azStringDyn,&nMaxStrAreaLen)");
 

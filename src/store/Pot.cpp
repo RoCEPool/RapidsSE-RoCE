@@ -25,10 +25,11 @@ __aFooterFunction(Pot)
 /*----------------------------------------------------------------------------*/
 /* allot a new row                                                            */
 /*----------------------------------------------------------------------------*/
+static void vPotAllotRowPdsTo(Dynamic_T* pDynamic, LglPtn tLglPtn, char** aazStrArea, i8* pnMaxStrAreaLen);
+
 extern "C" void vExtern_PotAllotRowPds(void* aDynamicT, byte* aMixIn, i8 iMixInLen, char** aazStrArea, i8* pnMaxStrAreaLen) {
 
 	Dynamic_T* pDynamic = (Dynamic_T*)aDynamicT;
-	Pot* pPot = (Pot*)pDynamic->m_pPot;
 
 	// calculate the key hash
 	i8 iKeyHash = HshLib::iHash(aMixIn,iMixInLen);
@@ -36,6 +37,28 @@ extern "C" void vExtern_PotAllotRowPds(void* aDynamicT, byte* aMixIn, i8 iMixInL
 	// get the lgtptn
 	LglPtnMap* pPtnMap = AM::pLglPtnMap();
 	LglPtn tLglPtn = pPtnMap->tHashToLglPtnId(iKeyHash);
+	vPotAllotRowPdsTo(pDynamic, tLglPtn, aazStrArea, pnMaxStrAreaLen);
+}
+
+// A row whose partition is the one that holds its key in the joined table
+// (the partition directory iDir of IndexTree.cpp, Card_Deck): an integer key
+// of 8 bytes. A key the table does not have goes where its hash says.
+extern "C" i8 iExtern_PtnDirectoryLookup(i8 iDir, i8 iKey);
+extern "C" void vExtern_PotAllotRowPdsDir(void* aDynamicT, i8 iDir, byte* aMixIn, i8 iMixInLen, char** aazStrArea, i8* pnMaxStrAreaLen) {
+
+	Dynamic_T* pDynamic = (Dynamic_T*)aDynamicT;
+	i8 iPtn = iMixInLen == (i8) sizeof(i8) ? iExtern_PtnDirectoryLookup(iDir, *(i8*) aMixIn) : -1;
+	LglPtn tLglPtn;
+	if (iPtn >= 0)
+		tLglPtn = iPtn;
+	else
+		tLglPtn = AM::pLglPtnMap()->tHashToLglPtnId(HshLib::iHash(aMixIn,iMixInLen));
+	vPotAllotRowPdsTo(pDynamic, tLglPtn, aazStrArea, pnMaxStrAreaLen);
+}
+
+static void vPotAllotRowPdsTo(Dynamic_T* pDynamic, LglPtn tLglPtn, char** aazStrArea, i8* pnMaxStrAreaLen) {
+
+	Pot* pPot = (Pot*)pDynamic->m_pPot;
 
 	try {
 		Row* aDstRow;

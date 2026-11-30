@@ -1,0 +1,84 @@
+/*----------------------------------------------------------------------------*/
+/* ptnDirectory.test -- a join on a unique key that is not the partition key  */
+/*----------------------------------------------------------------------------*/
+
+// b is partitioned by g and joined by id, its unique key: each arriving row
+// goes to the partition that holds its key (the partition directory of
+// IndexTree.cpp, Card_Deck) instead of to every partition. The outer, semi and
+// anti joins are right that way too. After a load puts key 5 in more than one
+// partition the directory does not hold and the join broadcasts again. Each
+// query also runs with /optimiser_off_ptn_directory.
+
+create table ${testName2}_b (id integer not null, g integer not null, name varchar(10)) partition by (g);
+success
+create index ${testName2}_b_Ix on ${testName2}_b (id);
+affected: 0
+create table ${testName2}_a (k integer not null, x integer) partition by (k);
+success
+load ${testName2}_b "../DATA/PtnDir/b1.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_a "../DATA/PtnDir/a1.tbl" <field_delimiter> = "|";
+success
+
+select a.k, b.name from ${testName2}_a a, ${testName2}_b b where a.x = b.id;
+rows: (1, 'n3')
+      (2, 'n5')
+      (3, 'n5')
+      (6, 'n20')
+      (7, 'n1')
+      (8, 'n14')
+
+/optimiser_off_ptn_directory
+select a.k, b.name from ${testName2}_a a, ${testName2}_b b where a.x = b.id;
+rows: (1, 'n3')
+      (2, 'n5')
+      (3, 'n5')
+      (6, 'n20')
+      (7, 'n1')
+      (8, 'n14')
+
+select k from ${testName2}_a a where exists (select * from ${testName2}_b b where b.id = a.x);
+rows: (1)
+      (2)
+      (3)
+      (6)
+      (7)
+      (8)
+
+select k from ${testName2}_a a where not exists (select * from ${testName2}_b b where b.id = a.x);
+rows: (4)
+      (5)
+
+select a.k, b.name from ${testName2}_a a left outer join ${testName2}_b b on a.x = b.id;
+rows: (1, 'n3')
+      (2, 'n5')
+      (3, 'n5')
+      (4, NULL)
+      (5, NULL)
+      (6, 'n20')
+      (7, 'n1')
+      (8, 'n14')
+
+// key 5 in more than one partition
+load ${testName2}_b "../DATA/PtnDir/b2.tbl" <field_delimiter> = "|";
+success
+
+select a.k, b.name from ${testName2}_a a, ${testName2}_b b where a.x = b.id;
+rows: (1, 'n3')
+      (2, 'n5')
+      (2, 'n5b')
+      (2, 'n5c')
+      (3, 'n5')
+      (3, 'n5b')
+      (3, 'n5c')
+      (6, 'n20')
+      (7, 'n1')
+      (8, 'n14')
+
+select a.k, b.name from ${testName2}_a a left outer join ${testName2}_b b on a.x = b.id;
+failure contains: 'EC_NOT_IMPLEMENTED'
+
+drop table ${testName2}_a;
+success
+drop table ${testName2}_b;
+success
