@@ -121,6 +121,7 @@ namespace Parser
     antlrcpp::Any visitSubquery(sqlParser::SubqueryContext *pCtx)                 override;
     antlrcpp::Any visitSelectList(sqlParser::SelectListContext *pCtx)             override;
     antlrcpp::Any visitSelectListItem(sqlParser::SelectListItemContext* pCtx)     override;
+    void vResolveOrderOrdinals(QueryNodeList* pOrderItems, QueryNode* pStatement);
     antlrcpp::Any visitOrderByList(sqlParser::OrderByListContext *pCtx)           override;
     antlrcpp::Any visitOrderByListItem(sqlParser::OrderByListItemContext *pCtx)   override;
     antlrcpp::Any visitGroupByListItem(sqlParser::GroupByListItemContext *pCtx)   override;

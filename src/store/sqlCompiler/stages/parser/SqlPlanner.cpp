@@ -4,6 +4,11 @@
 
 #include "BASE.h"
 #include "SqlPlanner.hpp"
+#include "ProjectOp.hpp"
+#include "OrderItem.hpp"
+#include "ProjectedColumn.hpp"
+#include "UnionOp.hpp"
+#include "IntegerLiteral.hpp"
 #include "AM.hpp"
 
 #include "sqlLexer.h"
@@ -1048,6 +1053,7 @@ antlrcpp::Any SqlPlanner::xPlanSelect(Ctx *pCtx, sqlParser::SelectExprContext *p
 
     ASSERT(m_pOrderItems);
     ASSERT(m_pOrderItems->nItems() > 0);
+    vResolveOrderOrdinals(m_pOrderItems, pStmt);
 
     // Convert the QueryNodeList to a OrderItemList
     QueryNode* pOrderItemList = OrderItemList::pCreate();
@@ -1269,6 +1275,7 @@ antlrcpp::Any SqlPlanner::visitSetQuery(sqlParser::SetQueryContext *pCtx)
 
       ASSERT(m_pOrderItems);
       ASSERT(m_pOrderItems->nItems() > 0);
+      vResolveOrderOrdinals(m_pOrderItems, pSubStatement);
 
       // Convert the QueryNodeList to a OrderItemList
       QueryNode* pOrderItemList = OrderItemList::pCreate();
@@ -3300,6 +3307,48 @@ antlrcpp::Any SqlPlanner::visitInlineCast(sqlParser::InlineCastContext* pCtx)
   m_pExprStack->vPush(pCastExpr);
 
   return nullptr;
+}
+
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
+/* ORDER BY <n>: the n-th expression of the select list                       */
+/* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
+// "ORDER BY 1" ordered by the constant 1 and failed further on (Error:
+// EC_NONE). An integer literal from 1 to the number of the select list's
+// columns is that column's expression, as if it had been written out. Not
+// under a set operation (UNION), whose columns are not those of one select.
+void SqlPlanner::vResolveOrderOrdinals(QueryNodeList* pOrderItems, QueryNode* pStatement)
+{
+  auto fProject = [](PlanNode* pN, void* pvArg) {
+    UNUSED(pvArg);
+    return ProjectOp::bIsOfType(pN) || UnionOp::bIsOfType(pN);
+  };
+  QueryNode* pProject = _pQueryNode(GraphNav::pBoundedSearch(pStatement, false, true, fProject, nullptr));
+  if (! pProject || UnionOp::bIsOfType(pProject))
+    return;
+  QueryNode* pColumns = ProjectOp::pProjectedColumns(pProject);
+  std::vector<QueryNode*> vColumns;
+  PlanNodeIter* pColIter = pColumns->pNewChildrenIter();
+  while (pColIter->bHasNext())
+    vColumns.push_back(_pQueryNode(pColIter->pNext()));
+  delete pColIter;
+
+  std::vector<QueryNode*> vItems;
+  QueryNode* pItem;
+  while ((pItem = pOrderItems->pPop()) != nullptr)
+    vItems.push_back(pItem);
+  for (QueryNode* pOrderItem : vItems) {
+    QueryNode* pExpr = OrderItem::pExprNode(pOrderItem);
+    if (IntegerLiteral::bIsExactType(pExpr)) {
+      i8 n = IntegerLiteral::iValue(pExpr);
+      if (n < 1 || n > (i8) vColumns.size())
+        SemanticException::vThrow(EC_SEMANTIC_ERROR, ": ORDER BY position out of range"_Stz);
+      QueryNode* pNewExpr = ProjectedColumn::pExprNode(vColumns[n - 1])->pDeepCopy(true);
+      QueryNode* pNewItem = OrderItem::pCreate(pNewExpr, OrderItem::bIsAscending(pOrderItem));
+      delete pOrderItem;
+      pOrderItem = pNewItem;
+    }
+    pOrderItems->vAppend(pOrderItem);
+  }
 }
 
 /* - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
