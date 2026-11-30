@@ -28,6 +28,7 @@
 #include "IndexTree.hpp"
 #include "CrvBuffer.hpp"
 #include "TablePtn.hpp"
+#include "Index.hpp"
 #include "Table.hpp"
 
 #include "ClangDynamic.h"
@@ -52,6 +53,7 @@ static void* aGbyHashFindGen(void* aIndexInfo, void* pEntWrk, void* aKey, i8 nPa
 #include "Stage.hpp"
 #include "Stream.hpp"
 #include "TablePtn.hpp"
+#include "Index.hpp"
 #include "CrwTablePtn.hpp"
 #include "StreamDef.hpp"
 #include "Column.hpp"
@@ -2762,4 +2764,81 @@ extern "C" i8 iExtern_PtnDirectoryLookup(i8 iDir, i8 iKey)
   }
   auto it = p->mSparse.find(iKey);
   return it == p->mSparse.end() ? -1 : (i8) it->second - 1;
+}
+
+/*----------------------------------------------------------------------------*/
+/* is every key of an integer column in one row only (the data as it is now) */
+/*----------------------------------------------------------------------------*/
+// For the SQL compiler (eager aggregation, SqlPlanner.cpp): a join on such a
+// column matches one row at most. True for an index declared unique, else
+// read from the index of the column in every partition (a grid of one node),
+// once per table data epoch: statements are planned again when the epoch
+// moves (Steps_SqlCompiler.cpp), so the answer holds for the plan.
+namespace {
+  struct UniqueKeys { STORE::Table* pTable; std::string sCol; i8 iEpoch; bool bUnique; };
+  std::mutex goUniqueLock;
+  std::vector<UniqueKeys> gaxUnique;
+}
+
+namespace STORE {
+  bool bColumnKeysUnique(Table* pTable, const char* azCol)
+  {
+    std::string sCol = azCol;
+    for (char& c : sCol) c = (char) toupper((unsigned char) c);
+    i8 iEpoch = STORE::iColCacheDataEpoch();
+    std::lock_guard<std::mutex> oGuard(goUniqueLock);
+    for (UniqueKeys& x : gaxUnique)
+      if (x.pTable == pTable && x.sCol == sCol && x.iEpoch == iEpoch)
+        return x.bUnique;
+
+    bool bUnique = false;
+    Index* pIndex = nullptr;
+    IdxVec* pIdxVec = pTable->pIdxVec();
+    for (i8 i = 0; i < pIdxVec->nItems() && ! pIndex; i++) {
+      Index* p = pIdxVec->pGet(i);
+      IndexDef* pDef = p->pIndexDef();
+      if (pDef->nColumns() != 1 || pDef->eKeyKind() != KE_INT)
+        continue;
+      std::string sIx = (const char*) pDef->pGetColumn(0)->szColNm()->azChar();
+      for (char& c : sIx) c = (char) toupper((unsigned char) c);
+      if (sIx == sCol)
+        pIndex = p;
+    }
+    if (pIndex && pIndex->pIndexDef()->bIsUnique())
+      bUnique = true;
+    else if (pIndex && AM::GRID::nKnownNodes() == 1) {
+      i8 nPtns = AM::PTNMAP::nPtnsInGrid();
+      std::vector<i8> aiKeys;
+      bool bAll = true;
+      for (i8 t = 0; t < nPtns && bAll; t++) {
+        LglPtn tLglPtn;
+        tLglPtn = t;
+        TablePtn* pTablePtn = pTable->pTablePtn(pTable->iPtnNoToTablePtn(tLglPtn));
+        IndexTree* pTree = pTablePtn ? pTablePtn->pIndexTree(pIndex->iIndexNo()) : nullptr;
+        if (! pTree) { bAll = false; break; }
+        void* aBuf = nullptr;
+        for (void* aEnt = aExtern_IndexTreeBegin(pTree, &aBuf); aEnt; aEnt = aExtern_EntBufferNextEntry(&aBuf, aEnt)) {
+          i8 iKey = ((Ent_int*) aEnt)->m_iIntElm0;
+          if (iKey != C_DATUM_NULL)
+            aiKeys.push_back(iKey);
+        }
+      }
+      if (bAll) {
+        std::sort(aiKeys.begin(), aiKeys.end());
+        bUnique = std::adjacent_find(aiKeys.begin(), aiKeys.end()) == aiKeys.end();
+      }
+    }
+    if (gaxUnique.size() > 256)
+      gaxUnique.clear();
+    gaxUnique.push_back({pTable, sCol, iEpoch, bUnique});
+    return bUnique;
+  }
+
+  void vColumnKeysForget(Table* pTable)
+  {
+    std::lock_guard<std::mutex> oGuard(goUniqueLock);
+    for (UniqueKeys& x : gaxUnique)
+      if (x.pTable == pTable)
+        x.pTable = nullptr;
+  }
 }
