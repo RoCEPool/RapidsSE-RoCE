@@ -2043,8 +2043,61 @@ void CombinedSrc::vGbyKeyCache(void)
         bPushed = false;
       }
     }
-    if (bPushed || vsCell.empty() || vsCell.size() > 4)
+    if (bPushed || vsCell.empty() || vsCell.size() > 16)
       return;
+  }
+
+  // more than four keys (TPC-H Q10: the customer's key, name, balance, phone,
+  // nation, address and comment): the group of the row before, when every key
+  // is the same. The keys of the last group found are kept in the handler
+  // (the strings copied); consecutive rows of a join often have the keys of
+  // one row of the outer table (the lineitems of an order: one customer). It
+  // stops trying when fewer than one row in eight hits after 512 rows. Job tag
+  // /optimiser_off_gby_last_key.
+  if (vsCell.size() > 4) {
+    if (AM::JOB::bHasTag("<optimiser_off_gby_last_key>"_Stz))
+      return;
+    std::string sN = std::to_string((long long) vsCell.size());
+    std::string sStore;
+    sStore += "  // keep the keys of the group found (CombinedSrc::vGbyKeyCache, last key)\n";
+    sStore += "  if (bLkTry && (u8)aDynamicT->m_xIndexInfoPL[0].m_aGbyHash > 1) {\n";
+    sStore += "    i8 nLk = 0; bool bLkOk = true;\n";
+    for (size_t k = 0; k < vsCell.size(); k++) {
+      std::string sK = std::to_string((long long) k);
+      sStore += "    aiLk[" + sK + "] = " + vsCell[k] + ";\n";
+      sStore += "    if (aiLk[" + sK + "] == C_DATUM_NULL) bLkOk = false;\n";
+      if (! vbInt[k]) {
+        sStore += "    else if (bLkOk) {\n      size_t nS = strlen((const char*)aiLk[" + sK + "]) + 1;\n";
+        sStore += "      if (nLk + (i8)nS > (i8)sizeof(acLk)) bLkOk = false;\n";
+        sStore += "      else { memcpy(acLk + nLk, (const char*)aiLk[" + sK + "], nS); aiLk[" + sK + "] = (i8)(acLk + nLk); nLk += (i8)nS; }\n    }\n";
+      }
+    }
+    sStore += "    aiLkPayload = bLkOk ? aDynamicT->m_aiPayload : 0;\n  }\n";
+    sStore += "  L_GbyKeyCached_" + sStage + ":;\n";
+    sCode.insert(pAgg, sStore);
+    std::string sTry;
+    sTry += "  // the group of the row before when its keys are the same (CombinedSrc::vGbyKeyCache, last key)\n";
+    sTry += "  if (bLkTry && ++nLkRows == 512 && nLkHits * 8 < nLkRows)\n    bLkTry = 0;\n";
+    sTry += "  if (bLkTry && aiLkPayload";
+    // the integer keys first, the strings then
+    for (size_t k = 0; k < vsCell.size(); k++)
+      if (vbInt[k])
+        sTry += " &&\n      " + vsCell[k] + " == aiLk[" + std::to_string((long long) k) + "]";
+    for (size_t k = 0; k < vsCell.size(); k++)
+      if (! vbInt[k])
+        sTry += " &&\n      " + vsCell[k] + " != C_DATUM_NULL && strcmp((const char*)" + vsCell[k] +
+                ", (const char*)aiLk[" + std::to_string((long long) k) + "]) == 0";
+    sTry += ") {\n    nLkHits++;\n    aDynamicT->m_aiPayload = aiLkPayload;\n    goto L_GbyKeyCached_" + sStage + ";\n  }\n";
+    sCode.insert(pKey, sTry);
+    size_t pBrace = sCode.find("{\n");
+    if (pBrace == std::string::npos || pBrace > pKey)
+      return;
+    sCode.insert(pBrace + 2, "  i8 aiLk[" + sN + "]; char acLk[2048]; i8* aiLkPayload = 0; int bLkTry = 1; i8 nLkRows = 0, nLkHits = 0;\n");
+    RASSERT(azHandler + sCode.size() < m_caCode + sizeof(m_caCode));
+    memcpy(azHandler, sCode.data(), sCode.size());
+    m_azCodeCrs = azHandler + sCode.size();
+    *m_azCodeCrs = '\0';
+    return;
   }
   // the words of the packed key: where each key starts
   bool bWide = ! AM::JOB::bHasTag("<optimiser_off_gby_key_cache_wide>"_Stz);

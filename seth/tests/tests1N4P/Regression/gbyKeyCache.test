@@ -270,3 +270,50 @@ rows:
   ('abcdefghijklmnopq', 1, 1, 3)
   ('abcdefghijklmnopq', 2, 1, 6)
   ('abcdefghijklmnox', 1, 1, 7)
+
+// more than four keys: the group of the row before when every key is the same
+create table ${testName2}_keys3 (
+  s VARCHAR(20),
+  x INTEGER,
+  y INTEGER,
+  a INTEGER,
+  b INTEGER,
+  t VARCHAR(20)
+);
+success
+Load ${testName2}_keys3 "../DATA/Regression/gbyKeyCache3.csv" ;
+success
+
+select s, y, a, b, t, count(*), sum(x) from ${testName2}_keys3 group by s, y, a, b, t;
+rows:
+  ('abcdefghijklmn', 1, 10, 100, 'ABCDEFGHIJKLMN', 1, 8)
+  ('abcdefghijklmno', 1, 10, 100, 'ABCDEFGHIJKLMNO', 2, 10)
+  ('abcdefghijklmno', 2, 20, 200, 'ABCDEFGHIJKLMNO', 1, 4)
+  ('abcdefghijklmnop', 1, 10, 100, 'ABCDEFGHIJKLMNOP', 1, 2)
+  ('abcdefghijklmnop', 2, 20, 200, 'ABCDEFGHIJKLMNOP', 1, 5)
+  ('abcdefghijklmnopq', 1, 10, 100, 'ABCDEFGHIJKLMNOPQ', 1, 3)
+  ('abcdefghijklmnopq', 2, 20, 200, 'ABCDEFGHIJKLMNOPQ', 1, 6)
+  ('abcdefghijklmnox', 1, 10, 100, 'ABCDEFGHIJKLMNOX', 1, 7)
+
+select s, y, a, b, t, count(*), sum(x) from ${testName2}_keys3 group by s, y, a, b, t;
+rows:
+  ('abcdefghijklmn', 1, 10, 100, 'ABCDEFGHIJKLMN', 1, 8)
+  ('abcdefghijklmno', 1, 10, 100, 'ABCDEFGHIJKLMNO', 2, 10)
+  ('abcdefghijklmno', 2, 20, 200, 'ABCDEFGHIJKLMNO', 1, 4)
+  ('abcdefghijklmnop', 1, 10, 100, 'ABCDEFGHIJKLMNOP', 1, 2)
+  ('abcdefghijklmnop', 2, 20, 200, 'ABCDEFGHIJKLMNOP', 1, 5)
+  ('abcdefghijklmnopq', 1, 10, 100, 'ABCDEFGHIJKLMNOPQ', 1, 3)
+  ('abcdefghijklmnopq', 2, 20, 200, 'ABCDEFGHIJKLMNOPQ', 1, 6)
+  ('abcdefghijklmnox', 1, 10, 100, 'ABCDEFGHIJKLMNOX', 1, 7)
+
+/optimiser_off_gby_last_key
+select s, y, a, b, t, count(*), sum(x) from ${testName2}_keys3 group by s, y, a, b, t;
+rows:
+  ('abcdefghijklmn', 1, 10, 100, 'ABCDEFGHIJKLMN', 1, 8)
+  ('abcdefghijklmno', 1, 10, 100, 'ABCDEFGHIJKLMNO', 2, 10)
+  ('abcdefghijklmno', 2, 20, 200, 'ABCDEFGHIJKLMNO', 1, 4)
+  ('abcdefghijklmnop', 1, 10, 100, 'ABCDEFGHIJKLMNOP', 1, 2)
+  ('abcdefghijklmnop', 2, 20, 200, 'ABCDEFGHIJKLMNOP', 1, 5)
+  ('abcdefghijklmnopq', 1, 10, 100, 'ABCDEFGHIJKLMNOPQ', 1, 3)
+  ('abcdefghijklmnopq', 2, 20, 200, 'ABCDEFGHIJKLMNOPQ', 1, 6)
+  ('abcdefghijklmnox', 1, 10, 100, 'ABCDEFGHIJKLMNOX', 1, 7)
