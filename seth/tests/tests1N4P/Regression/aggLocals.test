@@ -1,0 +1,34 @@
+/*----------------------------------------------------------------------------*/
+/* aggLocals.test -- aggregates sharing an expression                         */
+/*----------------------------------------------------------------------------*/
+
+// The aggregates of a GROUP BY keep the error code and the payload in locals,
+// and an expression that starts a later aggregate is computed once
+// (CombinedSrc::vAggLocals; TPC-H Q01). NULLs go through the shared value.
+// Each query also runs with /optimiser_off_agg_locals.
+
+create table ${testName2}_a (g varchar(1) not null, p decimal(12,2), d decimal(12,2), t decimal(12,2));
+success
+load ${testName2}_a "../DATA/AggLocals/a.tbl" <field_delimiter> = "|";
+success
+
+select g, sum(p), sum(p * (1 - d)), sum(p * (1 - d) * (1 + t)), avg(d), count(*) from ${testName2}_a group by g order by g;
+rows: ('A', 30.00, 25.0000, 9.450000, 0.20, 3)
+      ('B', 105.50, 55.5000, 66.050000, 0.25, 2)
+
+/optimiser_off_agg_locals
+select g, sum(p), sum(p * (1 - d)), sum(p * (1 - d) * (1 + t)), avg(d), count(*) from ${testName2}_a group by g order by g;
+rows: ('A', 30.00, 25.0000, 9.450000, 0.20, 3)
+      ('B', 105.50, 55.5000, 66.050000, 0.25, 2)
+
+select g, sum(p * (1 - d)), sum(p * (1 - d)), count(p * (1 - d)) from ${testName2}_a group by g order by g;
+rows: ('A', 25.0000, 25.0000, 2)
+      ('B', 55.5000, 55.5000, 2)
+
+/optimiser_off_agg_locals
+select g, sum(p * (1 - d)), sum(p * (1 - d)), count(p * (1 - d)) from ${testName2}_a group by g order by g;
+rows: ('A', 25.0000, 25.0000, 2)
+      ('B', 55.5000, 55.5000, 2)
+
+drop table ${testName2}_a;
+success

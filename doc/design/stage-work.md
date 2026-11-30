@@ -90,6 +90,23 @@ Q13 local, four partitions: execute 201 to 123 ms.
 
 Job tag `/optimiser_off_join_pred`: as before.
 
+## Aggregates of a GROUP BY
+
+The macros of the aggregates read and write the error code and the payload
+pointer through `aDynamicT`; every value they push is an `i8` store that may
+alias both, so each macro loaded them again. `CombinedSrc::vAggLocals` gives
+a block of aggregate macros a local error code and payload pointer, written
+back at its end. An aggregate whose whole expression starts a later one keeps
+the value in a local the later one pushes: in TPC-H Q01
+`l_extendedprice * (1 - l_discount)` is computed once for `sum_disc_price`
+and `sum_charge`. Blocks with calls, strings or other `aDynamicT` state are
+left alone. Q01 local, four partitions: stage 255 to 233 ms.
+
+Tried and dropped: each macro at a fixed place of a local stack (so the
+compiler could keep the values in registers) was slower.
+
+Job tag `/optimiser_off_agg_locals`; test `Regression/aggLocals.test`.
+
 ## What was tried and dropped
 
 - Keeping the groups of an integer key as ascending runs instead of in the
