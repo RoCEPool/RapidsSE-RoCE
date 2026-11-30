@@ -141,8 +141,9 @@ eEC Stencil::eSynthesise(PipelineDef *pPipelineDef) {
   // The groups of a group by leave in key order (aExtern_PLBegin sorts the
   // groups of a hash table), as they did from the payload tree. Where the
   // stages that follow only filter, project or hash the rows until a stage
-  // groups, joins or looks them up (and the order is lost there), they leave
-  // as they are in the hash table (aExtern_PLBeginAnyOrder): TPC-H Q18 sorted
+  // groups them again, or joins or looks them up after a filter on the groups
+  // (and the order is lost there), they leave in the order they were made
+  // (aExtern_PLBeginAnyOrder): TPC-H Q18 sorted
   // 1.5M groups of l_orderkey that a filter then drops but for 57, Q16 its
   // distinct groups before grouping them again. Job tag
   // /optimiser_off_gby_any_order.
@@ -173,6 +174,14 @@ eEC Stencil::eSynthesise(PipelineDef *pPipelineDef) {
           for (int k = 0; aszLose[k]; k++)
             if (szNm->bSame((Stz*) aszLose[k]))
               iVerdict = 1;
+          // a join reads its index in the order of the arriving keys: groups in
+          // key order make its lookups walk the index (TPC-H Q10 joins its
+          // groups by o_custkey to customer). Only when a filter on the groups
+          // runs in this stage's traversal (bFilterInEos, Q18's HAVING) are
+          // few expected to reach the join.
+          if (iVerdict == 1 && ! szNm->bSame("gbyAgg"_Stz) &&
+              vsCode[i_Stage].find("before the group gets a row (bFilterInEos)") == std::string::npos)
+            iVerdict = -1;
         }
       }
       if (iVerdict != 1)
