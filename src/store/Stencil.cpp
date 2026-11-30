@@ -138,6 +138,59 @@ eEC Stencil::eSynthesise(PipelineDef *pPipelineDef) {
   // stage's traversal of the groups (CombinedSrc::bFilterInEos)
   for (i8 i_Stage = 0; i_Stage + 1 < nStages; i_Stage++)
     CombinedSrc::bFilterInEos(vsCode[i_Stage], vsCode[i_Stage + 1]);
+  // The groups of a group by leave in key order (aExtern_PLBegin sorts the
+  // groups of a hash table), as they did from the payload tree. Where the
+  // stages that follow only filter, project or hash the rows until a stage
+  // groups them again, or joins or looks them up after a filter on the groups
+  // (and the order is lost there), they leave in the order they were made
+  // (aExtern_PLBeginAnyOrder): TPC-H Q18 sorted
+  // 1.5M groups of l_orderkey that a filter then drops but for 57, Q16 its
+  // distinct groups before grouping them again. Job tag
+  // /optimiser_off_gby_any_order.
+  if (! AM::JOB::bHasTag("<optimiser_off_gby_any_order>"_Stz) && ! AM::JOB::bHasTag("<optimiser_off_all>"_Stz))
+    for (i8 i_Stage = 0; i_Stage < nStages; i_Stage++) {
+      StageDef* pStageDef = pPipelineDef->pGet(i_Stage);
+      i8 iGby = -1, nGby = 0;
+      for (i8 i_Op = 0; i_Op < pStageDef->nItems(); i_Op++)
+        if (pStageDef->pGet(i_Op)->szOpNm()->bSame("gbyAgg"_Stz)) {
+          iGby = i_Op;
+          nGby++;
+        }
+      if (nGby != 1)
+        continue;
+      static const char* const aszPass[] = {"pdsRow", "filter", "project", "hash", "inflate", "dynamic", nullptr};
+      static const char* const aszLose[] = {"gbyAgg", "indexJoin", "keyExists", "keyNotExists", nullptr};
+      int iVerdict = 0;      // 1: order lost, -1: order may be seen
+      for (i8 j_Stage = i_Stage; j_Stage < nStages && iVerdict == 0; j_Stage++) {
+        StageDef* pNext = pPipelineDef->pGet(j_Stage);
+        for (i8 j_Op = (j_Stage == i_Stage ? iGby + 1 : 0); j_Op < pNext->nItems() && iVerdict == 0; j_Op++) {
+          Stz* szNm = pNext->pGet(j_Op)->szOpNm();
+          bool bPass = false;
+          for (int k = 0; aszPass[k] && ! bPass; k++)
+            bPass = szNm->bSame((Stz*) aszPass[k]);
+          if (bPass)
+            continue;
+          iVerdict = -1;
+          for (int k = 0; aszLose[k]; k++)
+            if (szNm->bSame((Stz*) aszLose[k]))
+              iVerdict = 1;
+          // a join reads its index in the order of the arriving keys: groups in
+          // key order make its lookups walk the index (TPC-H Q10 joins its
+          // groups by o_custkey to customer). Only when a filter on the groups
+          // runs in this stage's traversal (bFilterInEos, Q18's HAVING) are
+          // few expected to reach the join.
+          if (iVerdict == 1 && ! szNm->bSame("gbyAgg"_Stz) &&
+              vsCode[i_Stage].find("before the group gets a row (bFilterInEos)") == std::string::npos)
+            iVerdict = -1;
+        }
+      }
+      if (iVerdict != 1)
+        continue;
+      static const std::string sFrom = "aExtern_PLBegin(&";
+      static const std::string sTo = "aExtern_PLBeginAnyOrder(&";
+      for (size_t p = vsCode[i_Stage].find(sFrom); p != std::string::npos; p = vsCode[i_Stage].find(sFrom, p + sTo.size()))
+        vsCode[i_Stage].replace(p, sFrom.size(), sTo);
+    }
   for (i8 i_Stage = 0; i_Stage < nStages; i_Stage++)
     pPipelineDef->pGet(i_Stage)->vCode((Stz*) vsCode[i_Stage].c_str());
 

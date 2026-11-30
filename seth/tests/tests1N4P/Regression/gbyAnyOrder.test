@@ -1,0 +1,66 @@
+/*----------------------------------------------------------------------------*/
+/* gbyAnyOrder.test -- groups that leave in any order                         */
+/*----------------------------------------------------------------------------*/
+
+// The groups of a group by leave in key order, except where the stages that
+// follow only filter, project or hash them until a stage groups, joins or
+// looks them up: then in the order they were made (aExtern_PLBeginAnyOrder,
+// Stencil::eSynthesise; TPC-H Q18, Q16). An integer key with a HAVING-like
+// filter and a join, and a general key (DISTINCT) grouped again. Expected rows
+// from SQLite. Each query also runs with /optimiser_off_gby_any_order.
+
+create table ${testName2}_a (id integer not null, k integer, d date, n integer);
+success
+create index ${testName2}_a_Ix on ${testName2}_a (k);
+affected: 0
+load ${testName2}_a "../DATA/JoinRange/a.tbl" <field_delimiter> = "|";
+success
+create table ${testName2}_b (k integer not null, g integer);
+success
+create index ${testName2}_b_Ix on ${testName2}_b (k);
+affected: 0
+load ${testName2}_b "../DATA/JoinRange/b.tbl" <field_delimiter> = "|";
+success
+
+select b.g, count(*), sum(t.s) from (select k, sum(n) as s from ${testName2}_a group by k) t, ${testName2}_b b where t.k = b.k and t.s > 100 group by b.g order by b.g;
+ordered rows: (0, 25, 4117)
+              (1, 28, 5357)
+              (2, 29, 5576)
+              (3, 25, 4582)
+              (4, 29, 4855)
+              (5, 24, 4338)
+              (6, 25, 4987)
+
+select t.g, count(*) from (select distinct b.g as g, a.n as n from ${testName2}_b b, ${testName2}_a a where a.k = b.k) t group by t.g order by t.g;
+ordered rows: (0, 77)
+              (1, 78)
+              (2, 80)
+              (3, 78)
+              (4, 80)
+              (5, 78)
+              (6, 79)
+
+/optimiser_off_gby_any_order
+select b.g, count(*), sum(t.s) from (select k, sum(n) as s from ${testName2}_a group by k) t, ${testName2}_b b where t.k = b.k and t.s > 100 group by b.g order by b.g;
+ordered rows: (0, 25, 4117)
+              (1, 28, 5357)
+              (2, 29, 5576)
+              (3, 25, 4582)
+              (4, 29, 4855)
+              (5, 24, 4338)
+              (6, 25, 4987)
+
+/optimiser_off_gby_any_order
+select t.g, count(*) from (select distinct b.g as g, a.n as n from ${testName2}_b b, ${testName2}_a a where a.k = b.k) t group by t.g order by t.g;
+ordered rows: (0, 77)
+              (1, 78)
+              (2, 80)
+              (3, 78)
+              (4, 80)
+              (5, 78)
+              (6, 79)
+
+drop table ${testName2}_b;
+success
+drop table ${testName2}_a;
+success

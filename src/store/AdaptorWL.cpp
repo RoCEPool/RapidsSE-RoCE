@@ -746,6 +746,318 @@ void AdaptorWL::vResultMetadata(StreamDef* pStreamDef)
 }
 
 /*----------------------------------------------------------------------------*/
+/* The wireline value of a column of a row                                    */
+/*                                                                            */
+/* xColumnWL may hold the value of an earlier row: only the fields set here   */
+/* are marked set, and a string reuses the memory of the one before.          */
+/*----------------------------------------------------------------------------*/
+static void vFillColumnWL(com::rapidsdata::wirelineprotocol::messages::v5::ColumnValue& xColumnWL,
+                          STORE::Row* pRow, i8 i_Col, StreamDef* pStreamDef)
+{
+  typedef com::rapidsdata::wirelineprotocol::messages::v5::Date DateWL;
+  typedef com::rapidsdata::wirelineprotocol::messages::v5::Time TimeWL;
+  typedef com::rapidsdata::wirelineprotocol::messages::v5::Timestamp TimestampWL;
+  typedef com::rapidsdata::wirelineprotocol::messages::v5::Interval IntervalWL;
+
+  xColumnWL.__isset = com::rapidsdata::wirelineprotocol::messages::v5::_ColumnValue__isset();
+  {
+    DateWL      xDateWL;
+    TimeWL      xTimeWL;
+    TimestampWL xTimestampWL;
+    IntervalWL  xIntervalWL;
+    Dtm         wDtm;
+    Bcd         xBcd;
+    SP_Bcd      spBcd;
+    d8*         pDbl;
+
+    Column* pColumn = pStreamDef->pGetColumn(i_Col);
+    eDM eDatum = pColumn->eDatum();
+
+    // Null check with special case for strings and decimals (why?)
+    bool bIsNull = false;
+    switch (eDatum) {
+      case DM_VCH:
+      case DM_BCD:
+        if (pRow->bIsColNull(i_Col)) {
+          bIsNull = true;
+        }
+        break;
+
+      default:
+        if (pRow->iColVal_int(i_Col) == C_DATUM_NULL) {
+          bIsNull = true;
+        }
+        break;
+    }
+
+    if (bIsNull) {
+      xColumnWL.__set_isNull(true);
+      return;
+    }
+
+    // Not null value
+    i8 iVal = pRow->iColVal_int(i_Col);
+
+    switch (eDatum) {
+      case DM_BCD:
+        xBcd = iVal;
+        xColumnWL.__set_bigDecimalVal(spBcd.sz(xBcd.T.m_iMantissa,xBcd.T.m_iScale)->azChar()); // Fix
+        break;
+
+      case DM_BOL:
+        xColumnWL.__set_booleanVal(iVal);
+        break;
+
+      case DM_DTE:
+        wDtm = iVal;
+        xDateWL.__set_year(wDtm.m_wDte.iYear());
+        xDateWL.__set_month(wDtm.m_wDte.iMonth());
+        xDateWL.__set_day(wDtm.m_wDte.iDay());
+        xColumnWL.__set_dateVal(xDateWL);
+        break;
+
+      case DM_FLT:
+        pDbl = (d8*) &iVal;
+        xColumnWL.__set_doubleVal(*pDbl);
+        break;
+
+      case DM_INT:
+        xColumnWL.__set_bigintVal(iVal);
+        break;
+
+      case DM_IVD:  // day-time, falls through
+      case DM_IVY:  // year-month
+        // We need to set the specific interval type and then only set the fields that matter.
+        wDtm = iVal;
+
+        xIntervalWL.__set_isNegative(wDtm.m_wIvl.T.m_xIvl.m_bIsNeg);
+
+        switch (wDtm.m_wIvl.T.m_xIvl.m_eType) {
+          case IV_NONE:                         NEVER_REACH
+          case IV_SUBCATEGORY_YEARMONTH_START:  NEVER_REACH
+
+          case IV_YEAR:
+            xIntervalWL.__set_type(IntervalType::type::YEAR);
+            xIntervalWL.__set_year((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlYM.m_uMonths / 12);
+            xIntervalWL.__set_month((i8) 0);
+            break;
+
+          case IV_MONTH:
+            xIntervalWL.__set_type(IntervalType::type::MONTH);
+            xIntervalWL.__set_year((i8) 0);
+            xIntervalWL.__set_month((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlYM.m_uMonths);
+            break;
+
+          case IV_YEAR_TO_MONTH:
+            xIntervalWL.__set_type(IntervalType::type::YEAR_TO_MONTH);
+            xIntervalWL.__set_year((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlYM.m_uMonths / 12);
+            xIntervalWL.__set_month((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlYM.m_uMonths % 12);
+            break;
+
+          case IV_SUBCATEGORY_YEARMONTH_END:    NEVER_REACH
+          case IV_SUBCATEGORY_DAYTIME_START:    NEVER_REACH
+
+          case IV_DAY:
+            xIntervalWL.__set_type(IntervalType::type::DAY);
+            xIntervalWL.__set_day((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros / (C_SECS_PER_DAY * C_1M));
+            xIntervalWL.__set_hour((i8) 0);
+            xIntervalWL.__set_minute((i8) 0);
+            xIntervalWL.__set_second((i8) 0);
+            xIntervalWL.__set_nanoseconds((i8) 0);
+            break;
+
+          case IV_HOUR:
+            xIntervalWL.__set_type(IntervalType::type::HOUR);
+            xIntervalWL.__set_day((i8) 0);
+            xIntervalWL.__set_hour((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros / (C_SECS_PER_HR * C_1M));
+            xIntervalWL.__set_minute((i8) 0);
+            xIntervalWL.__set_second((i8) 0);
+            xIntervalWL.__set_nanoseconds((i8) 0);
+            break;
+
+          case IV_MINUTE:
+            xIntervalWL.__set_type(IntervalType::type::MINUTE);
+            xIntervalWL.__set_day((i8) 0);
+            xIntervalWL.__set_hour((i8) 0);
+            xIntervalWL.__set_minute((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros / (C_SECS_PER_MIN * C_1M));
+            xIntervalWL.__set_second((i8) 0);
+            xIntervalWL.__set_nanoseconds((i8) 0);
+            break;
+
+          case IV_SECOND:
+            xIntervalWL.__set_type(IntervalType::type::SECOND);
+            xIntervalWL.__set_day((i8) 0);
+            xIntervalWL.__set_hour((i8) 0);
+            xIntervalWL.__set_minute((i8) 0);
+            xIntervalWL.__set_second((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros / C_1M);
+            xIntervalWL.__set_nanoseconds((i8) (wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros % C_1M) * C_1K);
+            break;
+
+          case IV_DAY_TO_HOUR:
+            xIntervalWL.__set_type(IntervalType::type::DAY_TO_HOUR);
+            xIntervalWL.__set_day((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros    / (C_SECS_PER_DAY * C_1M));
+            xIntervalWL.__set_hour((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros   % (C_SECS_PER_DAY * C_1M) / (C_SECS_PER_HR * C_1M));
+            xIntervalWL.__set_minute((i8) 0);
+            xIntervalWL.__set_second((i8) 0);
+            xIntervalWL.__set_nanoseconds((i8) 0);
+            break;
+
+          case IV_DAY_TO_MINUTE:
+            xIntervalWL.__set_type(IntervalType::type::DAY_TO_MINUTE);
+            xIntervalWL.__set_day((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros    / (C_SECS_PER_DAY * C_1M));
+            xIntervalWL.__set_hour((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros   % (C_SECS_PER_DAY * C_1M) / (C_SECS_PER_HR * C_1M));
+            xIntervalWL.__set_minute((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros % (C_SECS_PER_HR * C_1M)  / (C_SECS_PER_MIN * C_1M));
+            xIntervalWL.__set_second((i8) 0);
+            xIntervalWL.__set_nanoseconds((i8) 0);
+            break;
+
+          case IV_DAY_TO_SECOND:
+            xIntervalWL.__set_type(IntervalType::type::DAY_TO_SECOND);
+            xIntervalWL.__set_day((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros    / (C_SECS_PER_DAY * C_1M));
+            xIntervalWL.__set_hour((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros   % (C_SECS_PER_DAY * C_1M) / (C_SECS_PER_HR * C_1M));
+            xIntervalWL.__set_minute((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros % (C_SECS_PER_HR * C_1M)  / (C_SECS_PER_MIN * C_1M));
+            xIntervalWL.__set_second((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros % (C_SECS_PER_MIN * C_1M) / C_1M);
+            xIntervalWL.__set_nanoseconds((i8) (wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros % C_1M) * C_1K);
+            break;
+
+          case IV_HOUR_TO_MINUTE:
+            xIntervalWL.__set_type(IntervalType::type::HOUR_TO_MINUTE);
+            xIntervalWL.__set_day((i8) 0);
+            xIntervalWL.__set_hour((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros   / (C_SECS_PER_HR * C_1M));
+            xIntervalWL.__set_minute((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros % (C_SECS_PER_HR * C_1M)  / (C_SECS_PER_MIN * C_1M));
+            xIntervalWL.__set_second((i8) 0);
+            xIntervalWL.__set_nanoseconds((i8) 0);
+            break;
+
+          case IV_HOUR_TO_SECOND:
+            xIntervalWL.__set_type(IntervalType::type::HOUR_TO_SECOND);
+            xIntervalWL.__set_day((i8) 0);
+            xIntervalWL.__set_hour((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros   / (C_SECS_PER_HR * C_1M));
+            xIntervalWL.__set_minute((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros % (C_SECS_PER_HR * C_1M)  / (C_SECS_PER_MIN * C_1M));
+            xIntervalWL.__set_second((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros % (C_SECS_PER_MIN * C_1M) / C_1M);
+            xIntervalWL.__set_nanoseconds((i8) (wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros % C_1M) * C_1K);
+            break;
+
+          case IV_MINUTE_TO_SECOND:
+            xIntervalWL.__set_type(IntervalType::type::MINUTE_TO_SECOND);
+            xIntervalWL.__set_day((i8) 0);
+            xIntervalWL.__set_hour((i8) 0);
+            xIntervalWL.__set_minute((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros / (C_SECS_PER_MIN * C_1M));
+            xIntervalWL.__set_second((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros % (C_SECS_PER_MIN * C_1M) / C_1M);
+            xIntervalWL.__set_nanoseconds((i8) (wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros % C_1M) * C_1K);
+            break;
+
+          case IV_SUBCATEGORY_DAYTIME_END:      NEVER_REACH
+          case IV_ENUMS:                        NEVER_REACH
+        }
+
+        xColumnWL.__set_intervalVal(xIntervalWL);
+        break;
+
+      case DM_TME:
+        wDtm = iVal;
+        xTimeWL.__set_hour((i2) wDtm.m_wTme.iHour());
+        xTimeWL.__set_minute((i2) wDtm.m_wTme.iMin());
+        xTimeWL.__set_second((i2) wDtm.m_wTme.iSec());
+        xTimeWL.__set_nanoseconds((i4) (wDtm.m_wTme.m_uMicro * (u8) C_1K));
+        xColumnWL.__set_timeVal(xTimeWL);
+        break;
+
+      case DM_TSP:
+        wDtm = iVal;
+        xTimestampWL.__set_year((i4) wDtm.m_wTsp.iYear());
+        xTimestampWL.__set_month((i2) wDtm.m_wTsp.iMonth());
+        xTimestampWL.__set_day((i2) wDtm.m_wTsp.iDay());
+        xTimestampWL.__set_hour((i2) wDtm.m_wTsp.iHour());
+        xTimestampWL.__set_minute((i2) wDtm.m_wTsp.iMin());
+        xTimestampWL.__set_second((i2) wDtm.m_wTsp.iSec());
+        xTimestampWL.__set_nanoseconds((i4) (wDtm.m_wTsp.iMicro() * C_1K));
+        xColumnWL.__set_timestampVal(xTimestampWL);
+        break;
+
+      case DM_VCH:
+        xColumnWL.__set_stringVal(pRow->szColVal_ofs(i_Col)->azChar());
+        break;
+
+      case DM_UNK:
+        xColumnWL.__set_isNull(true);
+        break;
+
+      default:
+        NEVER_REACH
+    }
+
+  }
+}
+
+/*----------------------------------------------------------------------------*/
+/* A RowDataResponse written from the rows of a row buffer as it is           */
+/* serialised (the bytes of RowDataResponse::write of the same rows).         */
+/* Building the Thrift objects first copied each value four times (into the   */
+/* column list, the row, the row list, the response), every string with its  */
+/* own allocation: TPC-H Q16 sends 18 thousand rows and spent a third of its  */
+/* time there. Here one ColumnValue per column is filled for each row in turn */
+/* and written.                                                               */
+/*----------------------------------------------------------------------------*/
+namespace {
+  class RowDataWriter : public apache::thrift::TBase
+  {
+  public:
+    RowDataWriter(Pds* pPds, i8 iStartingRow, i8 nRows, StreamDef* pStreamDef)
+      : m_pPds(pPds), m_iStartingRow(iStartingRow), m_nRows(nRows), m_pStreamDef(pStreamDef),
+        m_axColumn(pStreamDef->nColumns()) {}
+
+    uint32_t read(apache::thrift::protocol::TProtocol*) override { NEVER_REACH return 0; }
+
+    uint32_t write(apache::thrift::protocol::TProtocol* oprot) const override
+    {
+      using namespace apache::thrift::protocol;
+      uint32_t xfer = 0;
+      TOutputRecursionTracker tracker(*oprot);
+      xfer += oprot->writeStructBegin("RowDataResponse");
+      xfer += oprot->writeFieldBegin("rows", T_LIST, 1);
+      xfer += oprot->writeListBegin(T_STRUCT, static_cast<uint32_t>(m_nRows));
+      i8 iRow = m_iStartingRow;
+      SkipListBlock* pSkipListBlock = m_pPds->pFind(&iRow);
+      RASSERT(pSkipListBlock);
+      PdsCursor* pPdsCursor = new PdsCursor(m_pPds, pSkipListBlock);
+      i8 nCols = (i8) m_axColumn.size();
+      for (i8 i = 0; i < m_nRows; i++) {
+        STORE::Row* pRow = pPdsCursor->pCurrRow();
+        RASSERT(pRow);
+        TOutputRecursionTracker trackerRow(*oprot);
+        xfer += oprot->writeStructBegin("Row");
+        xfer += oprot->writeFieldBegin("columns", T_LIST, 1);
+        xfer += oprot->writeListBegin(T_STRUCT, static_cast<uint32_t>(nCols));
+        for (i8 i_Col = 0; i_Col < nCols; i_Col++) {
+          vFillColumnWL(m_axColumn[i_Col], pRow, i_Col, m_pStreamDef);
+          xfer += m_axColumn[i_Col].write(oprot);
+        }
+        xfer += oprot->writeListEnd();
+        xfer += oprot->writeFieldEnd();
+        xfer += oprot->writeFieldStop();
+        xfer += oprot->writeStructEnd();
+        pPdsCursor->vNext();
+      }
+      pPdsCursor->m_pPds = nullptr;
+      delete pPdsCursor;
+      xfer += oprot->writeListEnd();
+      xfer += oprot->writeFieldEnd();
+      xfer += oprot->writeFieldStop();
+      xfer += oprot->writeStructEnd();
+      return xfer;
+    }
+
+  private:
+    Pds*         m_pPds;
+    i8           m_iStartingRow;
+    i8           m_nRows;
+    StreamDef*   m_pStreamDef;
+    mutable std::vector<com::rapidsdata::wirelineprotocol::messages::v5::ColumnValue> m_axColumn;
+  };
+}
+
+/*----------------------------------------------------------------------------*/
 /* Send row data to the client                                                */
 /*----------------------------------------------------------------------------*/
 void AdaptorWL::vRowData(CrwBuffer* pCrwBuffer)
@@ -818,7 +1130,7 @@ void AdaptorWL::vRowData(CrwBuffer* pCrwBuffer)
     ASSERT((i8) xRowList.size() == iRowsToSend);
 
     RowDataResponse xRowDataResponse;
-    xRowDataResponse.__set_rows(xRowList);
+    xRowDataResponse.rows.swap(xRowList);
 
     // Serialise and send. Ensure that the message is < 1MB.
     try {
@@ -880,6 +1192,7 @@ void AdaptorWL::vPdsRowData(Pds* pPdsRowBuffer)
   }
 
   StreamDef* pStreamDef = m_pStmtCtx->pStreamDef();
+  const bool bRowObjects = AM::JOB::bHasTag("<optimiser_off_wl_row_writer>"_Stz) || AM::JOB::bHasTag("<optimiser_off_all>"_Stz);
 
   // Work out how many rows from this RowBuffer to serialise
   i8 iStartingRow = 0;
@@ -913,32 +1226,31 @@ void AdaptorWL::vPdsRowData(Pds* pPdsRowBuffer)
       iMaxRowsThatFit = 0;
     }
 
-    // Find the SkipListBlock entry containing the row
-    SkipListBlock* pSkipListBlock = pPdsRowBuffer->pFind(&iStartingRow);
-    RASSERT(pSkipListBlock);
-
-    // Init a PdsCursor, and start iterating at this entry
-    PdsCursor* pPdsCursor = new PdsCursor(pPdsRowBuffer, pSkipListBlock);
-
-
-    for (i8 i_Row = iStartingRow; i_Row < iStartingRow + iRowsToSend; i_Row++) {
-      Row* pRow = pPdsCursor->pCurrRow();
-      RASSERT(pRow);
-      vCreateAndAddRow(&xRowList, pRow, pStreamDef);
-      pPdsCursor->vNext();
-    }
-
-    pPdsCursor->m_pPds = nullptr;
-    delete pPdsCursor;
-
-    ASSERT( (i8) xRowList.size() == iRowsToSend);
-
+    // the rows, written as they are serialised (RowDataWriter); job tag
+    // /optimiser_off_wl_row_writer: the Thrift objects built first
+    RowDataWriter xRowDataWriter(pPdsRowBuffer, iStartingRow, iRowsToSend, pStreamDef);
     RowDataResponse xRowDataResponse;
-    xRowDataResponse.__set_rows(xRowList);
+    apache::thrift::TBase* pRowDataMsg = &xRowDataWriter;
+    if (bRowObjects) {
+      SkipListBlock* pSkipListBlock = pPdsRowBuffer->pFind(&iStartingRow);
+      RASSERT(pSkipListBlock);
+      PdsCursor* pPdsCursor = new PdsCursor(pPdsRowBuffer, pSkipListBlock);
+      for (i8 i_Row = iStartingRow; i_Row < iStartingRow + iRowsToSend; i_Row++) {
+        Row* pRow = pPdsCursor->pCurrRow();
+        RASSERT(pRow);
+        vCreateAndAddRow(&xRowList, pRow, pStreamDef);
+        pPdsCursor->vNext();
+      }
+      pPdsCursor->m_pPds = nullptr;
+      delete pPdsCursor;
+      ASSERT( (i8) xRowList.size() == iRowsToSend);
+      xRowDataResponse.rows.swap(xRowList);
+      pRowDataMsg = &xRowDataResponse;
+    }
 
     // Serialise and send. Ensure that the message is < 1MB.
     try {
-      vSerialiseAndSendMsg(&xRowDataResponse, MessageTypes::type::RowDataResponse, false);
+      vSerialiseAndSendMsg(pRowDataMsg, MessageTypes::type::RowDataResponse, false);
 
     } catch (WLP::BufferFullException& e) {
 
@@ -2130,261 +2442,19 @@ i8 AdaptorWL::nRowsToSend(i8 iRowsInBuf)
 }
 
 /*----------------------------------------------------------------------------*/
-/* Work out how many rows to send in the RowDataResponse                      */
+/* Add a row to the row list of a RowDataResponse                             */
 /*----------------------------------------------------------------------------*/
 void AdaptorWL::vCreateAndAddRow(std::vector<com::rapidsdata::wirelineprotocol::messages::v5::Row>* pRowList,
                                  Row* pRow,
                                  StreamDef* pStreamDef)
 {
-  typedef com::rapidsdata::wirelineprotocol::messages::v5::Row RowWL;
-  typedef com::rapidsdata::wirelineprotocol::messages::v5::ColumnValue ColumnWL;
-  typedef com::rapidsdata::wirelineprotocol::messages::v5::Date DateWL;
-  typedef com::rapidsdata::wirelineprotocol::messages::v5::Time TimeWL;
-  typedef com::rapidsdata::wirelineprotocol::messages::v5::Timestamp TimestampWL;
-  typedef com::rapidsdata::wirelineprotocol::messages::v5::Interval IntervalWL;
-
-  RowWL xRowWL;
-  std::vector<ColumnWL> xColumns;
-
-  for (i8 i_Col = 0;
-       i_Col < pStreamDef->nColumns();
-       i_Col++) {
-
-    ColumnWL    xColumnWL;
-    DateWL      xDateWL;
-    TimeWL      xTimeWL;
-    TimestampWL xTimestampWL;
-    IntervalWL  xIntervalWL;
-    Dtm         wDtm;
-    Bcd         xBcd;
-    SP_Bcd      spBcd;
-    d8*         pDbl;
-
-    Column* pColumn = pStreamDef->pGetColumn(i_Col);
-    eDM eDatum = pColumn->eDatum();
-
-    // Null check with special case for strings and decimals (why?)
-    bool bIsNull = false;
-    switch (eDatum) {
-      case DM_VCH:
-      case DM_BCD:
-        if (pRow->bIsColNull(i_Col)) {
-          bIsNull = true;
-        }
-        break;
-
-      default:
-        if (pRow->iColVal_int(i_Col) == C_DATUM_NULL) {
-          bIsNull = true;
-        }
-        break;
-    }
-
-    if (bIsNull) {
-      xColumnWL.__set_isNull(true);
-      xColumns.push_back(xColumnWL);
-      continue;
-    }
-
-    // Not null value
-    i8 iVal = pRow->iColVal_int(i_Col);
-
-    switch (eDatum) {
-      case DM_BCD:
-        xBcd = iVal;
-        xColumnWL.__set_bigDecimalVal(spBcd.sz(xBcd.T.m_iMantissa,xBcd.T.m_iScale)->azChar()); // Fix
-        break;
-
-      case DM_BOL:
-        xColumnWL.__set_booleanVal(iVal);
-        break;
-
-      case DM_DTE:
-        wDtm = iVal;
-        xDateWL.__set_year(wDtm.m_wDte.iYear());
-        xDateWL.__set_month(wDtm.m_wDte.iMonth());
-        xDateWL.__set_day(wDtm.m_wDte.iDay());
-        xColumnWL.__set_dateVal(xDateWL);
-        break;
-
-      case DM_FLT:
-        pDbl = (d8*) &iVal;
-        xColumnWL.__set_doubleVal(*pDbl);
-        break;
-
-      case DM_INT:
-        xColumnWL.__set_bigintVal(iVal);
-        break;
-
-      case DM_IVD:  // day-time, falls through
-      case DM_IVY:  // year-month
-        // We need to set the specific interval type and then only set the fields that matter.
-        wDtm = iVal;
-
-        xIntervalWL.__set_isNegative(wDtm.m_wIvl.T.m_xIvl.m_bIsNeg);
-
-        switch (wDtm.m_wIvl.T.m_xIvl.m_eType) {
-          case IV_NONE:                         NEVER_REACH
-          case IV_SUBCATEGORY_YEARMONTH_START:  NEVER_REACH
-
-          case IV_YEAR:
-            xIntervalWL.__set_type(IntervalType::type::YEAR);
-            xIntervalWL.__set_year((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlYM.m_uMonths / 12);
-            xIntervalWL.__set_month((i8) 0);
-            break;
-
-          case IV_MONTH:
-            xIntervalWL.__set_type(IntervalType::type::MONTH);
-            xIntervalWL.__set_year((i8) 0);
-            xIntervalWL.__set_month((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlYM.m_uMonths);
-            break;
-
-          case IV_YEAR_TO_MONTH:
-            xIntervalWL.__set_type(IntervalType::type::YEAR_TO_MONTH);
-            xIntervalWL.__set_year((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlYM.m_uMonths / 12);
-            xIntervalWL.__set_month((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlYM.m_uMonths % 12);
-            break;
-
-          case IV_SUBCATEGORY_YEARMONTH_END:    NEVER_REACH
-          case IV_SUBCATEGORY_DAYTIME_START:    NEVER_REACH
-
-          case IV_DAY:
-            xIntervalWL.__set_type(IntervalType::type::DAY);
-            xIntervalWL.__set_day((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros / (C_SECS_PER_DAY * C_1M));
-            xIntervalWL.__set_hour((i8) 0);
-            xIntervalWL.__set_minute((i8) 0);
-            xIntervalWL.__set_second((i8) 0);
-            xIntervalWL.__set_nanoseconds((i8) 0);
-            break;
-
-          case IV_HOUR:
-            xIntervalWL.__set_type(IntervalType::type::HOUR);
-            xIntervalWL.__set_day((i8) 0);
-            xIntervalWL.__set_hour((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros / (C_SECS_PER_HR * C_1M));
-            xIntervalWL.__set_minute((i8) 0);
-            xIntervalWL.__set_second((i8) 0);
-            xIntervalWL.__set_nanoseconds((i8) 0);
-            break;
-
-          case IV_MINUTE:
-            xIntervalWL.__set_type(IntervalType::type::MINUTE);
-            xIntervalWL.__set_day((i8) 0);
-            xIntervalWL.__set_hour((i8) 0);
-            xIntervalWL.__set_minute((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros / (C_SECS_PER_MIN * C_1M));
-            xIntervalWL.__set_second((i8) 0);
-            xIntervalWL.__set_nanoseconds((i8) 0);
-            break;
-
-          case IV_SECOND:
-            xIntervalWL.__set_type(IntervalType::type::SECOND);
-            xIntervalWL.__set_day((i8) 0);
-            xIntervalWL.__set_hour((i8) 0);
-            xIntervalWL.__set_minute((i8) 0);
-            xIntervalWL.__set_second((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros / C_1M);
-            xIntervalWL.__set_nanoseconds((i8) (wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros % C_1M) * C_1K);
-            break;
-
-          case IV_DAY_TO_HOUR:
-            xIntervalWL.__set_type(IntervalType::type::DAY_TO_HOUR);
-            xIntervalWL.__set_day((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros    / (C_SECS_PER_DAY * C_1M));
-            xIntervalWL.__set_hour((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros   % (C_SECS_PER_DAY * C_1M) / (C_SECS_PER_HR * C_1M));
-            xIntervalWL.__set_minute((i8) 0);
-            xIntervalWL.__set_second((i8) 0);
-            xIntervalWL.__set_nanoseconds((i8) 0);
-            break;
-
-          case IV_DAY_TO_MINUTE:
-            xIntervalWL.__set_type(IntervalType::type::DAY_TO_MINUTE);
-            xIntervalWL.__set_day((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros    / (C_SECS_PER_DAY * C_1M));
-            xIntervalWL.__set_hour((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros   % (C_SECS_PER_DAY * C_1M) / (C_SECS_PER_HR * C_1M));
-            xIntervalWL.__set_minute((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros % (C_SECS_PER_HR * C_1M)  / (C_SECS_PER_MIN * C_1M));
-            xIntervalWL.__set_second((i8) 0);
-            xIntervalWL.__set_nanoseconds((i8) 0);
-            break;
-
-          case IV_DAY_TO_SECOND:
-            xIntervalWL.__set_type(IntervalType::type::DAY_TO_SECOND);
-            xIntervalWL.__set_day((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros    / (C_SECS_PER_DAY * C_1M));
-            xIntervalWL.__set_hour((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros   % (C_SECS_PER_DAY * C_1M) / (C_SECS_PER_HR * C_1M));
-            xIntervalWL.__set_minute((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros % (C_SECS_PER_HR * C_1M)  / (C_SECS_PER_MIN * C_1M));
-            xIntervalWL.__set_second((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros % (C_SECS_PER_MIN * C_1M) / C_1M);
-            xIntervalWL.__set_nanoseconds((i8) (wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros % C_1M) * C_1K);
-            break;
-
-          case IV_HOUR_TO_MINUTE:
-            xIntervalWL.__set_type(IntervalType::type::HOUR_TO_MINUTE);
-            xIntervalWL.__set_day((i8) 0);
-            xIntervalWL.__set_hour((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros   / (C_SECS_PER_HR * C_1M));
-            xIntervalWL.__set_minute((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros % (C_SECS_PER_HR * C_1M)  / (C_SECS_PER_MIN * C_1M));
-            xIntervalWL.__set_second((i8) 0);
-            xIntervalWL.__set_nanoseconds((i8) 0);
-            break;
-
-          case IV_HOUR_TO_SECOND:
-            xIntervalWL.__set_type(IntervalType::type::HOUR_TO_SECOND);
-            xIntervalWL.__set_day((i8) 0);
-            xIntervalWL.__set_hour((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros   / (C_SECS_PER_HR * C_1M));
-            xIntervalWL.__set_minute((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros % (C_SECS_PER_HR * C_1M)  / (C_SECS_PER_MIN * C_1M));
-            xIntervalWL.__set_second((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros % (C_SECS_PER_MIN * C_1M) / C_1M);
-            xIntervalWL.__set_nanoseconds((i8) (wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros % C_1M) * C_1K);
-            break;
-
-          case IV_MINUTE_TO_SECOND:
-            xIntervalWL.__set_type(IntervalType::type::MINUTE_TO_SECOND);
-            xIntervalWL.__set_day((i8) 0);
-            xIntervalWL.__set_hour((i8) 0);
-            xIntervalWL.__set_minute((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros / (C_SECS_PER_MIN * C_1M));
-            xIntervalWL.__set_second((i8) wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros % (C_SECS_PER_MIN * C_1M) / C_1M);
-            xIntervalWL.__set_nanoseconds((i8) (wDtm.m_wIvl.T.m_xIvl.u.m_xIvlDT.m_uMicros % C_1M) * C_1K);
-            break;
-
-          case IV_SUBCATEGORY_DAYTIME_END:      NEVER_REACH
-          case IV_ENUMS:                        NEVER_REACH
-        }
-
-        xColumnWL.__set_intervalVal(xIntervalWL);
-        break;
-
-      case DM_TME:
-        wDtm = iVal;
-        xTimeWL.__set_hour((i2) wDtm.m_wTme.iHour());
-        xTimeWL.__set_minute((i2) wDtm.m_wTme.iMin());
-        xTimeWL.__set_second((i2) wDtm.m_wTme.iSec());
-        xTimeWL.__set_nanoseconds((i4) (wDtm.m_wTme.m_uMicro * (u8) C_1K));
-        xColumnWL.__set_timeVal(xTimeWL);
-        break;
-
-      case DM_TSP:
-        wDtm = iVal;
-        xTimestampWL.__set_year((i4) wDtm.m_wTsp.iYear());
-        xTimestampWL.__set_month((i2) wDtm.m_wTsp.iMonth());
-        xTimestampWL.__set_day((i2) wDtm.m_wTsp.iDay());
-        xTimestampWL.__set_hour((i2) wDtm.m_wTsp.iHour());
-        xTimestampWL.__set_minute((i2) wDtm.m_wTsp.iMin());
-        xTimestampWL.__set_second((i2) wDtm.m_wTsp.iSec());
-        xTimestampWL.__set_nanoseconds((i4) (wDtm.m_wTsp.iMicro() * C_1K));
-        xColumnWL.__set_timestampVal(xTimestampWL);
-        break;
-
-      case DM_VCH:
-        xColumnWL.__set_stringVal(pRow->szColVal_ofs(i_Col)->azChar());
-        break;
-
-      case DM_UNK:
-        xColumnWL.__set_isNull(true);
-        break;
-
-      default:
-        NEVER_REACH
-    }
-
-    xColumns.push_back(xColumnWL);
-  }
-
-  // Add the columns to the row, and the row to the rowlist
-  xRowWL.__set_columns(xColumns);
-  pRowList->push_back(xRowWL);
+  pRowList->emplace_back();
+  std::vector<com::rapidsdata::wirelineprotocol::messages::v5::ColumnValue>& rxColumns = pRowList->back().columns;
+  rxColumns.resize(pStreamDef->nColumns());
+  for (i8 i_Col = 0; i_Col < pStreamDef->nColumns(); i_Col++)
+    vFillColumnWL(rxColumns[i_Col], pRow, i_Col, pStreamDef);
 }
+
 
 
 

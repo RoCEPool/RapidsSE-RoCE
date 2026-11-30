@@ -1,0 +1,107 @@
+/*----------------------------------------------------------------------------*/
+/* joinRangePre.test -- conditions on the joined table tested before the row  */
+/*----------------------------------------------------------------------------*/
+
+// The conjuncts of the filter behind an inner index join that compare a
+// cached column of the joined table with a constant (=, <>, <, <=, >, >=,
+// BETWEEN; integers and dates) are tested on the index entry before the
+// joined row is built, and the ranges among them also in the scan of a hash
+// join (CombinedSrc::vJoinEqPre, vExtern_HashJoinScanRange; TPC-H Q07
+// l_shipdate). A has NULL dates and numbers. Expected rows from SQLite. Each
+// query also runs with /optimiser_off_join_eq_pre and with
+// /optimiser_off_hash_join_scan_range.
+
+create table ${testName2}_a (id integer not null, k integer, d date, n integer);
+success
+create index ${testName2}_a_Ix on ${testName2}_a (k);
+affected: 0
+load ${testName2}_a "../DATA/JoinRange/a.tbl" <field_delimiter> = "|";
+success
+create table ${testName2}_b (k integer not null, g integer);
+success
+create index ${testName2}_b_Ix on ${testName2}_b (k);
+affected: 0
+load ${testName2}_b "../DATA/JoinRange/b.tbl" <field_delimiter> = "|";
+success
+
+select count(*), sum(a.id) from ${testName2}_b b, ${testName2}_a a where a.k = b.k and a.d between date '1995-06-01' and date '1996-02-29';
+rows: (537, 1626578)
+
+/optimiser_off_join_eq_pre
+select count(*), sum(a.id) from ${testName2}_b b, ${testName2}_a a where a.k = b.k and a.d between date '1995-06-01' and date '1996-02-29';
+rows: (537, 1626578)
+
+/optimiser_off_hash_join_scan_range
+select count(*), sum(a.id) from ${testName2}_b b, ${testName2}_a a where a.k = b.k and a.d between date '1995-06-01' and date '1996-02-29';
+rows: (537, 1626578)
+
+select count(*), sum(a.id) from ${testName2}_b b, ${testName2}_a a where a.k = b.k and a.d >= date '1996-01-01' and a.n < 10;
+rows: (482, 1402770)
+
+/optimiser_off_join_eq_pre
+select count(*), sum(a.id) from ${testName2}_b b, ${testName2}_a a where a.k = b.k and a.d >= date '1996-01-01' and a.n < 10;
+rows: (482, 1402770)
+
+/optimiser_off_hash_join_scan_range
+select count(*), sum(a.id) from ${testName2}_b b, ${testName2}_a a where a.k = b.k and a.d >= date '1996-01-01' and a.n < 10;
+rows: (482, 1402770)
+
+select count(*), sum(a.id) from ${testName2}_b b, ${testName2}_a a where a.k = b.k and (a.d < date '1995-03-01' or a.n > 50);
+rows: (329, 961923)
+
+/optimiser_off_join_eq_pre
+select count(*), sum(a.id) from ${testName2}_b b, ${testName2}_a a where a.k = b.k and (a.d < date '1995-03-01' or a.n > 50);
+rows: (329, 961923)
+
+/optimiser_off_hash_join_scan_range
+select count(*), sum(a.id) from ${testName2}_b b, ${testName2}_a a where a.k = b.k and (a.d < date '1995-03-01' or a.n > 50);
+rows: (329, 961923)
+
+select count(*), sum(a.id) from ${testName2}_b b, ${testName2}_a a where a.k = b.k and a.n = 7;
+rows: (22, 73105)
+
+/optimiser_off_join_eq_pre
+select count(*), sum(a.id) from ${testName2}_b b, ${testName2}_a a where a.k = b.k and a.n = 7;
+rows: (22, 73105)
+
+/optimiser_off_hash_join_scan_range
+select count(*), sum(a.id) from ${testName2}_b b, ${testName2}_a a where a.k = b.k and a.n = 7;
+rows: (22, 73105)
+
+select count(*), sum(a.id) from ${testName2}_b b, ${testName2}_a a where a.k = b.k and a.n <> 7 and a.d <= date '1995-12-31';
+rows: (736, 2239540)
+
+/optimiser_off_join_eq_pre
+select count(*), sum(a.id) from ${testName2}_b b, ${testName2}_a a where a.k = b.k and a.n <> 7 and a.d <= date '1995-12-31';
+rows: (736, 2239540)
+
+/optimiser_off_hash_join_scan_range
+select count(*), sum(a.id) from ${testName2}_b b, ${testName2}_a a where a.k = b.k and a.n <> 7 and a.d <= date '1995-12-31';
+rows: (736, 2239540)
+
+select count(*), sum(a.id) from ${testName2}_b b, ${testName2}_a a where a.k = b.k and a.n > 30 and a.n <= 40 and a.d > date '1995-05-05';
+rows: (219, 669031)
+
+/optimiser_off_join_eq_pre
+select count(*), sum(a.id) from ${testName2}_b b, ${testName2}_a a where a.k = b.k and a.n > 30 and a.n <= 40 and a.d > date '1995-05-05';
+rows: (219, 669031)
+
+/optimiser_off_hash_join_scan_range
+select count(*), sum(a.id) from ${testName2}_b b, ${testName2}_a a where a.k = b.k and a.n > 30 and a.n <= 40 and a.d > date '1995-05-05';
+rows: (219, 669031)
+
+select count(*), sum(a.id) from ${testName2}_b b, ${testName2}_a a where a.k = b.k and a.n between -5 and 5 and b.g = 3;
+rows: (42, 124091)
+
+/optimiser_off_join_eq_pre
+select count(*), sum(a.id) from ${testName2}_b b, ${testName2}_a a where a.k = b.k and a.n between -5 and 5 and b.g = 3;
+rows: (42, 124091)
+
+/optimiser_off_hash_join_scan_range
+select count(*), sum(a.id) from ${testName2}_b b, ${testName2}_a a where a.k = b.k and a.n between -5 and 5 and b.g = 3;
+rows: (42, 124091)
+
+drop table ${testName2}_b;
+success
+drop table ${testName2}_a;
+success

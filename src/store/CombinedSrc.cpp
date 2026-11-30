@@ -3,6 +3,7 @@
 /* CombinedSrc.cpp -- Combined source                                         */
 /*============================================================================*/
 
+#include <climits>
 #include <map>
 #include <string>
 #include <cstring>
@@ -2115,11 +2116,13 @@ void CombinedSrc::vGbyKeyCache(void)
 /*                                                                            */
 /* TPC-H Q09 joins lineitem by l_partkey to the partsupp rows of a part and   */
 /* then filters l_suppkey = ps_suppkey: three of four joined rows were built  */
-/* (arriving columns copied, the joined row read) only to be dropped. When    */
-/* the filter that follows the join in the stage is a conjunction of integer  */
-/* equalities, those that compare an arriving column with a column of the     */
-/* joined table in the column cache are tested on the entry before anything  */
-/* else; an entry that fails goes to the next one. The filter still runs.     */
+/* (arriving columns copied, the joined row read) only to be dropped. TPC-H   */
+/* Q07 joins lineitem by l_orderkey and keeps l_shipdate in two years, a      */
+/* third of the rows. The conjuncts of the filter that follows the join in    */
+/* the stage that compare a column of the joined table in the column cache    */
+/* with an arriving column (=) or a constant (=, <>, <, <=, >, >=, BETWEEN;   */
+/* integers and dates) are tested on the entry before anything else; an      */
+/* entry that fails goes to the next one. The filter still runs.              */
 /* Not for outer joins. Job tag /optimiser_off_join_eq_pre.                   */
 /*----------------------------------------------------------------------------*/
 void CombinedSrc::vJoinEqPre(void)
@@ -2196,15 +2199,17 @@ void CombinedSrc::vJoinEqPre(void)
                sSrc.find_first_of("()[]+* ") == std::string::npos)
         mIn[sCell] = sSrc;
     }
-    if (mCc.empty() || mIn.empty())
+    if (mCc.empty())
       continue;
 
-    // the filter: a conjunction of _EQ_INTINT of two cells
+    // the filter that follows the join
     std::string sFilter = "L_Filter_" + sFilterNo + ":\n";
     size_t f = sCode.find(sFilter, r);
     if (f == std::string::npos)
       continue;
-    size_t f1 = sCode.find("  _PSH_COL(", f);
+    size_t f1 = sCode.find("\n  _PSH_", f);
+    if (f1 != std::string::npos)
+      f1++;
     size_t f2 = sCode.find("  _ASSIGN(bFilterResult)\n", f);
     if (f1 == std::string::npos || f2 == std::string::npos || f1 > f2)
       continue;
@@ -2213,25 +2218,106 @@ void CombinedSrc::vJoinEqPre(void)
     for (std::string sLine; std::getline(xF, sLine); )
       if (sLine.find_first_not_of(" \t") != std::string::npos)
         vLines.push_back(sLine);
-    std::string sTest;
+    // the filter read as its macros push and pop: an operand is a cell or a
+    // constant, a boolean the tests that must all hold for it to be true
+    // (none: unknown). An AND joins the tests of both sides; an OR or a NOT
+    // keeps none. Comparisons of a cached cell of the joined row with an
+    // arriving cell (=) or a constant (=, <>, <, <=, >, >=, BETWEEN) of
+    // integers or dates give a test. Any other macro: no test at all.
+    struct Range { std::string sCol; long long iLo; long long iHi; };
+    struct Item { int iKind; std::string s; std::vector<std::string> vTest; std::vector<Range> vRange; };   // 0 cell, 1 constant, 2 boolean
+    std::vector<Item> vStack;
     bool bOk = true;
-    for (size_t i = 0; i < vLines.size() && bOk; ) {
-      if (vLines[i] == "  _AND_BOLBOL(aDynamicT->m_iErrorCode)") { i++; continue; }
-      if (i + 2 >= vLines.size() + 0 || vLines[i + 2] != "  _EQ_INTINT(aDynamicT->m_iErrorCode)" ||
-          vLines[i].compare(0, 11, "  _PSH_COL(") != 0 || vLines[i + 1].compare(0, 11, "  _PSH_COL(") != 0) {
-        bOk = false;
-        break;
+    auto bConst = [](const std::string& sV) {
+      size_t i = (sV.size() && sV[0] == '-') ? 1 : 0;
+      return i < sV.size() && sV.find_first_not_of("0123456789", i) == std::string::npos;
+    };
+    for (size_t i = 0; i < vLines.size() && bOk; i++) {
+      const std::string& sL = vLines[i];
+      if (sL.compare(0, 2, "  ") != 0 || sL.compare(sL.size() - 1, 1, ")") != 0) { bOk = false; break; }
+      size_t o = sL.find('(');
+      if (o == std::string::npos) { bOk = false; break; }
+      std::string sOp = sL.substr(2, o - 2), sArg = sL.substr(o + 1, sL.size() - o - 2);
+      if (sOp == "_PSH_COL") { vStack.push_back(Item{0, sArg, {}, {}}); continue; }
+      if (sOp == "_PSH_INT" || sOp == "_PSH_DTE") {
+        if (! bConst(sArg)) { bOk = false; break; }
+        vStack.push_back(Item{1, sArg, {}, {}});
+        continue;
       }
-      std::string sA = vLines[i].substr(11, vLines[i].size() - 12);
-      std::string sB = vLines[i + 1].substr(11, vLines[i + 1].size() - 12);
-      i += 3;
-      std::string sIn, sCc;
-      if (mIn.count(sA) && mCc.count(sB)) { sIn = mIn[sA]; sCc = mCc[sB]; }
-      else if (mIn.count(sB) && mCc.count(sA)) { sIn = mIn[sB]; sCc = mCc[sA]; }
-      else continue;
-      sTest += std::string(sTest.empty() ? "" : " ||\n        ") + "aaPre[" + sCc + "][iPreItem] != " + sIn +
-               " || " + sIn + " == C_DATUM_NULL";
+      if (sArg != "aDynamicT->m_iErrorCode") { bOk = false; break; }
+      if (sOp == "_AND_BOLBOL" || sOp == "_OR_BOLBOL") {
+        if (vStack.size() < 2 || vStack[vStack.size() - 1].iKind != 2 || vStack[vStack.size() - 2].iKind != 2) { bOk = false; break; }
+        Item xB = vStack.back(); vStack.pop_back();
+        Item& rA = vStack.back();
+        if (sOp == "_AND_BOLBOL") {
+          rA.vTest.insert(rA.vTest.end(), xB.vTest.begin(), xB.vTest.end());
+          rA.vRange.insert(rA.vRange.end(), xB.vRange.begin(), xB.vRange.end());
+        }
+        else {
+          rA.vTest.clear();
+          rA.vRange.clear();
+        }
+        continue;
+      }
+      std::string sCmp;
+      bool bTyped = sOp.size() > 7 && (sOp.compare(sOp.size() - 7, 7, "_INTINT") == 0 || sOp.compare(sOp.size() - 7, 7, "_DTEDTE") == 0);
+      std::string sBase = bTyped ? sOp.substr(0, sOp.size() - 7) : sOp;
+      if (bTyped && sBase == "_BET") {
+        // lo hi x: x between lo and hi
+        if (vStack.size() < 3) { bOk = false; break; }
+        Item xX = vStack.back(); vStack.pop_back();
+        Item xHi = vStack.back(); vStack.pop_back();
+        Item xLo = vStack.back(); vStack.pop_back();
+        Item xR{2, "", {}, {}};
+        if (xX.iKind == 0 && mCc.count(xX.s) && xLo.iKind == 1 && xHi.iKind == 1) {
+          std::string sV = "aaPre[" + mCc[xX.s] + "][iPreItem]";
+          xR.vTest.push_back(sV + " == C_DATUM_NULL || " + sV + " < " + xLo.s + "LL || " + sV + " > " + xHi.s + "LL");
+          xR.vRange.push_back(Range{mCc[xX.s], std::stoll(xLo.s), std::stoll(xHi.s)});
+        }
+        vStack.push_back(xR);
+        continue;
+      }
+      static const std::map<std::string, std::string> mFail =   // A op B fails: the negation
+        {{"_EQ", "!="}, {"_NE", "=="}, {"_LT", ">="}, {"_LE", ">"}, {"_GT", "<="}, {"_GE", "<"}};
+      static const std::map<std::string, std::string> mSwap =   // A op B as B op' A
+        {{"_EQ", "_EQ"}, {"_NE", "_NE"}, {"_LT", "_GT"}, {"_LE", "_GE"}, {"_GT", "_LT"}, {"_GE", "_LE"}};
+      if (! bTyped || ! mFail.count(sBase) || vStack.size() < 2) { bOk = false; break; }
+      Item xB = vStack.back(); vStack.pop_back();
+      Item xA = vStack.back(); vStack.pop_back();
+      Item xR{2, "", {}, {}};
+      if (xA.iKind == 1 && xB.iKind == 0) {   // constant op cell: cell op' constant
+        std::swap(xA, xB);
+        sBase = mSwap.at(sBase);
+      }
+      if (xA.iKind == 0 && mCc.count(xA.s)) {
+        std::string sV = "aaPre[" + mCc[xA.s] + "][iPreItem]";
+        if (xB.iKind == 1) {
+          xR.vTest.push_back(sV + " == C_DATUM_NULL || " + sV + " " + mFail.at(sBase) + " " + xB.s + "LL");
+          long long iC = std::stoll(xB.s);
+          if (sBase != "_NE" && iC > LLONG_MIN + 1 && iC < LLONG_MAX - 1)
+            xR.vRange.push_back(Range{mCc[xA.s], sBase == "_GT" ? iC + 1 : (sBase == "_LT" || sBase == "_LE") ? LLONG_MIN + 1 : iC,
+                                      sBase == "_LT" ? iC - 1 : (sBase == "_GT" || sBase == "_GE") ? LLONG_MAX - 1 : iC});
+        }
+        else if (xB.iKind == 0 && mIn.count(xB.s) && sBase == "_EQ")
+          xR.vTest.push_back(sV + " != " + mIn[xB.s] + " || " + mIn[xB.s] + " == C_DATUM_NULL");
+      }
+      else if (xB.iKind == 0 && mCc.count(xB.s) && xA.iKind == 0 && mIn.count(xA.s) && sBase == "_EQ") {
+        std::string sV = "aaPre[" + mCc[xB.s] + "][iPreItem]";
+        xR.vTest.push_back(sV + " != " + mIn[xA.s] + " || " + mIn[xA.s] + " == C_DATUM_NULL");
+      }
+      vStack.push_back(xR);
     }
+    std::string sTest, sScanRange;
+    if (bOk && vStack.size() == 1 && vStack[0].iKind == 2 &&
+        ! AM::JOB::bHasTag("<optimiser_off_hash_join_scan_range>"_Stz))
+      for (const Range& x : vStack[0].vRange)
+        sScanRange += "  vExtern_HashJoinScanRange(&aDynamicT->m_xIndexInfoJ[" + sIx + "], " + x.sCol + ", " +
+                      std::to_string(x.iLo) + "LL, " + std::to_string(x.iHi) + "LL);\n";
+    if (bOk && vStack.size() == 1 && vStack[0].iKind == 2)
+      for (const std::string& sT : vStack[0].vTest)
+        sTest += std::string(sTest.empty() ? "" : " ||\n        ") + "(" + sT + ")";
+    else
+      bOk = false;
     if (! bOk || sTest.empty())
       continue;
 
@@ -2253,6 +2339,13 @@ void CombinedSrc::vJoinEqPre(void)
       "    }\n"
       "  }\n";
     sCode.insert(u, sPre);
+    // the ranges also in the scan of a hash join: rows out of them are not
+    // looked up in the stored rows (vExtern_HashJoinScanRange)
+    size_t h = sCode.find("  L_HJScan" + sN + ":\n");
+    if (! sScanRange.empty() && h != std::string::npos && h < d) {
+      h += 12 + sN.size();
+      sCode.insert(h, "  vExtern_HashJoinScanRange(&aDynamicT->m_xIndexInfoJ[" + sIx + "], -1, 0, 0);\n" + sScanRange);
+    }
     bChanged = true;
   }
   if (! bChanged)
