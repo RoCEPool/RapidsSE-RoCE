@@ -107,6 +107,24 @@ compiler could keep the values in registers) was slower.
 
 Job tag `/optimiser_off_agg_locals`; test `Regression/aggLocals.test`.
 
+## Equalities behind an index join, and wider GROUP BY key caches (Q09)
+
+TPC-H Q09 joins lineitem by `l_partkey` to the partsupp rows of a part and
+then filters `l_suppkey = ps_suppkey`: three of four joined rows were built
+(arriving columns and a string copied, the joined row read) only to be
+dropped. `CombinedSrc::vJoinEqPre` takes the integer equalities of the filter
+that follows an inner index join and compare an arriving column with a cached
+column of the joined table, and tests them on the index entry first; an entry
+that fails goes to the next one, and the filter still runs. Job tag
+`/optimiser_off_join_eq_pre`; test `Regression/joinEqPre.test`.
+
+The cache of the groups of short keys (`vGbyKeyCache`) now also takes
+integer keys and strings shorter than 16 bytes (two words): Q09 groups by
+nation and year. Job tag `/optimiser_off_gby_key_cache_wide`; more cases in
+`Regression/gbyKeyCache.test`.
+
+Q09 local, four partitions: execute about 222 to 195 ms.
+
 ## What was tried and dropped
 
 - Keeping the groups of an integer key as ascending runs instead of in the

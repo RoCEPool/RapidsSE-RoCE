@@ -2,10 +2,11 @@
 /* gbyKeyCache.test -- GROUP BY on short string keys                          */
 /*----------------------------------------------------------------------------*/
 
-// A GROUP BY whose keys are all strings packs each key shorter than 8 bytes
-// into a word and finds its group in a cache of the handler before the hash
-// table of the groups (CombinedSrc vGbyKeyCache). Each query runs twice and
-// once with /optimiser_off_gby_key_cache. The expected rows were computed from
+// A GROUP BY whose keys are all strings or integers packs each string key
+// shorter than 16 bytes into two words and each integer into one, and finds
+// its group in a cache of the handler before the hash table of the groups
+// (CombinedSrc vGbyKeyCache). Each query runs twice and once with
+// /optimiser_off_gby_key_cache (or /optimiser_off_gby_key_cache_wide). The expected rows were computed from
 // TPCH/SF_0001 and DATA/Regression/gbyKeyCache.csv in Python.
 
 create table ${testName2}_orders (
@@ -188,3 +189,84 @@ rows:
   ('abcdefghi', 1, 10)
   ('bb', 2, 11)
 
+// keys of 14 to 17 bytes: up to 15 bytes in two words of the packed key, and
+// a string key with an integer key
+create table ${testName2}_keys2 (
+  s VARCHAR(20),
+  x INTEGER,
+  y INTEGER
+);
+success
+Load ${testName2}_keys2 "../DATA/Regression/gbyKeyCache2.csv" ;
+success
+
+select s, count(*), sum(x) from ${testName2}_keys2 group by s;
+rows:
+  ('abcdefghijklmn', 1, 8)
+  ('abcdefghijklmno', 3, 14)
+  ('abcdefghijklmnop', 2, 7)
+  ('abcdefghijklmnopq', 2, 9)
+  ('abcdefghijklmnox', 1, 7)
+
+select s, count(*), sum(x) from ${testName2}_keys2 group by s;
+rows:
+  ('abcdefghijklmn', 1, 8)
+  ('abcdefghijklmno', 3, 14)
+  ('abcdefghijklmnop', 2, 7)
+  ('abcdefghijklmnopq', 2, 9)
+  ('abcdefghijklmnox', 1, 7)
+
+/optimiser_off_gby_key_cache_wide
+select s, count(*), sum(x) from ${testName2}_keys2 group by s;
+rows:
+  ('abcdefghijklmn', 1, 8)
+  ('abcdefghijklmno', 3, 14)
+  ('abcdefghijklmnop', 2, 7)
+  ('abcdefghijklmnopq', 2, 9)
+  ('abcdefghijklmnox', 1, 7)
+
+select s, y, count(*), sum(x) from ${testName2}_keys2 group by s, y;
+rows:
+  ('abcdefghijklmn', 1, 1, 8)
+  ('abcdefghijklmno', 1, 2, 10)
+  ('abcdefghijklmno', 2, 1, 4)
+  ('abcdefghijklmnop', 1, 1, 2)
+  ('abcdefghijklmnop', 2, 1, 5)
+  ('abcdefghijklmnopq', 1, 1, 3)
+  ('abcdefghijklmnopq', 2, 1, 6)
+  ('abcdefghijklmnox', 1, 1, 7)
+
+select s, y, count(*), sum(x) from ${testName2}_keys2 group by s, y;
+rows:
+  ('abcdefghijklmn', 1, 1, 8)
+  ('abcdefghijklmno', 1, 2, 10)
+  ('abcdefghijklmno', 2, 1, 4)
+  ('abcdefghijklmnop', 1, 1, 2)
+  ('abcdefghijklmnop', 2, 1, 5)
+  ('abcdefghijklmnopq', 1, 1, 3)
+  ('abcdefghijklmnopq', 2, 1, 6)
+  ('abcdefghijklmnox', 1, 1, 7)
+
+/optimiser_off_gby_key_cache_wide
+select s, y, count(*), sum(x) from ${testName2}_keys2 group by s, y;
+rows:
+  ('abcdefghijklmn', 1, 1, 8)
+  ('abcdefghijklmno', 1, 2, 10)
+  ('abcdefghijklmno', 2, 1, 4)
+  ('abcdefghijklmnop', 1, 1, 2)
+  ('abcdefghijklmnop', 2, 1, 5)
+  ('abcdefghijklmnopq', 1, 1, 3)
+  ('abcdefghijklmnopq', 2, 1, 6)
+  ('abcdefghijklmnox', 1, 1, 7)
+
+/optimiser_off_gby_key_cache
+select s, y, count(*), sum(x) from ${testName2}_keys2 group by s, y;
+rows:
+  ('abcdefghijklmn', 1, 1, 8)
+  ('abcdefghijklmno', 1, 2, 10)
+  ('abcdefghijklmno', 2, 1, 4)
+  ('abcdefghijklmnop', 1, 1, 2)
+  ('abcdefghijklmnop', 2, 1, 5)
+  ('abcdefghijklmnopq', 1, 1, 3)
+  ('abcdefghijklmnopq', 2, 1, 6)
+  ('abcdefghijklmnox', 1, 1, 7)

@@ -7,6 +7,7 @@
 #include <string>
 #include <cstring>
 #include <vector>
+#include <sstream>
 #include "BASE.h"
 
 #include "Stream.hpp"
@@ -1939,10 +1940,12 @@ bool CombinedSrc::bPruneTub(std::string& rsStageA, const std::string& rsStageB)
 /* GROUP BY copies each key string into a work entry (an extern call each),   */
 /* then hashes and compares the entry in the hash table of the groups         */
 /* (another call): TPC-H Q1 does this 6 million times for 4 groups. When all  */
-/* keys are strings, the handler first packs each key shorter than 8 bytes    */
-/* into a word and looks the words up in a small direct-mapped cache of its   */
-/* own (group -> payload); only a miss, a longer or a NULL key goes the old   */
-/* way, and its group is then cached. The payload of a group never moves      */
+/* keys are strings or integers, the handler first packs each string key      */
+/* shorter than 16 bytes into two words and each integer into one (Q9: the    */
+/* nation and the year) and looks the words up in a small direct-mapped cache */
+/* of its own (group -> payload); only a miss, a longer or a NULL key goes    */
+/* the old way, and its group is then cached (/optimiser_off_gby_key_cache_   */
+/* wide: strings shorter than 8 bytes only). The payload of a group never moves */
 /* while the groups are in the hash table (GbyHash); with the tree            */
 /* (/optimiser_off_hash_gbyagg) nothing is cached. Job tag                    */
 /* /optimiser_off_gby_key_cache: as before.                                   */
@@ -1997,11 +2000,16 @@ void CombinedSrc::vGbyKeyCache(void)
       sCode.find("L_GbyKeyCached_") != std::string::npos)
     return;
 
-  // the keys: each a string cell pushed and appended to the work entry
+  // the keys: each a string or integer cell pushed and appended to the work
+  // entry; a string takes two words of the packed key (up to 15 bytes), an
+  // integer one
   std::vector<std::string> vsCell;
+  std::vector<bool> vbInt;
   {
     static const std::string sPush = "_PSH_COL(";
     static const std::string sApp  = "_ASSIGN_TO_ENTSTZ(aDynamicT->m_xIndexInfoPL[0].m_aEntWrk)";
+    static const std::string sAppI = "_ASSIGN_TO_ENTINT(aDynamicT->m_xIndexInfoPL[0].m_aEntWrk)";
+    bool bIntKeys = ! AM::JOB::bHasTag("<optimiser_off_gby_key_cache_wide>"_Stz);
     size_t pEnd = sCode.find("  // check for error\n", pKey);
     if (pEnd == std::string::npos || pEnd > pFind)
       return;
@@ -2026,7 +2034,11 @@ void CombinedSrc::vGbyKeyCache(void)
         bPushed = true;
       }
       else {
-        if (sLine != sApp)
+        if (sLine == sApp)
+          vbInt.push_back(false);
+        else if (bIntKeys && sLine == sAppI)
+          vbInt.push_back(true);
+        else
           return;
         bPushed = false;
       }
@@ -2034,14 +2046,22 @@ void CombinedSrc::vGbyKeyCache(void)
     if (bPushed || vsCell.empty() || vsCell.size() > 4)
       return;
   }
-  std::string sN = std::to_string((long long) vsCell.size());
+  // the words of the packed key: where each key starts
+  bool bWide = ! AM::JOB::bHasTag("<optimiser_off_gby_key_cache_wide>"_Stz);
+  std::vector<size_t> viWord;
+  size_t nWords = 0;
+  for (size_t k = 0; k < vsCell.size(); k++) {
+    viWord.push_back(nWords);
+    nWords += (vbInt[k] || ! bWide) ? 1 : 2;
+  }
+  std::string sN = std::to_string((long long) nWords);
 
   // back to front, the places stay valid
   //  - after the group is found the old way: cache it
   std::string sStore;
   sStore += "  // cache the group of a short key (CombinedSrc::vGbyKeyCache)\n";
   sStore += "  if (bGkShort && (u8)aDynamicT->m_xIndexInfoPL[0].m_aGbyHash > 1) {\n";
-  for (size_t k = 0; k < vsCell.size(); k++)
+  for (size_t k = 0; k < nWords; k++)
     sStore += "    axGk[uGkSlot].auKey[" + std::to_string((long long) k) + "] = auGkKey[" + std::to_string((long long) k) + "];\n";
   sStore += "    axGk[uGkSlot].aiPayload = aDynamicT->m_aiPayload;\n  }\n";
   sStore += "  L_GbyKeyCached_" + sStage + ":;\n";
@@ -2051,18 +2071,29 @@ void CombinedSrc::vGbyKeyCache(void)
   sTry += "  // the group of a short key from the cache of the handler (CombinedSrc::vGbyKeyCache)\n";
   sTry += "  bGkShort = 1;\n";
   for (size_t k = 0; k < vsCell.size(); k++) {
-    std::string sK = std::to_string((long long) k);
+    std::string sK = std::to_string((long long) viWord[k]);
+    if (vbInt[k]) {
+      sTry += "  {\n    i8 iGkCell = " + vsCell[k] + ";\n    auGkKey[" + sK + "] = (u8)iGkCell;\n";
+      sTry += "    if (iGkCell == C_DATUM_NULL)\n      bGkShort = 0;\n  }\n";
+      continue;
+    }
+    std::string sK1 = std::to_string((long long) viWord[k] + 1);
+    std::string sMax = bWide ? "16" : "8";
     sTry += "  {\n    i8 iGkCell = " + vsCell[k] + ";\n    auGkKey[" + sK + "] = 0;\n";
+    if (bWide)
+      sTry += "    auGkKey[" + sK1 + "] = 0;\n";
     sTry += "    if (iGkCell == C_DATUM_NULL || iGkCell == 0)\n      bGkShort = 0;\n    else {\n";
     sTry += "      const unsigned char* ayGk = (const unsigned char*)iGkCell;\n      int nGk;\n";
     sTry += "      for (nGk = 0; nGk < 8 && ayGk[nGk]; nGk++)\n        auGkKey[" + sK + "] |= (u8)ayGk[nGk] << (8 * nGk);\n";
-    sTry += "      if (nGk == 8)\n        bGkShort = 0;\n    }\n  }\n";
+    if (bWide)
+      sTry += "      if (nGk == 8)\n        for (; nGk < 16 && ayGk[nGk]; nGk++)\n          auGkKey[" + sK1 + "] |= (u8)ayGk[nGk] << (8 * (nGk - 8));\n";
+    sTry += "      if (nGk == " + sMax + ")\n        bGkShort = 0;\n    }\n  }\n";
   }
   sTry += "  if (bGkShort) {\n    uGkSlot = 0;\n";
-  for (size_t k = 0; k < vsCell.size(); k++)
+  for (size_t k = 0; k < nWords; k++)
     sTry += "    uGkSlot = (uGkSlot ^ auGkKey[" + std::to_string((long long) k) + "]) * 0x9E3779B97F4A7C15ull;\n";
   sTry += "    uGkSlot >>= 60;\n    if (axGk[uGkSlot].aiPayload";
-  for (size_t k = 0; k < vsCell.size(); k++)
+  for (size_t k = 0; k < nWords; k++)
     sTry += " && axGk[uGkSlot].auKey[" + std::to_string((long long) k) + "] == auGkKey[" + std::to_string((long long) k) + "]";
   sTry += ") {\n      aDynamicT->m_aiPayload = axGk[uGkSlot].aiPayload;\n      goto L_GbyKeyCached_" + sStage + ";\n    }\n  }\n";
   sCode.insert(pKey, sTry);
@@ -2080,22 +2111,158 @@ void CombinedSrc::vGbyKeyCache(void)
 }
 
 /*----------------------------------------------------------------------------*/
-/* Vectorized filter of a columnar scan. Runs on a complete CRW handler,      */
-/* before its footer. When the scan reads its columns from the column cache   */
-/* (vColCacheInflate) and its first operator is a filter made only of pure    */
-/* expression macros over cached cells and constants, the filter is also      */
-/* emitted as a function of its own, before the handler: one tight loop over  */
-/* the cached column arrays of the buffer that writes the numbers of the rows */
-/* that pass to a selection vector (as DuckDB's filter does): the conjuncts   */
-/* that compare dates or integers as a byte mask over all rows (vector        */
-/* compares, the generated code is compiled with -march=native), the others   */
-/* with their macros for the rows left. The handler then visits only the      */
-/* selected rows and skips its own filter; when a conjunct cannot be          */
-/* evaluated here (strings, functions) the handler still filters the rows it  */
-/* visits.                                                                     */
-/* Without the cache for a buffer the handler runs as before. Job tag         */
-/* /optimiser_off_vec_filter: as before.                                      */
+/* Equalities of the filter behind an inner index join, tested first.         */
+/*                                                                            */
+/* TPC-H Q09 joins lineitem by l_partkey to the partsupp rows of a part and   */
+/* then filters l_suppkey = ps_suppkey: three of four joined rows were built  */
+/* (arriving columns copied, the joined row read) only to be dropped. When    */
+/* the filter that follows the join in the stage is a conjunction of integer  */
+/* equalities, those that compare an arriving column with a column of the     */
+/* joined table in the column cache are tested on the entry before anything  */
+/* else; an entry that fails goes to the next one. The filter still runs.     */
+/* Not for outer joins. Job tag /optimiser_off_join_eq_pre.                   */
 /*----------------------------------------------------------------------------*/
+void CombinedSrc::vJoinEqPre(void)
+{
+  _precondition_(_ADDRESS_,_MAGIC_,CN_COMBINEDSRC,_FOOTER_);
+
+  if (AM::JOB::bHasTag("<optimiser_off_join_eq_pre>"_Stz) || AM::JOB::bHasTag("<optimiser_off_all>"_Stz))
+    return;
+
+  char* azHandler = nullptr;
+  for (char* a = m_azCodeCrs - 16; a > m_caCode; a--)
+    if ((strncmp(a, "int iPdsRowHandler_", 19) == 0 || strncmp(a, "int iRowHandler_", 16) == 0 ||
+         strncmp(a, "int iCrwHandler_", 16) == 0) && a[-1] == '\n') {
+      azHandler = a;
+      break;
+    }
+  if (! azHandler)
+    return;
+  if (m_iHgBefore >= azHandler - m_caCode || m_iHgInside >= azHandler - m_caCode)
+    return;
+  std::string sCode(azHandler, m_azCodeCrs - azHandler);
+  bool bChanged = false;
+
+  for (int n = 1; n < 16; n++) {
+    std::string sN = std::to_string(n);
+    // "L_IndexReturn_<n>:", then the join's last lines and the jump to the filter
+    size_t r = sCode.find("  L_IndexReturn_" + sN + ":\n");
+    if (r == std::string::npos)
+      continue;
+    std::string sFilterNo;
+    {
+      std::istringstream xR(sCode.substr(r, 400));
+      std::vector<std::string> vR;
+      for (std::string sLine; std::getline(xR, sLine) && vR.size() < 4; )
+        if (sLine.find_first_not_of(" \t") != std::string::npos)
+          vR.push_back(sLine);
+      if (vR.size() < 4 || vR[1] != "  aHeadLine = aHeadLineSav;" || vR[2] != "  aDynamicT->m_iJoinedRows++;" ||
+          vR[3].compare(0, 16, "  goto L_Filter_") != 0)
+        continue;
+      sFilterNo = vR[3].substr(16, vR[3].size() - 17);
+    }
+    size_t d = sCode.find("\tL_IndexDeref_" + sN + ":\n");
+    if (d == std::string::npos || d > r)
+      continue;
+    std::string sJoin = sCode.substr(d, r - d);
+    if (sJoin.find("bLeftOuterRow = true") != std::string::npos)
+      continue;
+
+    // the joined entry and its index
+    size_t b = sJoin.find("iIndexBuffer = aDynamicT->m_xIndexInfoJ[");
+    if (b == std::string::npos)
+      continue;
+    std::string sIx = sJoin.substr(b + 40, sJoin.find(']', b) - b - 40);   // after "...m_xIndexInfoJ["
+    // the column cache of the joined row: mask and cells
+    static const std::string sCcCall = "m_fp_aExtern_ColCacheJoin(iIndexBuffer, iIndexItem, (u8)";
+    size_t c = sJoin.find(sCcCall);
+    if (c == std::string::npos)
+      continue;
+    c += sCcCall.size();
+    std::string sMask = sJoin.substr(c, sJoin.find(')', c) - c);
+    std::map<std::string, std::string> mCc;     // TJ cell -> its cache column
+    std::map<std::string, std::string> mIn;     // TJ cell -> the arriving cell it copies
+    std::istringstream xIn(sJoin);
+    for (std::string sLine; std::getline(xIn, sLine); ) {
+      size_t e = sLine.find(".m_iAsI8 = ");
+      size_t t = sLine.find("pSR_TJ_");
+      if (e == std::string::npos || t == std::string::npos || t > e || sLine.back() != ';')
+        continue;
+      std::string sCell = sLine.substr(t, e + 8 - t);
+      std::string sSrc = sLine.substr(e + 11, sLine.size() - e - 12);
+      if (sSrc.compare(0, 6, "aaCcJ[") == 0 && sSrc.size() >= 20 && sSrc.compare(sSrc.size() - 12, 12, "[iIndexItem]") == 0)
+        mCc[sCell] = sSrc.substr(6, sSrc.find(']') - 6);
+      else if (sSrc.compare(0, 4, "pSR_") == 0 && sSrc.compare(sSrc.size() - 8, 8, ".m_iAsI8") == 0 &&
+               sSrc.find_first_of("()[]+* ") == std::string::npos)
+        mIn[sCell] = sSrc;
+    }
+    if (mCc.empty() || mIn.empty())
+      continue;
+
+    // the filter: a conjunction of _EQ_INTINT of two cells
+    std::string sFilter = "L_Filter_" + sFilterNo + ":\n";
+    size_t f = sCode.find(sFilter, r);
+    if (f == std::string::npos)
+      continue;
+    size_t f1 = sCode.find("  _PSH_COL(", f);
+    size_t f2 = sCode.find("  _ASSIGN(bFilterResult)\n", f);
+    if (f1 == std::string::npos || f2 == std::string::npos || f1 > f2)
+      continue;
+    std::vector<std::string> vLines;
+    std::istringstream xF(sCode.substr(f1, f2 - f1));
+    for (std::string sLine; std::getline(xF, sLine); )
+      if (sLine.find_first_not_of(" \t") != std::string::npos)
+        vLines.push_back(sLine);
+    std::string sTest;
+    bool bOk = true;
+    for (size_t i = 0; i < vLines.size() && bOk; ) {
+      if (vLines[i] == "  _AND_BOLBOL(aDynamicT->m_iErrorCode)") { i++; continue; }
+      if (i + 2 >= vLines.size() + 0 || vLines[i + 2] != "  _EQ_INTINT(aDynamicT->m_iErrorCode)" ||
+          vLines[i].compare(0, 11, "  _PSH_COL(") != 0 || vLines[i + 1].compare(0, 11, "  _PSH_COL(") != 0) {
+        bOk = false;
+        break;
+      }
+      std::string sA = vLines[i].substr(11, vLines[i].size() - 12);
+      std::string sB = vLines[i + 1].substr(11, vLines[i + 1].size() - 12);
+      i += 3;
+      std::string sIn, sCc;
+      if (mIn.count(sA) && mCc.count(sB)) { sIn = mIn[sA]; sCc = mCc[sB]; }
+      else if (mIn.count(sB) && mCc.count(sA)) { sIn = mIn[sB]; sCc = mCc[sA]; }
+      else continue;
+      sTest += std::string(sTest.empty() ? "" : " ||\n        ") + "aaPre[" + sCc + "][iPreItem] != " + sIn +
+               " || " + sIn + " == C_DATUM_NULL";
+    }
+    if (! bOk || sTest.empty())
+      continue;
+
+    // after the end of the entries of the key
+    std::string sUpper = "\t\tgoto L_AdvanceNextRowT;\n\t}\n";
+    size_t u = sCode.find(sUpper, d);
+    if (u == std::string::npos || u > r)
+      continue;
+    u += sUpper.size();
+    std::string sPre =
+      "  // the equalities of the filter on the cached columns first (CombinedSrc::vJoinEqPre)\n"
+      "  {\n"
+      "    i8 iPreBuffer = aDynamicT->m_xIndexInfoJ[" + sIx + "].m_aEntInt->Rrf.m_uBuffer;\n"
+      "    i8 iPreItem   = aDynamicT->m_xIndexInfoJ[" + sIx + "].m_aEntInt->Rrf.m_uItem;\n"
+      "    i8** aaPre = (i8**)aDynamicT->m_fp_aExtern_ColCacheJoin(iPreBuffer, iPreItem, (u8)" + sMask + ");\n"
+      "    if (aaPre && (" + sTest + ")) {\n"
+      "      aDynamicT->m_iJoinedRows++;\n"
+      "      goto L_AdvanceNextRowJ_" + sN + ";\n"
+      "    }\n"
+      "  }\n";
+    sCode.insert(u, sPre);
+    bChanged = true;
+  }
+  if (! bChanged)
+    return;
+
+  m_azCodeCrs = azHandler;
+  *m_azCodeCrs = '\0';
+  StrLib::vAppendString(&m_azCodeCrs, azCodeLastChar(), sCode.c_str());
+}
+
 /*----------------------------------------------------------------------------*/
 /* The aggregates of a GROUP BY, computed with fewer loads and once.          */
 /*                                                                            */
@@ -2434,6 +2601,23 @@ void CombinedSrc::vJoinPred(void)
   vAppendText(sCode.c_str());
 }
 
+/*----------------------------------------------------------------------------*/
+/* Vectorized filter of a columnar scan. Runs on a complete CRW handler,      */
+/* before its footer. When the scan reads its columns from the column cache   */
+/* (vColCacheInflate) and its first operator is a filter made only of pure    */
+/* expression macros over cached cells and constants, the filter is also      */
+/* emitted as a function of its own, before the handler: one tight loop over  */
+/* the cached column arrays of the buffer that writes the numbers of the rows */
+/* that pass to a selection vector (as DuckDB's filter does): the conjuncts   */
+/* that compare dates or integers as a byte mask over all rows (vector        */
+/* compares, the generated code is compiled with -march=native), the others   */
+/* with their macros for the rows left. The handler then visits only the      */
+/* selected rows and skips its own filter; when a conjunct cannot be          */
+/* evaluated here (strings, functions) the handler still filters the rows it  */
+/* visits.                                                                     */
+/* Without the cache for a buffer the handler runs as before. Job tag         */
+/* /optimiser_off_vec_filter: as before.                                      */
+/*----------------------------------------------------------------------------*/
 void CombinedSrc::vVecFilter(void)
 {
   _precondition_(_ADDRESS_,_MAGIC_,CN_COMBINEDSRC,_FOOTER_);
@@ -3377,6 +3561,9 @@ void CombinedSrc::vAppendFunctionFooter(OpSketch* pOpSketch, eHK eHandlerKind, b
   // the aggregates of a GROUP BY: shared expressions, error code in a local
   if (eHandlerKind == HK_CRWBUFFER || eHandlerKind == HK_PDSROWBUFFER || eHandlerKind == HK_ROWBUFFER)
     vAggLocals();
+  // equalities of the filter behind an inner index join, before the join
+  if (eHandlerKind == HK_CRWBUFFER || eHandlerKind == HK_PDSROWBUFFER || eHandlerKind == HK_ROWBUFFER)
+    vJoinEqPre();
 
   s16KB sCode;
   bool bExtracted;
