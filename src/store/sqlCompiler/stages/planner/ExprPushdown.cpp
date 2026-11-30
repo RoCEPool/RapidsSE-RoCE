@@ -17,6 +17,8 @@
 #include "OrderItem.hpp"
 #include "OrderItemList.hpp"
 #include "Expr.hpp"
+#include "ColumnRef.hpp"
+#include "PlanObject.hpp"
 #include "ProjectedColumns.hpp"
 #include "ShadowPlan.hpp"
 #include "ShadowRoot.hpp"
@@ -201,9 +203,48 @@ void ExprPushdown::vStatementSectionPushdownExprs(QueryNode* pStatementMarker, P
           // We can add it straight to this AggregateOp.
           ProjectOp::vPushdownExpr(_pQueryNode(pNode), pGroupByExpr->pDeepCopy(true), nullptr);
         }
+
       }
 
       delete pGByIter;
+
+      // A group by expression that is not a column (GROUP BY v + 1) is
+      // computed below the AggregateOp, by a ProjectOp under it: the key of a
+      // GROUP BY is a column of the rows it groups (the card of the GROUP BY
+      // takes only columns as keys). Without a ProjectOp under the
+      // AggregateOp, one that passes its input on is put there. Before, such
+      // a query failed with "Error: EC_NONE" (Card_Expr::vValidate).
+      QueryNode* pAgg = _pQueryNode(pNode);
+      QueryNode* pBelow = nullptr;
+      PlanNodeIter* pKeyIter = AggregateOp::pGroupByList(pAgg)->pNewChildrenIter();
+      while (pKeyIter->bHasNext()) {
+        QueryNode* pGroupByExpr = _pQueryNode(pKeyIter->pNext());
+        if (ColumnRef::bIsOfType(pGroupByExpr) || Expr::bIsFullyLiteral(pGroupByExpr) ||
+            Expr::bContainsAnAggregate(pGroupByExpr) || Expr::bIsFullyOrdinal(pGroupByExpr))
+          continue;
+        if (! pBelow) {
+          auto fProject = [](PlanNode* pN, void* pvArg) { UNUSED(pvArg); return ProjectOp::bIsOfType(pN); };
+          PlanNode* pFound = nullptr;
+          PlanNodeIter* pChildIter = pAgg->pNewChildrenIter();
+          if (pChildIter->bHasNext()) {
+            PlanNode* pChild = pChildIter->pNext();
+            if (ProjectOp::bIsOfType(pChild) && ! AggregateOp::bIsOfType(pChild))
+              pFound = pChild;
+          }
+          delete pChildIter;
+          UNUSED(fProject);
+          if (pFound)
+            pBelow = _pQueryNode(pFound);
+          else {
+            QueryNodeList* pInput = PlanObject::pInputColumnExprs(pAgg, pRootNode);
+            pBelow = ProjectOp::pCreate(pInput);
+            delete pInput;
+            pAgg->vInsertAsParentOfChildren(pBelow);
+          }
+        }
+        ProjectOp::vPushdownExpr(pBelow, pGroupByExpr->pDeepCopy(true), nullptr);
+      }
+      delete pKeyIter;
     }
 
     return GraphNav::WALK_CONTINUE;
