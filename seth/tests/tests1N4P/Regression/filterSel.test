@@ -1,0 +1,73 @@
+/*----------------------------------------------------------------------------*/
+/* filterSel.test -- the share of rows a filter keeps, from distinct counts  */
+/*----------------------------------------------------------------------------*/
+
+// Join ordering costs a filter column = constant as keeping 1/NDV of the rows
+// (column <> constant: the rest), NDV counted on the table's data; AND
+// multiplies, OR adds, NOT takes the rest (Card_FiltPredList::dFilterSelFor,
+// STORE::nColumnDistinct; TPC-H Q08 now starts from part). The order changes,
+// the rows must not: expected rows from SQLite (P has NULL types), each query
+// also with /optimiser_off_filter_sel.
+
+create table ${testName2}_p (pk integer not null, typ varchar(20), sz integer);
+success
+create table ${testName2}_o (ok integer not null, cust integer, st char(1));
+success
+create table ${testName2}_l (id integer not null, ok integer, pk integer, q integer);
+success
+create index ${testName2}_p_pk on ${testName2}_p (pk);
+affected: 0
+create index ${testName2}_o_ok on ${testName2}_o (ok);
+affected: 0
+create index ${testName2}_l_pk on ${testName2}_l (pk);
+affected: 0
+create index ${testName2}_l_ok on ${testName2}_l (ok);
+affected: 0
+load ${testName2}_p "../DATA/FilterSel/p.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_o "../DATA/FilterSel/o.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_l "../DATA/FilterSel/l.tbl" <field_delimiter> = "|";
+success
+
+select count(*), sum(l.q) from ${testName2}_l l, ${testName2}_p p, ${testName2}_o o where l.pk = p.pk and l.ok = o.ok and p.typ = 'TYPE 007';
+rows: (246, 6711)
+
+/optimiser_off_filter_sel
+select count(*), sum(l.q) from ${testName2}_l l, ${testName2}_p p, ${testName2}_o o where l.pk = p.pk and l.ok = o.ok and p.typ = 'TYPE 007';
+rows: (246, 6711)
+
+select count(*), sum(l.q) from ${testName2}_l l, ${testName2}_p p, ${testName2}_o o where l.pk = p.pk and l.ok = o.ok and p.typ = 'TYPE 007' and o.st = 'F';
+rows: (99, 2792)
+
+/optimiser_off_filter_sel
+select count(*), sum(l.q) from ${testName2}_l l, ${testName2}_p p, ${testName2}_o o where l.pk = p.pk and l.ok = o.ok and p.typ = 'TYPE 007' and o.st = 'F';
+rows: (99, 2792)
+
+select count(*), sum(l.q) from ${testName2}_l l, ${testName2}_p p, ${testName2}_o o where l.pk = p.pk and l.ok = o.ok and (p.typ = 'TYPE 007' or p.typ = 'TYPE 100') and p.sz <> 3;
+rows: (449, 11849)
+
+/optimiser_off_filter_sel
+select count(*), sum(l.q) from ${testName2}_l l, ${testName2}_p p, ${testName2}_o o where l.pk = p.pk and l.ok = o.ok and (p.typ = 'TYPE 007' or p.typ = 'TYPE 100') and p.sz <> 3;
+rows: (449, 11849)
+
+select count(*), sum(l.q) from ${testName2}_l l, ${testName2}_p p, ${testName2}_o o where l.pk = p.pk and l.ok = o.ok and not (p.typ = 'TYPE 007') and p.sz = 12 and o.st <> 'O';
+rows: (375, 9616)
+
+/optimiser_off_filter_sel
+select count(*), sum(l.q) from ${testName2}_l l, ${testName2}_p p, ${testName2}_o o where l.pk = p.pk and l.ok = o.ok and not (p.typ = 'TYPE 007') and p.sz = 12 and o.st <> 'O';
+rows: (375, 9616)
+
+select count(*), sum(l.q) from ${testName2}_l l, ${testName2}_p p, ${testName2}_o o where l.pk = p.pk and l.ok = o.ok and p.typ <> 'TYPE 007' and p.sz = 49;
+rows: (499, 12748)
+
+/optimiser_off_filter_sel
+select count(*), sum(l.q) from ${testName2}_l l, ${testName2}_p p, ${testName2}_o o where l.pk = p.pk and l.ok = o.ok and p.typ <> 'TYPE 007' and p.sz = 49;
+rows: (499, 12748)
+
+drop table ${testName2}_l;
+success
+drop table ${testName2}_o;
+success
+drop table ${testName2}_p;
+success

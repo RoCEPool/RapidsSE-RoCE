@@ -154,7 +154,7 @@ namespace
     bool abHeadOk[64];
     i8   aiFixed[64];
     d8   adRows[64];
-    i8   anFilt[64];
+    d8   adFiltSel[64];
     u8   auAdj[64];
     std::vector<JoEdge> axEdge[64];   // in the order of the join predicates
   };
@@ -197,8 +197,7 @@ namespace
     }
 
     x.dRows = dRead / dReduce;
-    for (i8 i = 0; i < G.anFilt[iTable]; i++)
-      x.dRows *= C_FILTER_COEFF;
+    x.dRows *= G.adFiltSel[iTable];
     if (x.dRows < 1.0)
       x.dRows = 1.0;
     if (bHead || dRead > x.dMax)
@@ -318,7 +317,7 @@ Card_StreamSet* Card_StreamSet::pComputeConnectedPermutations(Card_TableList*   
     G.aiFixed[i]  = p_table->pSymbol()->Y_bHas(P_FixedPos) ? p_table->pSymbol()->Y_iGet(P_FixedPos) : -1;
     Card_RowCount* p_rowCount = p_tableList->pGetRowCount(cSyn);
     G.adRows[i]   = p_rowCount ? (d8)p_rowCount->pSymbol()->iTo_integer(SF_INT_LIT) : 1.0;
-    G.anFilt[i]   = p_filtPredList->nFiltersFor(cSyn);
+    G.adFiltSel[i] = p_filtPredList->dFilterSelFor(cSyn);
     G.auAdj[i]    = 0;
   }
 

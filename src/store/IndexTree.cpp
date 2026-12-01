@@ -39,6 +39,8 @@
 #include <mutex>
 #include <atomic>
 #include <unordered_map>
+#include <unordered_set>
+#include <string_view>
 #include <cstddef>
 #include "StatementCache.hpp"
 #include <stdlib.h>
@@ -2914,9 +2916,113 @@ namespace STORE {
     return bUnique;
   }
 
+  // The number of distinct values of column iCol of a table (its cells as
+  // the column cache holds them: a string by its characters), counted on its
+  // CRW buffers: all of them up to 64K rows, else a sample of about 64K rows
+  // spread over the partitions; a sample whose values are mostly distinct is
+  // scaled to the table. -1 when unknown (several nodes, a buffer that cannot
+  // be cached, another column type). Kept per table, column and data epoch.
+  // For the cost of a filter column = constant (Card_FiltPredList).
+  struct DistinctCount { Table* pTable; i8 iCol; i8 iEpoch; i8 nDistinct; };
+  std::vector<DistinctCount> gaxDistinct;
+
+  i8 nColumnDistinct(Table* pTable, i8 iCol)
+  {
+    if (! pTable || iCol < 0 || iCol >= 64 || AM::GRID::nKnownNodes() != 1)
+      return -1;
+    i8 iEpoch = STORE::iColCacheDataEpoch();
+    {
+      std::lock_guard<std::mutex> oGuard(goUniqueLock);
+      for (DistinctCount& x : gaxDistinct)
+        if (x.pTable == pTable && x.iCol == iCol && x.iEpoch == iEpoch)
+          return x.nDistinct;
+    }
+    Column* pColumn = pTable->pStreamDef()->pGetColumn(iCol);
+    eCT eType = pColumn ? pColumn->eColumnType() : CT_UNKNOWN;
+    bool bString = eType == CT_VARCHAR || eType == CT_CHAR;
+    bool bFixed = eType == CT_INTEGER || eType == CT_DECIMAL || eType == CT_DATE || eType == CT_BOOLEAN;
+    i8 nDistinct = -1;
+    if (bString || bFixed) {
+      static const i8 C_SAMPLE = 65536;
+      i8 nPtns = AM::PTNMAP::nPtnsInGrid();
+      std::vector<std::vector<CrwBuffer*>> vvBuf(nPtns);
+      i8 nRows = 0;
+      bool bOk = true;
+      for (i8 t = 0; t < nPtns && bOk; t++) {
+        LglPtn tLglPtn;
+        tLglPtn = t;
+        TablePtn* pTablePtn = pTable->pTablePtn(pTable->iPtnNoToTablePtn(tLglPtn));
+        if (! pTablePtn || ! pTablePtn->pCrwTablePtn()) {
+          bOk = false;
+          break;
+        }
+        pTablePtn->pCrwTablePtn()->bForEachCrwBuffer([&](CrwBuffer* pCrwBuffer) {
+          i8 nHeads = pCrwBuffer->pRowTray()->pNub()->nHeads();
+          if (nHeads > 0) {
+            vvBuf[t].push_back(pCrwBuffer);
+            nRows += nHeads;
+          }
+          return true;
+        });
+      }
+      std::unordered_set<u8> xSeen;
+      i8 nSampled = 0;
+      // the buffers of each partition in turn, first buffers first, until the
+      // sample is full
+      for (size_t b = 0; bOk && nSampled < C_SAMPLE; b++) {
+        bool bAny = false;
+        for (i8 t = 0; t < nPtns && bOk && nSampled < C_SAMPLE; t++) {
+          if (b >= vvBuf[t].size())
+            continue;
+          bAny = true;
+          CrwBuffer* pCrwBuffer = vvBuf[t][b];
+          i8 nHeads = pCrwBuffer->pRowTray()->pNub()->nHeads();
+          void* pPin = nullptr;
+          const i8* ai = aColCacheColumn(pCrwBuffer, iCol, &pPin);
+          if (! ai) {
+            bOk = false;
+            break;
+          }
+          for (i8 k = 0; k < nHeads; k++) {
+            i8 iV = ai[k];
+            u8 uH;
+            if (iV == C_DATUM_NULL)
+              uH = 0x9e3779b97f4a7c15ull;
+            else if (bString) {
+              const char* az = (const char*) iV;
+              uH = (u8) std::hash<std::string_view>()(std::string_view(az, strlen(az)));
+            }
+            else
+              uH = (u8) iV * 0x9e3779b97f4a7c15ull;
+            xSeen.insert(uH);
+          }
+          nSampled += nHeads;
+          vColCacheUnpin(pPin);
+        }
+        if (! bAny)
+          break;
+      }
+      if (bOk && nSampled > 0) {
+        i8 nSeen = (i8) xSeen.size();
+        nDistinct = nSeen;
+        // most values distinct: the column is near unique, as many as rows
+        if (nSampled < nRows && nSeen * 2 > nSampled)
+          nDistinct = (i8) ((d8) nSeen * (d8) nRows / (d8) nSampled);
+      }
+    }
+    std::lock_guard<std::mutex> oGuard(goUniqueLock);
+    if (gaxDistinct.size() > 256)
+      gaxDistinct.clear();
+    gaxDistinct.push_back({pTable, iCol, iEpoch, nDistinct});
+    return nDistinct;
+  }
+
   void vColumnKeysForget(Table* pTable)
   {
     std::lock_guard<std::mutex> oGuard(goUniqueLock);
+    for (DistinctCount& x : gaxDistinct)
+      if (x.pTable == pTable)
+        x.pTable = nullptr;
     for (UniqueKeys& x : gaxUnique)
       if (x.pTable == pTable)
         x.pTable = nullptr;

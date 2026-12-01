@@ -202,8 +202,8 @@ bool Card_StreamPer::bExplodes(Card_TableList* p_tableList,
 // between the joined table and the stream is then checked on those rows:
 // with keys and foreign keys each arriving row keeps at least one match, so
 // it divides the rows by its own rows per key, down to one row per arriving
-// row (TPC-H Q9: partsupp joins lineitem on partkey and suppkey). Every filter
-// on a table keeps C_FILTER_COEFF of its rows.
+// row (TPC-H Q9: partsupp joins lineitem on partkey and suppkey). The filter
+// of a table keeps Card_FiltPredList::dFilterSelFor of its rows.
 //
 // The cost of the sequence is the sum of the rows read by its steps (the head
 // table: the rows it keeps and a tenth of the rows it scans), as
@@ -296,10 +296,7 @@ d8 Card_StreamPer::dEstRows(Card_TableList* p_tableList,
     if (xStreamPer.pChild()->bIsCard(CK_STREAMHEAD))
       dRead = dTableRows;
 
-    i8 nFilters = p_filtPredList->nFiltersFor(cTblSyn);
-    dRows = dRead / dReduce;
-    while (nFilters-- > 0)
-      dRows *= C_FILTER_COEFF;
+    dRows = dRead / dReduce * p_filtPredList->dFilterSelFor(cTblSyn);
     if (dRows < 1.0)
       dRows = 1.0;
 
