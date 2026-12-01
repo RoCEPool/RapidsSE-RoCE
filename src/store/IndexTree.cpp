@@ -2533,6 +2533,40 @@ extern "C" void vExtern_GbyHashFree(void* aIndexInfo)
 
 // the group of the key (a block laid out as a tree entry); *pbNew when it is
 // new, and then its payload is to be initialised
+// The slots of the keys of rows [iRow + 64, iRow + 128) of a buffer, asked
+// for before their rows are reached (CombinedSrc::vGbyPrefetch, every 64 rows
+// of a column cache scan). A group by of 750 thousand keys a partition (TPC-H
+// Q18, l_orderkey) has a table of 2M slots (32 MB): each new key was a cache
+// miss that the row waited for, one at a time. Here 64 misses are in flight at
+// once, as DuckDB's hash aggregate hashes a vector of keys and then probes it.
+// The hashes are made in one pass over the keys (vectorized), the prefetches
+// in another. Only a hint: nothing is changed.
+extern "C" void vExtern_GbyHashPrefetchInt(void* aIndexInfo, const i8* aiKeys, i8 iRow, i8 nRows)
+{
+  IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
+  GbyHash* pHash = (GbyHash*) pIndexInfo->m_aGbyHash;
+  if (! pHash || pIndexInfo->m_aGbyHash == C_GBYHASH_OFF || pHash->bGen || pHash->axSlot.empty() || ! aiKeys)
+    return;
+  i8 a = iRow == 0 ? 0 : iRow + 64, z = iRow + 128;
+  if (z > nRows)
+    z = nRows;
+  if (a >= z)
+    return;
+  u8 au[128];
+  const i8* ai = aiKeys + a;
+  i8 n = z - a;
+  for (i8 k = 0; k < n; k++) {
+    u8 u = (u8) ai[k];
+    u ^= u >> 33; u *= 0xff51afd7ed558ccdULL; u ^= u >> 33;
+    au[k] = u;
+  }
+  const GbyHash::Slot* axSlot = pHash->axSlot.data();
+  const u8 uMask = pHash->uMask;
+  for (i8 k = 0; k < n; k++)
+    if (k == 0 || ai[k] != ai[k - 1])
+      __builtin_prefetch(&axSlot[au[k] & uMask], 0, 1);
+}
+
 extern "C" void* aExtern_GbyHashFindInt(void* aIndexInfo, i8 iKey, i8 nPayloadBytes, bool* pbNew)
 {
   IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;

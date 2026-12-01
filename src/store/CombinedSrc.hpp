@@ -47,6 +47,7 @@ namespace STORE {
     void vJoinPred(void);
     void vAggLocals(void);
     void vJoinEqPre(void);
+    void vGbyPrefetch(void);
     void vNullPasses(OpSketch* pOpSketch, char* azNullCheck);
     static bool bFilterInEos(std::string& rsStageA, const std::string& rsStageB);
     void vHavingGroupsHere(bool b) { m_bHavingGroupsHere = b; }

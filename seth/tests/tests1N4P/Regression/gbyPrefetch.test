@@ -1,0 +1,47 @@
+/*----------------------------------------------------------------------------*/
+/* gbyPrefetch.test -- group key slots asked for ahead                        */
+/*----------------------------------------------------------------------------*/
+
+// A columnar scan grouping by an integer key read from a cached column asks
+// for the hash slots of the keys of the next 64 rows every 64 rows
+// (CombinedSrc::vGbyPrefetch, vExtern_GbyHashPrefetchInt; TPC-H Q18). Only a
+// hint: the groups must not change. Many keys with a filter on the groups,
+// unique keys, and a filter on the rows. Expected rows from SQLite (NULL
+// numbers); each query also with /optimiser_off_gby_prefetch.
+
+create table ${testName2}_a (id integer not null, k integer, d date, n integer);
+success
+load ${testName2}_a "../DATA/JoinRange/a.tbl" <field_delimiter> = "|";
+success
+
+select count(*), sum(t.c), sum(t.s) from (select k, count(*) as c, sum(n) as s from ${testName2}_a group by k having sum(n) > 230) t;
+rows: (120, 1253, 34682)
+
+/optimiser_off_gby_prefetch
+select count(*), sum(t.c), sum(t.s) from (select k, count(*) as c, sum(n) as s from ${testName2}_a group by k having sum(n) > 230) t;
+rows: (120, 1253, 34682)
+
+select count(*), sum(t.s) from (select id, sum(n) as s from ${testName2}_a group by id) t;
+rows: (6000, 117799)
+
+/optimiser_off_gby_prefetch
+select count(*), sum(t.s) from (select id, sum(n) as s from ${testName2}_a group by id) t;
+rows: (6000, 117799)
+
+select k, count(*), sum(n) from ${testName2}_a where k <= 5 group by k order by k;
+ordered rows: (1, 5, 84)
+              (2, 7, 99)
+              (3, 10, 196)
+              (4, 5, 41)
+              (5, 8, 215)
+
+/optimiser_off_gby_prefetch
+select k, count(*), sum(n) from ${testName2}_a where k <= 5 group by k order by k;
+ordered rows: (1, 5, 84)
+              (2, 7, 99)
+              (3, 10, 196)
+              (4, 5, 41)
+              (5, 8, 215)
+
+drop table ${testName2}_a;
+success
