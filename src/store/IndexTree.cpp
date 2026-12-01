@@ -1945,6 +1945,7 @@ namespace {
     std::vector<void*> vRangePin;
     std::vector<i8> aiScanHit;           // the hits of the buffer being joined (iExtern_HashJoinScanHits)
     bool bBuilt = true;                  // axSlot holds every stored row
+    bool bNoBatch = false;               // scan probes one row at a time (iFlags 32)
 
     static u8 uHash(i8 iKey) { u8 u = (u8) iKey * 0x9E3779B97F4A7C15ull; return u ^ (u >> 29); }
 
@@ -2161,45 +2162,123 @@ extern "C" i8 iExtern_HashJoinScanHits(void* aIndexInfo, i8 i, i8* piBuffer, voi
   const HashJoin::Range* axRange = pHash->vRange.data();
   const i8* const* aaiRange = rBufW.vaiRange.data();
   const i8 nRange = (i8) rBufW.vaiRange.size();
-  for (i8 k = 0; k < rBuf.nHeads; k++) {
-    if (nRange) {
-      bool bOut = false;
-      for (i8 r = 0; r < nRange && ! bOut; r++)
-        if (aaiRange[r]) {
-          i8 iV = aaiRange[r][k];
-          bOut = iV == C_DATUM_NULL || iV < axRange[r].iLo || iV > axRange[r].iHi;
+  if (pHash->bNoBatch) {
+    for (i8 k = 0; k < rBuf.nHeads; k++) {
+      if (nRange) {
+        bool bOut = false;
+        for (i8 r = 0; r < nRange && ! bOut; r++)
+          if (aaiRange[r]) {
+            i8 iV = aaiRange[r][k];
+            bOut = iV == C_DATUM_NULL || iV < axRange[r].iLo || iV > axRange[r].iHi;
+          }
+        if (bOut)
+          continue;
+      }
+      i8 iKey = aiKeys[k];
+      char* aFirst;
+      if (bPrev && iKey == iPrevKey)
+        aFirst = aPrev;
+      else {
+        aFirst = nullptr;
+        u8 u = HashJoin::uHash(iKey);
+        u8 v = u >> 32;
+        if ( ! auBloom ||
+             ((auBloom[(u & uBloomMask) >> 6] & (1ull << (u & 63))) &&
+              (auBloom[(v & uBloomMask) >> 6] & (1ull << (v & 63))))) {
+          u8 s = u & uMask;
+          while (axSlot[s].aFirst) {
+            if (axSlot[s].iKey == iKey) {
+              aFirst = axSlot[s].aFirst;
+              break;
+            }
+            s = (s + 1) & uMask;
+          }
         }
-      if (bOut)
-        continue;
+        iPrevKey = iKey;
+        aPrev = aFirst;
+        bPrev = true;
+      }
+      if (aFirst) {
+        aiOut[2 * nHits] = k;
+        aiOut[2 * nHits + 1] = (i8) aFirst;
+        nHits++;
+      }
     }
-    i8 iKey = aiKeys[k];
-    char* aFirst;
-    if (bPrev && iKey == iPrevKey)
-      aFirst = aPrev;
-    else {
-      aFirst = nullptr;
-      u8 u = HashJoin::uHash(iKey);
-      u8 v = u >> 32;
-      if ( ! auBloom ||
-           ((auBloom[(u & uBloomMask) >> 6] & (1ull << (u & 63))) &&
-            (auBloom[(v & uBloomMask) >> 6] & (1ull << (v & 63))))) {
-        u8 s = u & uMask;
-        while (axSlot[s].aFirst) {
-          if (axSlot[s].iKey == iKey) {
-            aFirst = axSlot[s].aFirst;
+    aiOut[2 * nHits] = 0;
+    aiOut[2 * nHits + 1] = 0;
+    *paiHits = (void*) aiOut;
+    return nHits;
+  }
+  static const i8 C_BATCH = 256;
+  alignas(64) u8 au[C_BATCH];
+  alignas(64) i8 aiCand[C_BATCH];
+  alignas(64) unsigned char abIn[C_BATCH];
+  const bool bBatch = ! pHash->bNoBatch;
+  for (i8 k0 = 0; k0 < rBuf.nHeads; k0 += C_BATCH) {
+    i8 n = rBuf.nHeads - k0 < C_BATCH ? rBuf.nHeads - k0 : C_BATCH;
+    const i8* aiK = aiKeys + k0;
+    // (1) ranges and hashes
+    for (i8 k = 0; k < n; k++)
+      abIn[k] = 1;
+    for (i8 r = 0; r < nRange; r++) {
+      const i8* aiR = aaiRange[r];
+      if (! aiR)
+        continue;
+      aiR += k0;
+      const i8 iLo = axRange[r].iLo, iHi = axRange[r].iHi;
+      for (i8 k = 0; k < n; k++)
+        abIn[k] &= (unsigned char) (aiR[k] != C_DATUM_NULL && aiR[k] >= iLo && aiR[k] <= iHi);
+    }
+    for (i8 k = 0; k < n; k++) {
+      u8 u = (u8) aiK[k] * 0x9E3779B97F4A7C15ull;
+      au[k] = u ^ (u >> 29);
+    }
+    // (2) the Bloom filter: the candidates
+    i8 nCand = 0;
+    // (without branches: a third of Q07's rows pass the range, in no order
+    // a branch could learn)
+    if (auBloom)
+      for (i8 k = 0; k < n; k++) {
+        u8 u = au[k], v = u >> 32;
+        u8 b = (auBloom[(u & uBloomMask) >> 6] >> (u & 63)) & (auBloom[(v & uBloomMask) >> 6] >> (v & 63)) & abIn[k] & 1;
+        aiCand[nCand] = k;
+        nCand += (i8) b;
+      }
+    else
+      for (i8 k = 0; k < n; k++) {
+        aiCand[nCand] = k;
+        nCand += abIn[k];
+      }
+    // (3) their slots
+    if (bBatch)   // (always: see bNoBatch above)
+      for (i8 c = 0; c < nCand; c++)
+        __builtin_prefetch(&axSlot[au[aiCand[c]] & uMask], 0, 1);
+    // (4) the probes
+    for (i8 c = 0; c < nCand; c++) {
+      i8 k = aiCand[c];
+      i8 iKey = aiK[k];
+      char* aFirst;
+      if (bPrev && iKey == iPrevKey)
+        aFirst = aPrev;
+      else {
+        aFirst = nullptr;
+        u8 sl = au[k] & uMask;
+        while (axSlot[sl].aFirst) {
+          if (axSlot[sl].iKey == iKey) {
+            aFirst = axSlot[sl].aFirst;
             break;
           }
-          s = (s + 1) & uMask;
+          sl = (sl + 1) & uMask;
         }
+        iPrevKey = iKey;
+        aPrev = aFirst;
+        bPrev = true;
       }
-      iPrevKey = iKey;
-      aPrev = aFirst;
-      bPrev = true;
-    }
-    if (aFirst) {
-      aiOut[2 * nHits] = k;
-      aiOut[2 * nHits + 1] = (i8) aFirst;
-      nHits++;
+      if (aFirst) {
+        aiOut[2 * nHits] = k0 + k;
+        aiOut[2 * nHits + 1] = (i8) aFirst;
+        nHits++;
+      }
     }
   }
   aiOut[2 * nHits] = 0;
@@ -2230,13 +2309,14 @@ extern "C" void vExtern_HashJoinScanRange(void* aIndexInfo, i8 iCol, i8 iLo, i8 
 // iFlags (job tags, read when the code was made: the tag set is not read
 // here, on a worker thread): 1 /hash_join_walk, 2 /hash_join_replay,
 // 4 /optimiser_off_hash_join_bloom, 8 /hash_join_trace,
-// 16 /optimiser_off_hash_join_scan. Returns 3 (scan) where a walk would be.
+// 16 /optimiser_off_hash_join_scan, 32 /optimiser_off_hash_join_batch. Returns 3 (scan) where a walk would be.
 extern "C" i8 iExtern_HashJoinMode(void* aIndexInfo, i8 iFlags)
 {
   IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
   HashJoin* pHash = (HashJoin*) pIndexInfo->m_aHashJoin;
   if (! pHash || pHash->nRows == 0)
     return 0;
+  pHash->bNoBatch = (iFlags & 32) != 0;
   IndexTree* pIndexTree = (IndexTree*) pIndexInfo->m_aIndexTree;
   i8 nEntries = pIndexTree->nEntriesNow();
   bool bWalk = (iFlags & 1) ||
