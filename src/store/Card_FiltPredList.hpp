@@ -21,6 +21,7 @@ namespace STORE
     static Card_FiltPredList* pExtractList(Card_Deck* p_deck);
 
     i8 nFiltersFor(char cTblSyn);
+    d8 dFilterSelFor(char cTblSyn);
 
     void vValidate(CardIter* pCI, i8 iDepth, Card* pParent);
   };
