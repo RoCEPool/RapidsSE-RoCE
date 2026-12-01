@@ -258,7 +258,8 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
                           (AM::JOB::bHasTag("<hash_join_replay>"_Stz) ? 2 : 0) |
                           (AM::JOB::bHasTag("<optimiser_off_hash_join_bloom>"_Stz) ? 4 : 0) |
                           (AM::JOB::bHasTag("<hash_join_trace>"_Stz) ? 8 : 0) |
-                          (AM::JOB::bHasTag("<optimiser_off_hash_join_scan>"_Stz) ? 16 : 0);
+                          (AM::JOB::bHasTag("<optimiser_off_hash_join_scan>"_Stz) ? 16 : 0) |
+                          (AM::JOB::bHasTag("<optimiser_off_hash_join_batch>"_Stz) ? 32 : 0);
             std::string sProbe =
                 "  if (aDynamicT->m_xIndexInfoJ[0].m_aHashJoin &&\n"
                 "      (aDynamicT->m_bHashProbe = iExtern_HashJoinMode(&aDynamicT->m_xIndexInfoJ[0], " +
@@ -2225,7 +2226,8 @@ void CombinedSrc::vJoinEqPre(void)
     // arriving cell (=) or a constant (=, <>, <, <=, >, >=, BETWEEN) of
     // integers or dates give a test. Any other macro: no test at all.
     struct Range { std::string sCol; long long iLo; long long iHi; };
-    struct Item { int iKind; std::string s; std::vector<std::string> vTest; std::vector<Range> vRange; };   // 0 cell, 1 constant, 2 boolean
+    struct Key2 { std::string sCol, sIn; };   // cached column = arriving cell
+    struct Item { int iKind; std::string s; std::vector<std::string> vTest; std::vector<Range> vRange; std::vector<Key2> vKey2; };   // 0 cell, 1 constant, 2 boolean
     std::vector<Item> vStack;
     bool bOk = true;
     auto bConst = [](const std::string& sV) {
@@ -2238,10 +2240,10 @@ void CombinedSrc::vJoinEqPre(void)
       size_t o = sL.find('(');
       if (o == std::string::npos) { bOk = false; break; }
       std::string sOp = sL.substr(2, o - 2), sArg = sL.substr(o + 1, sL.size() - o - 2);
-      if (sOp == "_PSH_COL") { vStack.push_back(Item{0, sArg, {}, {}}); continue; }
+      if (sOp == "_PSH_COL") { vStack.push_back(Item{0, sArg, {}, {}, {}}); continue; }
       if (sOp == "_PSH_INT" || sOp == "_PSH_DTE") {
         if (! bConst(sArg)) { bOk = false; break; }
-        vStack.push_back(Item{1, sArg, {}, {}});
+        vStack.push_back(Item{1, sArg, {}, {}, {}});
         continue;
       }
       if (sArg != "aDynamicT->m_iErrorCode") { bOk = false; break; }
@@ -2252,10 +2254,12 @@ void CombinedSrc::vJoinEqPre(void)
         if (sOp == "_AND_BOLBOL") {
           rA.vTest.insert(rA.vTest.end(), xB.vTest.begin(), xB.vTest.end());
           rA.vRange.insert(rA.vRange.end(), xB.vRange.begin(), xB.vRange.end());
+          rA.vKey2.insert(rA.vKey2.end(), xB.vKey2.begin(), xB.vKey2.end());
         }
         else {
           rA.vTest.clear();
           rA.vRange.clear();
+          rA.vKey2.clear();
         }
         continue;
       }
@@ -2268,7 +2272,7 @@ void CombinedSrc::vJoinEqPre(void)
         Item xX = vStack.back(); vStack.pop_back();
         Item xHi = vStack.back(); vStack.pop_back();
         Item xLo = vStack.back(); vStack.pop_back();
-        Item xR{2, "", {}, {}};
+        Item xR{2, "", {}, {}, {}};
         if (xX.iKind == 0 && mCc.count(xX.s) && xLo.iKind == 1 && xHi.iKind == 1) {
           std::string sV = "aaPre[" + mCc[xX.s] + "][iPreItem]";
           xR.vTest.push_back(sV + " == C_DATUM_NULL || " + sV + " < " + xLo.s + "LL || " + sV + " > " + xHi.s + "LL");
@@ -2284,7 +2288,7 @@ void CombinedSrc::vJoinEqPre(void)
       if (! bTyped || ! mFail.count(sBase) || vStack.size() < 2) { bOk = false; break; }
       Item xB = vStack.back(); vStack.pop_back();
       Item xA = vStack.back(); vStack.pop_back();
-      Item xR{2, "", {}, {}};
+      Item xR{2, "", {}, {}, {}};
       if (xA.iKind == 1 && xB.iKind == 0) {   // constant op cell: cell op' constant
         std::swap(xA, xB);
         sBase = mSwap.at(sBase);
@@ -2298,21 +2302,41 @@ void CombinedSrc::vJoinEqPre(void)
             xR.vRange.push_back(Range{mCc[xA.s], sBase == "_GT" ? iC + 1 : (sBase == "_LT" || sBase == "_LE") ? LLONG_MIN + 1 : iC,
                                       sBase == "_LT" ? iC - 1 : (sBase == "_GT" || sBase == "_GE") ? LLONG_MAX - 1 : iC});
         }
-        else if (xB.iKind == 0 && mIn.count(xB.s) && sBase == "_EQ")
+        else if (xB.iKind == 0 && mIn.count(xB.s) && sBase == "_EQ") {
           xR.vTest.push_back(sV + " != " + mIn[xB.s] + " || " + mIn[xB.s] + " == C_DATUM_NULL");
+          xR.vKey2.push_back(Key2{mCc[xA.s], mIn[xB.s]});
+        }
       }
       else if (xB.iKind == 0 && mCc.count(xB.s) && xA.iKind == 0 && mIn.count(xA.s) && sBase == "_EQ") {
         std::string sV = "aaPre[" + mCc[xB.s] + "][iPreItem]";
         xR.vTest.push_back(sV + " != " + mIn[xA.s] + " || " + mIn[xA.s] + " == C_DATUM_NULL");
+        xR.vKey2.push_back(Key2{mCc[xB.s], mIn[xA.s]});
       }
       vStack.push_back(xR);
     }
-    std::string sTest, sScanRange;
+    std::string sTest, sScanRange, sScanKey2;
     if (bOk && vStack.size() == 1 && vStack[0].iKind == 2 &&
         ! AM::JOB::bHasTag("<optimiser_off_hash_join_scan_range>"_Stz))
       for (const Range& x : vStack[0].vRange)
         sScanRange += "  vExtern_HashJoinScanRange(&aDynamicT->m_xIndexInfoJ[" + sIx + "], " + x.sCol + ", " +
                       std::to_string(x.iLo) + "LL, " + std::to_string(x.iHi) + "LL);\n";
+    // an equality of a cached column with a column of the stored (arriving)
+    // row: a second key of the hash join scan, as DuckDB's hash join keys on
+    // all the equalities of a join (vExtern_HashJoinScanKey2; job tag
+    // /optimiser_off_hash_join_key2)
+    if (bOk && vStack.size() == 1 && vStack[0].iKind == 2 &&
+        ! AM::JOB::bHasTag("<optimiser_off_hash_join_key2>"_Stz) && ! AM::JOB::bHasTag("<optimiser_off_all>"_Stz))
+      for (const Key2& x : vStack[0].vKey2) {
+        static const std::string sIt = "pSR_IT_0->";
+        static const std::string sI8 = ".m_iAsI8";
+        if (x.sIn.compare(0, sIt.size(), sIt) != 0 || x.sIn.size() <= sIt.size() + sI8.size() ||
+            x.sIn.compare(x.sIn.size() - sI8.size(), sI8.size(), sI8) != 0)
+          continue;
+        std::string sCell = x.sIn.substr(sIt.size());
+        sScanKey2 = "  vExtern_HashJoinScanKey2(&aDynamicT->m_xIndexInfoJ[" + sIx + "], (i8)__builtin_offsetof(struct SR_IT_0, " +
+                    sCell + "), " + x.sCol + ");\n";
+        break;
+      }
     if (bOk && vStack.size() == 1 && vStack[0].iKind == 2)
       for (const std::string& sT : vStack[0].vTest)
         sTest += std::string(sTest.empty() ? "" : " ||\n        ") + "(" + sT + ")";
@@ -2342,9 +2366,10 @@ void CombinedSrc::vJoinEqPre(void)
     // the ranges also in the scan of a hash join: rows out of them are not
     // looked up in the stored rows (vExtern_HashJoinScanRange)
     size_t h = sCode.find("  L_HJScan" + sN + ":\n");
-    if (! sScanRange.empty() && h != std::string::npos && h < d) {
+    if ((! sScanRange.empty() || ! sScanKey2.empty()) && h != std::string::npos && h < d) {
       h += 12 + sN.size();
-      sCode.insert(h, "  vExtern_HashJoinScanRange(&aDynamicT->m_xIndexInfoJ[" + sIx + "], -1, 0, 0);\n" + sScanRange);
+      sCode.insert(h, (sScanRange.empty() ? "" : "  vExtern_HashJoinScanRange(&aDynamicT->m_xIndexInfoJ[" + sIx + "], -1, 0, 0);\n" + sScanRange) +
+                      sScanKey2);
     }
     bChanged = true;
   }
@@ -3652,6 +3677,10 @@ void CombinedSrc::vAppendFileHeaders(void) {
   sCode.vZero();
 
   StrLib::vAppendString(&m_azCodeCrs, azCodeLastChar(), "#define WITH_CLANG");
+  // the strings an index join takes from the arriving row: referred to
+  // (job tag /optimiser_off_vch_ref: copied into the joined row)
+  if (AM::JOB::bHasTag("<optimiser_off_vch_ref>"_Stz) || AM::JOB::bHasTag("<optimiser_off_all>"_Stz))
+    StrLib::vAppendString(&m_azCodeCrs, azCodeLastChar(), "\n#define RSE_VCH_COPY");
 
   // read the file header in
   sCode = ""_Stz;

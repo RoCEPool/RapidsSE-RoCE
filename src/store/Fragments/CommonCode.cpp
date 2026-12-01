@@ -1325,6 +1325,7 @@ void vCopyVchCol(Dynamic_T* aDynamicT) {
       szSrcStz += (i8)&p__STRUCT_FROM___PREV_OP->__COLUMN_FROM__.m_iAsI8;
     }
 
+#ifdef RSE_VCH_COPY
     nSrcSize = strlen(szSrcStz) + 1;
 
     // get the destination string
@@ -1340,6 +1341,13 @@ void vCopyVchCol(Dynamic_T* aDynamicT) {
 
     // update the tub string size
     __ROW_INFO_TO__[CURRENT_DUP_OP].m_acStrArea += nSrcSize;
+#else
+    // the joined row refers to the string of the arriving row, which stays
+    // where it is while the row is joined, as DuckDB's string_t refers to
+    // its string instead of copying it: no length, no copy for every joined
+    // row (TPC-H Q07, Q09 carry n_name through every join)
+    p__STRUCT_TO___CURRENT_OP->__COLUMN_TO__.m_iAsI8 = (i8)szSrcStz;
+#endif
   }
 
   // marker-end
