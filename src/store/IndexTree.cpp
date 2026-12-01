@@ -1945,7 +1945,7 @@ namespace {
     std::vector<void*> vRangePin;
     std::vector<i8> aiScanHit;           // the hits of the buffer being joined (iExtern_HashJoinScanHits)
     bool bBuilt = true;                  // axSlot holds every stored row
-    bool bNoBatch = false;               // scan probes without prefetch (iFlags 32)
+    bool bNoBatch = false;               // scan probes one row at a time (iFlags 32)
 
     static u8 uHash(i8 iKey) { u8 u = (u8) iKey * 0x9E3779B97F4A7C15ull; return u ^ (u >> 29); }
 
@@ -2169,7 +2169,54 @@ extern "C" i8 iExtern_HashJoinScanHits(void* aIndexInfo, i8 i, i8* piBuffer, voi
   // that their cache misses overlap; (4) the probes, in row order. One row at
   // a time each slot read waited for memory (TPC-H Q07: 3M lineitem keys a
   // partition against 60K stored orders). Job tag
-  // /optimiser_off_hash_join_batch: no prefetch (iFlags 32 at the mode).
+  // /optimiser_off_hash_join_batch: one row at a time (iFlags 32 at the mode).
+  if (pHash->bNoBatch) {
+    for (i8 k = 0; k < rBuf.nHeads; k++) {
+      if (nRange) {
+        bool bOut = false;
+        for (i8 r = 0; r < nRange && ! bOut; r++)
+          if (aaiRange[r]) {
+            i8 iV = aaiRange[r][k];
+            bOut = iV == C_DATUM_NULL || iV < axRange[r].iLo || iV > axRange[r].iHi;
+          }
+        if (bOut)
+          continue;
+      }
+      i8 iKey = aiKeys[k];
+      char* aFirst;
+      if (bPrev && iKey == iPrevKey)
+        aFirst = aPrev;
+      else {
+        aFirst = nullptr;
+        u8 u = HashJoin::uHash(iKey);
+        u8 v = u >> 32;
+        if ( ! auBloom ||
+             ((auBloom[(u & uBloomMask) >> 6] & (1ull << (u & 63))) &&
+              (auBloom[(v & uBloomMask) >> 6] & (1ull << (v & 63))))) {
+          u8 s = u & uMask;
+          while (axSlot[s].aFirst) {
+            if (axSlot[s].iKey == iKey) {
+              aFirst = axSlot[s].aFirst;
+              break;
+            }
+            s = (s + 1) & uMask;
+          }
+        }
+        iPrevKey = iKey;
+        aPrev = aFirst;
+        bPrev = true;
+      }
+      if (aFirst) {
+        aiOut[2 * nHits] = k;
+        aiOut[2 * nHits + 1] = (i8) aFirst;
+        nHits++;
+      }
+    }
+    aiOut[2 * nHits] = 0;
+    aiOut[2 * nHits + 1] = 0;
+    *paiHits = (void*) aiOut;
+    return nHits;
+  }
   static const i8 C_BATCH = 256;
   alignas(64) u8 au[C_BATCH];
   alignas(64) i8 aiCand[C_BATCH];
@@ -2211,7 +2258,7 @@ extern "C" i8 iExtern_HashJoinScanHits(void* aIndexInfo, i8 i, i8* piBuffer, voi
         nCand += abIn[k];
       }
     // (3) their slots
-    if (bBatch)
+    if (bBatch)   // (always: see bNoBatch above)
       for (i8 c = 0; c < nCand; c++)
         __builtin_prefetch(&axSlot[au[aiCand[c]] & uMask], 0, 1);
     // (4) the probes
