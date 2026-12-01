@@ -1922,7 +1922,7 @@ namespace
 /*----------------------------------------------------------------------------*/
 namespace {
   struct HashJoin {
-    struct Slot { i8 iKey; char* aFirst; char* aLast; };
+    struct Slot { i8 iKey; char* aFirst; char* aLast; i8 iKey2; };
     std::vector<Slot> axSlot;            // aFirst null: empty
     u8 uMask = 0;
     u8 nUsed = 0;
@@ -1935,7 +1935,7 @@ namespace {
     std::vector<u8> auBloom;             // Bloom filter of the keys (walk)
     // scan: the buffers of the joined table partition and the cached cells
     // of its key column, read in place of a walk of the index
-    struct ScanBuf { i8 iBuffer; i8 nHeads; const i8* aiKeys; void* pPin; void* pCrw; std::vector<const i8*> vaiRange; };
+    struct ScanBuf { i8 iBuffer; i8 nHeads; const i8* aiKeys; void* pPin; void* pCrw; std::vector<const i8*> vaiRange; const i8* aiKey2; };
     std::vector<ScanBuf> vScan;
     // scan: ranges [lo, hi] of columns of the joined table that a row must be
     // in (the filter behind the join, CombinedSrc::vJoinEqPre), tested on the
@@ -1945,6 +1945,15 @@ namespace {
     std::vector<void*> vRangePin;
     std::vector<i8> aiScanHit;           // the hits of the buffer being joined (iExtern_HashJoinScanHits)
     bool bBuilt = true;                  // axSlot holds every stored row
+    // scan: a second key (CombinedSrc::vJoinEqPre: TPC-H Q09 joins lineitem
+    // by l_partkey and keeps l_suppkey = ps_suppkey): the slots hold the pair
+    // (the key, the cell at iKey2Off of the stored row), and a row of the
+    // joined table looks up (its key, its column iKey2Col)
+    i8 iKey2Off = -1;
+    i8 iKey2Col = -1;
+    bool bKey2Built = false;
+
+    static u8 uHash2(i8 iKey, i8 iKey2) { return uHash(iKey ^ (i8) ((u8) iKey2 * 0xC2B2AE3D27D4EB4Full)); }
 
     static u8 uHash(i8 iKey) { u8 u = (u8) iKey * 0x9E3779B97F4A7C15ull; return u ^ (u >> 29); }
 
@@ -1991,7 +2000,7 @@ namespace {
       u8 n = 1024;
       while (n < (u8) nRows * 2)
         n <<= 1;
-      axSlot.assign(n, Slot{0, nullptr, nullptr});
+      axSlot.assign(n, Slot{0, nullptr, nullptr, 0});
       uMask = n - 1;
       nUsed = 0;
       for (char* aRow = aAllFirst; aRow; aRow = *(char**) (aRow + 8)) {
@@ -2005,17 +2014,51 @@ namespace {
           axSlot[u].aLast = aRow;
         }
         else {
-          axSlot[u] = Slot{iKey, aRow, aRow};
+          axSlot[u] = Slot{iKey, aRow, aRow, 0};
           nUsed++;
         }
       }
       bBuilt = true;
     }
 
+    // the slots of the pairs (key, second key) of the stored rows; a row whose
+    // second key is NULL can match no row and is in no slot
+    void vBuildKey2(void)
+    {
+      u8 n = 1024;
+      while (n < (u8) nRows * 2)
+        n <<= 1;
+      axSlot.assign(n, Slot{0, nullptr, nullptr, 0});
+      uMask = n - 1;
+      nUsed = 0;
+      for (char* aRow = aAllFirst; aRow; aRow = *(char**) (aRow + 8)) {
+        *(char**) aRow = nullptr;
+        i8 iKey = *(i8*) (aRow + 16);
+        i8 iKey2 = *(i8*) (aRow + 24 + iKey2Off);
+        if (iKey2 == C_DATUM_NULL)
+          continue;
+        u8 u = uHash2(iKey, iKey2) & uMask;
+        while (axSlot[u].aFirst && (axSlot[u].iKey != iKey || axSlot[u].iKey2 != iKey2))
+          u = (u + 1) & uMask;
+        if (axSlot[u].aFirst) {
+          *(char**) axSlot[u].aLast = aRow;
+          axSlot[u].aLast = aRow;
+        }
+        else {
+          axSlot[u] = Slot{iKey, aRow, aRow, iKey2};
+          nUsed++;
+        }
+      }
+      bBuilt = true;
+      bKey2Built = true;
+    }
+
     char* aFirst(i8 iKey)
     {
-      if (! bBuilt)
+      if (! bBuilt || bKey2Built) {
+        bKey2Built = false;
         vBuild();
+      }
       if (axSlot.empty())
         return nullptr;
       u8 u = uHash(iKey) & uMask;
@@ -2090,7 +2133,7 @@ static bool bHashJoinScanPrepare(IndexInfo* pIndexInfo, HashJoin* pHash)
     const i8* aiKeys = aColCacheColumn(pCrwBuffer, iCol, &pPin);
     if (! aiKeys)
       return false;
-    pHash->vScan.push_back(HashJoin::ScanBuf{(i8) (uHead0 >> 20), nHeads, aiKeys, pPin, (void*) pCrwBuffer, {}});
+    pHash->vScan.push_back(HashJoin::ScanBuf{(i8) (uHead0 >> 20), nHeads, aiKeys, pPin, (void*) pCrwBuffer, {}, nullptr});
     nRows += nHeads;
     return true;
   });
@@ -2161,6 +2204,73 @@ extern "C" i8 iExtern_HashJoinScanHits(void* aIndexInfo, i8 i, i8* piBuffer, voi
   const HashJoin::Range* axRange = pHash->vRange.data();
   const i8* const* aaiRange = rBufW.vaiRange.data();
   const i8 nRange = (i8) rBufW.vaiRange.size();
+  // the second key: (key, cell of column iKey2Col) looked up as a pair
+  if (pHash->bKey2Built) {
+    if (! rBufW.aiKey2) {
+      void* pPin = nullptr;
+      rBufW.aiKey2 = aColCacheColumn(rBufW.pCrw, pHash->iKey2Col, &pPin);
+      if (pPin)
+        pHash->vRangePin.push_back(pPin);
+    }
+    const i8* aiKey2 = rBufW.aiKey2;
+    if (aiKey2) {
+      i8 iPrevKey2 = 0;
+      for (i8 k = 0; k < rBuf.nHeads; k++) {
+        if (nRange) {
+          bool bOut = false;
+          for (i8 r = 0; r < nRange && ! bOut; r++)
+            if (aaiRange[r]) {
+              i8 iV = aaiRange[r][k];
+              bOut = iV == C_DATUM_NULL || iV < axRange[r].iLo || iV > axRange[r].iHi;
+            }
+          if (bOut)
+            continue;
+        }
+        // the Bloom filter of the first key before the second is read: most
+        // rows stop there, and the second column is not touched
+        i8 iKey = aiKeys[k];
+        if (! (bPrev && iKey == iPrevKey) && auBloom) {
+          u8 u = HashJoin::uHash(iKey);
+          u8 v = u >> 32;
+          if (! ((auBloom[(u & uBloomMask) >> 6] & (1ull << (u & 63))) &&
+                 (auBloom[(v & uBloomMask) >> 6] & (1ull << (v & 63)))))
+            continue;
+        }
+        i8 iKey2 = aiKey2[k];
+        if (iKey2 == C_DATUM_NULL)
+          continue;
+        char* aFirst;
+        if (bPrev && iKey == iPrevKey && iKey2 == iPrevKey2)
+          aFirst = aPrev;
+        else {
+          aFirst = nullptr;
+          {
+            u8 s = HashJoin::uHash2(iKey, iKey2) & uMask;
+            while (axSlot[s].aFirst) {
+              if (axSlot[s].iKey == iKey && axSlot[s].iKey2 == iKey2) {
+                aFirst = axSlot[s].aFirst;
+                break;
+              }
+              s = (s + 1) & uMask;
+            }
+          }
+          iPrevKey = iKey;
+          iPrevKey2 = iKey2;
+          aPrev = aFirst;
+          bPrev = true;
+        }
+        if (aFirst) {
+          aiOut[2 * nHits] = k;
+          aiOut[2 * nHits + 1] = (i8) aFirst;
+          nHits++;
+        }
+      }
+      aiOut[2 * nHits] = 0;
+      aiOut[2 * nHits + 1] = 0;
+      *paiHits = (void*) aiOut;
+      return nHits;
+    }
+  }
   for (i8 k = 0; k < rBuf.nHeads; k++) {
     if (nRange) {
       bool bOut = false;
@@ -2225,6 +2335,27 @@ extern "C" void vExtern_HashJoinScanRange(void* aIndexInfo, i8 iCol, i8 iLo, i8 
   }
   if (pHash->vRange.size() < 8)
     pHash->vRange.push_back(HashJoin::Range{iCol, iLo, iHi});
+}
+
+// scan: a second key, the cell at byte iOff of a stored row (an arriving
+// column) that column iCol of the joined row must equal (an equality of the
+// filter behind the join, CombinedSrc::vJoinEqPre). The slots are made again
+// for the pairs, so a row of the joined table finds only the stored rows it
+// will be joined with: TPC-H Q09's lineitem found the four partsupp rows of
+// its part and the filter dropped three. The filter still tests every row.
+extern "C" void vExtern_HashJoinScanKey2(void* aIndexInfo, i8 iOff, i8 iCol)
+{
+  IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
+  HashJoin* pHash = (HashJoin*) pIndexInfo->m_aHashJoin;
+  if (! pHash || iOff < 0 || iCol < 0)
+    return;
+  if (pHash->bKey2Built && pHash->iKey2Off == iOff && pHash->iKey2Col == iCol)
+    return;
+  pHash->iKey2Off = iOff;
+  pHash->iKey2Col = iCol;
+  pHash->vBuildKey2();
+  for (HashJoin::ScanBuf& x : pHash->vScan)
+    x.aiKey2 = nullptr;
 }
 
 // iFlags (job tags, read when the code was made: the tag set is not read

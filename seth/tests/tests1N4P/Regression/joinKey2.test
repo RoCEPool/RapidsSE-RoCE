@@ -1,0 +1,114 @@
+/*----------------------------------------------------------------------------*/
+/* joinKey2.test -- hash join on two keys; joined strings referred to         */
+/*----------------------------------------------------------------------------*/
+
+// An equality of the filter behind an inner index join between a cached
+// column of the joined table and a column of the arriving row is a second
+// key of the hash join scan (vExtern_HashJoinScanKey2; TPC-H Q09: l_partkey
+// and l_suppkey), and the strings the join takes from the arriving row are
+// referred to, not copied (vCopyVchCol). NULLs in the second key on both
+// sides; a string of the arriving row grouped after the join. Expected rows
+// from SQLite; each query also with /optimiser_off_hash_join_key2 and with
+// /optimiser_off_vch_ref.
+
+create table ${testName2}_a (id integer not null, k integer, s integer, v integer);
+success
+create index ${testName2}_a_Ix on ${testName2}_a (k);
+affected: 0
+load ${testName2}_a "../DATA/JoinKey2/a.tbl" <field_delimiter> = "|";
+success
+create table ${testName2}_b (k integer not null, s integer, nm varchar(40));
+success
+create index ${testName2}_b_Ix on ${testName2}_b (k);
+affected: 0
+load ${testName2}_b "../DATA/JoinKey2/b.tbl" <field_delimiter> = "|";
+success
+
+select count(*), sum(a.v) from ${testName2}_b b, ${testName2}_a a where a.k = b.k and a.s = b.s;
+rows: (1909, 97499)
+
+/optimiser_off_hash_join_key2
+select count(*), sum(a.v) from ${testName2}_b b, ${testName2}_a a where a.k = b.k and a.s = b.s;
+rows: (1909, 97499)
+
+/optimiser_off_vch_ref
+select count(*), sum(a.v) from ${testName2}_b b, ${testName2}_a a where a.k = b.k and a.s = b.s;
+rows: (1909, 97499)
+
+select count(*), sum(a.v) from ${testName2}_b b, ${testName2}_a a where a.k = b.k and a.s = b.s and a.v > 50;
+rows: (964, 73125)
+
+/optimiser_off_hash_join_key2
+select count(*), sum(a.v) from ${testName2}_b b, ${testName2}_a a where a.k = b.k and a.s = b.s and a.v > 50;
+rows: (964, 73125)
+
+/optimiser_off_vch_ref
+select count(*), sum(a.v) from ${testName2}_b b, ${testName2}_a a where a.k = b.k and a.s = b.s and a.v > 50;
+rows: (964, 73125)
+
+select b.nm, count(*), sum(a.v) from ${testName2}_b b, ${testName2}_a a where a.k = b.k and a.s = b.s and b.k < 12 group by b.nm order by b.nm;
+ordered rows: ('name of 1 and 1', 5, 184)
+              ('name of 1 and 2', 3, 234)
+              ('name of 1 and 6', 2, 115)
+              ('name of 11 and 4', 2, 38)
+              ('name of 11 and 5', 3, 101)
+              ('name of 11 and 6', 4, 305)
+              ('name of 3 and 1', 4, 236)
+              ('name of 3 and 4', 3, 225)
+              ('name of 3 and 5', 3, 166)
+              ('name of 5 and 1', 3, 110)
+              ('name of 5 and 4', 3, 154)
+              ('name of 5 and 5', 4, 245)
+              ('name of 7 and 1', 3, 113)
+              ('name of 7 and 4', 4, 100)
+              ('name of 7 and 5', 6, 379)
+              ('name of 9 and 2', 4, 174)
+              ('name of 9 and 3', 4, 218)
+              ('name of 9 and 5', 2, 54)
+
+/optimiser_off_hash_join_key2
+select b.nm, count(*), sum(a.v) from ${testName2}_b b, ${testName2}_a a where a.k = b.k and a.s = b.s and b.k < 12 group by b.nm order by b.nm;
+ordered rows: ('name of 1 and 1', 5, 184)
+              ('name of 1 and 2', 3, 234)
+              ('name of 1 and 6', 2, 115)
+              ('name of 11 and 4', 2, 38)
+              ('name of 11 and 5', 3, 101)
+              ('name of 11 and 6', 4, 305)
+              ('name of 3 and 1', 4, 236)
+              ('name of 3 and 4', 3, 225)
+              ('name of 3 and 5', 3, 166)
+              ('name of 5 and 1', 3, 110)
+              ('name of 5 and 4', 3, 154)
+              ('name of 5 and 5', 4, 245)
+              ('name of 7 and 1', 3, 113)
+              ('name of 7 and 4', 4, 100)
+              ('name of 7 and 5', 6, 379)
+              ('name of 9 and 2', 4, 174)
+              ('name of 9 and 3', 4, 218)
+              ('name of 9 and 5', 2, 54)
+
+/optimiser_off_vch_ref
+select b.nm, count(*), sum(a.v) from ${testName2}_b b, ${testName2}_a a where a.k = b.k and a.s = b.s and b.k < 12 group by b.nm order by b.nm;
+ordered rows: ('name of 1 and 1', 5, 184)
+              ('name of 1 and 2', 3, 234)
+              ('name of 1 and 6', 2, 115)
+              ('name of 11 and 4', 2, 38)
+              ('name of 11 and 5', 3, 101)
+              ('name of 11 and 6', 4, 305)
+              ('name of 3 and 1', 4, 236)
+              ('name of 3 and 4', 3, 225)
+              ('name of 3 and 5', 3, 166)
+              ('name of 5 and 1', 3, 110)
+              ('name of 5 and 4', 3, 154)
+              ('name of 5 and 5', 4, 245)
+              ('name of 7 and 1', 3, 113)
+              ('name of 7 and 4', 4, 100)
+              ('name of 7 and 5', 6, 379)
+              ('name of 9 and 2', 4, 174)
+              ('name of 9 and 3', 4, 218)
+              ('name of 9 and 5', 2, 54)
+
+drop table ${testName2}_b;
+success
+drop table ${testName2}_a;
+success
