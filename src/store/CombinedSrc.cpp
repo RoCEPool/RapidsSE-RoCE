@@ -258,7 +258,8 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
                           (AM::JOB::bHasTag("<hash_join_replay>"_Stz) ? 2 : 0) |
                           (AM::JOB::bHasTag("<optimiser_off_hash_join_bloom>"_Stz) ? 4 : 0) |
                           (AM::JOB::bHasTag("<hash_join_trace>"_Stz) ? 8 : 0) |
-                          (AM::JOB::bHasTag("<optimiser_off_hash_join_scan>"_Stz) ? 16 : 0);
+                          (AM::JOB::bHasTag("<optimiser_off_hash_join_scan>"_Stz) ? 16 : 0) |
+                          (AM::JOB::bHasTag("<optimiser_off_hash_join_batch>"_Stz) ? 32 : 0);
             std::string sProbe =
                 "  if (aDynamicT->m_xIndexInfoJ[0].m_aHashJoin &&\n"
                 "      (aDynamicT->m_bHashProbe = iExtern_HashJoinMode(&aDynamicT->m_xIndexInfoJ[0], " +
@@ -2368,6 +2369,77 @@ void CombinedSrc::vJoinEqPre(void)
 /* Only blocks of macros on the row and the payload; job tag                  */
 /* /optimiser_off_agg_locals.                                                 */
 /*----------------------------------------------------------------------------*/
+/*----------------------------------------------------------------------------*/
+/* the hash slots of the group keys of the next rows, asked for ahead         */
+/*----------------------------------------------------------------------------*/
+// A scan of cached columns that groups by an integer key read straight from a
+// cached column (TPC-H Q18: l_orderkey of lineitem): every 64 rows the slots
+// of the keys of the next 64 rows are prefetched
+// (vExtern_GbyHashPrefetchInt), so that their cache misses overlap instead of
+// each row waiting for its own. Job tag /optimiser_off_gby_prefetch.
+void CombinedSrc::vGbyPrefetch(void)
+{
+  _precondition_(_ADDRESS_,_MAGIC_,CN_COMBINEDSRC,_FOOTER_);
+
+  if (AM::JOB::bHasTag("<optimiser_off_gby_prefetch>"_Stz) || AM::JOB::bHasTag("<optimiser_off_all>"_Stz))
+    return;
+
+  char* azHandler = nullptr;
+  for (char* a = m_azCodeCrs - 16; a > m_caCode; a--)
+    if (strncmp(a, "int iCrwHandler_", 16) == 0 && a[-1] == '\n') {
+      azHandler = a;
+      break;
+    }
+  if (! azHandler)
+    return;
+  if (m_iHgBefore >= azHandler - m_caCode || m_iHgInside >= azHandler - m_caCode)
+    return;
+  std::string sCode(azHandler, m_azCodeCrs - azHandler);
+
+  // the key: one cell, assigned to the work entry of payload list n, found
+  // with the integer hash
+  static const std::string sAssign = "  _ASSIGN(*(i8*)aDynamicT->m_xIndexInfoPL[";
+  size_t a = sCode.find(sAssign);
+  if (a == std::string::npos || sCode.find(sAssign, a + 1) != std::string::npos)
+    return;
+  size_t n0 = a + sAssign.size(), n1 = sCode.find("].m_aEntKey)\n", n0);
+  if (n1 == std::string::npos || n1 - n0 > 3)
+    return;
+  std::string sN = sCode.substr(n0, n1 - n0);
+  if (sCode.find("aExtern_GbyHashFindInt(&aDynamicT->m_xIndexInfoPL[" + sN + "]") == std::string::npos)
+    return;
+  size_t p = sCode.rfind("\n", a - 1);
+  if (p == std::string::npos)
+    return;
+  size_t q = sCode.rfind("\n", p - 1);
+  std::string sPush = sCode.substr(q + 1, p - q - 1);
+  static const std::string sPsh = "  _PSH_COL(";
+  if (sPush.compare(0, sPsh.size(), sPsh) != 0 || sPush.back() != ')')
+    return;
+  std::string sCell = sPush.substr(sPsh.size(), sPush.size() - sPsh.size() - 1);
+  // the cell from a cached column
+  std::string sCache = "    " + sCell + " = aDynamicT->m_aaColCache[";
+  size_t c = sCode.find(sCache);
+  if (c == std::string::npos)
+    return;
+  size_t c0 = c + sCache.size(), c1 = sCode.find("][i_Row];\n", c0);
+  if (c1 == std::string::npos || c1 - c0 > 2)
+    return;
+  std::string sCol = sCode.substr(c0, c1 - c0);
+  static const std::string sBlock = "  if (aDynamicT->m_bColCache) {\n";
+  size_t b = sCode.rfind(sBlock, c);
+  if (b == std::string::npos)
+    return;
+  sCode.insert(b + sBlock.size(),
+    "    // the slots of the keys of the next rows (CombinedSrc::vGbyPrefetch)\n"
+    "    if ((i_Row & 63) == 0)\n"
+    "      vExtern_GbyHashPrefetchInt(&aDynamicT->m_xIndexInfoPL[" + sN + "], aDynamicT->m_aaColCache[" + sCol + "], i_Row, aDynamicT->m_nRows);\n");
+
+  m_azCodeCrs = azHandler;
+  *m_azCodeCrs = '\0';
+  StrLib::vAppendString(&m_azCodeCrs, azCodeLastChar(), sCode.c_str());
+}
+
 void CombinedSrc::vAggLocals(void)
 {
   _precondition_(_ADDRESS_,_MAGIC_,CN_COMBINEDSRC,_FOOTER_);
@@ -3657,6 +3729,9 @@ void CombinedSrc::vAppendFunctionFooter(OpSketch* pOpSketch, eHK eHandlerKind, b
   // equalities of the filter behind an inner index join, before the join
   if (eHandlerKind == HK_CRWBUFFER || eHandlerKind == HK_PDSROWBUFFER || eHandlerKind == HK_ROWBUFFER)
     vJoinEqPre();
+  // the slots of the group keys of the next rows of a columnar scan, ahead
+  if (eHandlerKind == HK_CRWBUFFER && ! bHasOrdAgg)
+    vGbyPrefetch();
 
   s16KB sCode;
   bool bExtracted;
