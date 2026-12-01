@@ -3,8 +3,8 @@
 /*----------------------------------------------------------------------------*/
 
 // Join ordering costs a filter column = constant as keeping 1/NDV of the rows
-// (column <> constant: the rest), NDV counted on the table's data; AND
-// multiplies, OR adds, NOT takes the rest (Card_FiltPredList::dFilterSelFor,
+// (column IN (k constants): k/NDV, column <> constant: the rest), NDV counted
+// on the table's data; AND multiplies, OR adds, NOT takes the rest (Card_FiltPredList::dFilterSelFor,
 // STORE::nColumnDistinct; TPC-H Q08 now starts from part). The order changes,
 // the rows must not: expected rows from SQLite (P has NULL types), each query
 // also with /optimiser_off_filter_sel.
@@ -64,6 +64,20 @@ rows: (499, 12748)
 /optimiser_off_filter_sel
 select count(*), sum(l.q) from ${testName2}_l l, ${testName2}_p p, ${testName2}_o o where l.pk = p.pk and l.ok = o.ok and p.typ <> 'TYPE 007' and p.sz = 49;
 rows: (499, 12748)
+
+select count(*), sum(l.q) from ${testName2}_l l, ${testName2}_p p, ${testName2}_o o where l.pk = p.pk and l.ok = o.ok and p.typ in ('TYPE 007', 'TYPE 100', 'TYPE 033') and o.st in ('F', 'P');
+rows: (414, 10783)
+
+/optimiser_off_filter_sel
+select count(*), sum(l.q) from ${testName2}_l l, ${testName2}_p p, ${testName2}_o o where l.pk = p.pk and l.ok = o.ok and p.typ in ('TYPE 007', 'TYPE 100', 'TYPE 033') and o.st in ('F', 'P');
+rows: (414, 10783)
+
+select count(*), sum(l.q) from ${testName2}_l l, ${testName2}_p p, ${testName2}_o o where l.pk = p.pk and l.ok = o.ok and ((p.typ = 'TYPE 007' and o.st = 'F') or (p.typ = 'TYPE 100' and o.st = 'O'));
+rows: (170, 4467)
+
+/optimiser_off_filter_sel
+select count(*), sum(l.q) from ${testName2}_l l, ${testName2}_p p, ${testName2}_o o where l.pk = p.pk and l.ok = o.ok and ((p.typ = 'TYPE 007' and o.st = 'F') or (p.typ = 'TYPE 100' and o.st = 'O'));
+rows: (170, 4467)
 
 drop table ${testName2}_l;
 success

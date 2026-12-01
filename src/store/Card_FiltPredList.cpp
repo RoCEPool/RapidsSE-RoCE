@@ -60,8 +60,8 @@ Card_FiltPredList::~Card_FiltPredList(void) noexcept(false)
 // part-first orders were costed as if a third of the parts came through, and
 // the plan went from region through customer and orders to 360K lineitems
 // (from part: 40K). As DuckDB's cardinality estimator divides by the
-// distinct count of the column, column = constant now keeps 1/NDV of the rows
-// and column <> constant 1 - 1/NDV, with NDV counted on the table's data
+// distinct count of the column, column = constant now keeps 1/NDV of the
+// rows, column IN (k constants) k/NDV and column <> constant 1 - 1/NDV, with NDV counted on the table's data
 // (STORE::nColumnDistinct; one node only). AND multiplies, OR adds (up to
 // all the rows), NOT takes the rest; any other comparison keeps 0.3 as
 // before. Job tag /optimiser_off_filter_sel: 0.3 for each comparison.
@@ -69,9 +69,31 @@ namespace STORE { i8 nColumnDistinct(Table* pTable, i8 iCol); }
 
 static d8 dConjSel(Card_RlnConj* p_rlnConj, Table* pTable, char cTblSyn)
 {
-  if (! pTable || p_rlnConj->nChildCards() != 2)
+  if (! pTable)
     return C_FILTER_COEFF;
   Stz* szOp = p_rlnConj->szFacet(SF_RLN_OP);
+  // column IN (k constants): the constants, the count (#k), the column last
+  // (TPC-H Q07's n1.n_name in ('FRANCE', 'GERMANY'), made by OrFactor)
+  if (p_rlnConj->pSymbol()->bHasFacet("inList"_Stz)) {
+    i8 nKids = p_rlnConj->nChildCards();
+    if (nKids < 3)
+      return C_FILTER_COEFF;
+    Symbol* pY_col = p_rlnConj->pGetChild(nKids - 1)->pSymbol();
+    if (! pY_col->bHasFacet(SF_TBL_COL) || pY_col->cTblSyn() != cTblSyn)
+      return C_FILTER_COEFF;
+    for (i8 i = 0; i < nKids - 1; i++) {
+      Symbol* pY = p_rlnConj->pGetChild(i)->pSymbol();
+      if (pY->bHasFacet(SF_TBL_COL) || pY->bHasFacet(SF_EXP_COL))
+        return C_FILTER_COEFF;
+    }
+    i8 nDistinct = nColumnDistinct(pTable, pY_col->iTo_ordinal(SF_TBL_COL) - 1);
+    if (nDistinct <= 0)
+      return C_FILTER_COEFF;
+    d8 dSel = (d8) (nKids - 2) / (d8) nDistinct;
+    return dSel > 1.0 ? 1.0 : dSel;
+  }
+  if (p_rlnConj->nChildCards() != 2)
+    return C_FILTER_COEFF;
   bool bEq = szOp && szOp->bSame("=="_Stz);
   bool bNe = szOp && szOp->bSame("!="_Stz);
   if (! bEq && ! bNe)
@@ -164,6 +186,8 @@ Card_FiltPredList* Card_FiltPredList::pExtractList(Card_Deck* p_deck)
         Table* pTable = p_table->pSub_tableNm() ? Card_Table::pAccess_Table(p_table->pSub_tableNm()->szFacet(SF_TBL_NM)) : nullptr;
         d8 dSel = dPredSel(p_predicate, pTable, p_table->pSymbol()->cTblSyn());
         p_filtPred->pSymbol()->Y_vSet(P_FiltSel, (i8) (dSel * 1e9));
+        if (AM::JOB::bHasTag("<filter_sel_trace>"_Stz))
+          vTrace("filter sel %c: %lld comparisons, keeps %.6f\n"_Stz, p_table->pSymbol()->cTblSyn(), (long long) nFilters, dSel);
       }
       p_filtPredList->vAppendChild(p_filtPred);
     }
