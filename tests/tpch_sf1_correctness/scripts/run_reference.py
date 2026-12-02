@@ -54,6 +54,7 @@ def official(out):
 def duckdb_reference(data_dir, out):
     import duckdb
     con = duckdb.connect()
+    t0 = time.time()
     for t, ddl in DDL.items():
         con.execute('create table %s (%s)' % (t, ddl))
         # DBGEN ends every line with the delimiter: read it as one extra, empty column
@@ -61,6 +62,8 @@ def duckdb_reference(data_dir, out):
         names = ', '.join(x.strip().split(' ', 1)[0] for x in ddl.split(', '))
         con.execute("insert into %s select %s from read_csv('%s', delim='|', header=false, "
                     "columns={%s, 'eol': 'VARCHAR'})" % (t, names, os.path.join(data_dir, t + '.tbl'), cols))
+    load_s = round(time.time() - t0, 1)
+    print('   DuckDB load: %.1f s' % load_s, flush=True)
     for q in c.QIDS:
         sql = open(os.path.join(c.QUERIES, 'q%s.sql' % q)).read()
         sql = re.sub(r"(interval '\d+' day) \(\d+\)", r'\1', sql)   # DuckDB has no interval precision
@@ -74,7 +77,8 @@ def duckdb_reference(data_dir, out):
             dt = (time.time() - t0) * 1000
             best = dt if best is None or dt < best else best
         TIMES_MS[q] = round(best, 1)
-    return {'engine': 'DuckDB ' + duckdb.__version__, 'numeric_tolerance': '0.01'}
+    con.close()   # frees DuckDB's memory before RapidsSE loads the same data
+    return {'engine': 'DuckDB ' + duckdb.__version__, 'numeric_tolerance': '0.01', 'load_seconds': load_s}
 
 
 def run(engine=None, data_dir=c.DATA, out=c.EXPECTED):

@@ -16,6 +16,9 @@ SF1_ROWS = {'region': 5, 'nation': 25, 'supplier': 10000, 'customer': 150000, 'p
             'partsupp': 800000, 'orders': 1500000, 'lineitem': 6001215}
 
 REPLICATED = ('region', 'nation')
+# TPCH_SCALE: the scale factor of the data set (default 1). At any other scale the row counts are
+# only checked to be non-zero, since DBGEN's counts are not exact multiples of the SF1 counts.
+SCALE = float(os.environ.get('TPCH_SCALE', '1'))
 STATUSES = ['PASS', 'PARSE_ERROR', 'PLAN_ERROR', 'OPTIMIZER_ERROR', 'RUNTIME_ERROR', 'WRONG_RESULT',
             'TIMEOUT', 'CRASH', 'BLOCKED', 'NOT_RUN']
 

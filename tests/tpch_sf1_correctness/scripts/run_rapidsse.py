@@ -46,6 +46,8 @@ def stop():
         os.remove(f)
 
 
+LOAD_SECONDS = []   # wall time of every schema load (create, load, index) of this process
+
 def start(data_dir, node_log):
     """Starts one node with TPCH_SE_PARTITIONS partitions (default two), loads the schema and the data. Returns the loaded row
     counts per table."""
@@ -61,7 +63,10 @@ def start(data_dir, node_log):
         if '"COL0"' in shell('select count(*) from nodes;', 20)[1]:
             break
     schema = open(os.path.join(c.SUITE, 'schema.sql')).read().replace('${DATA}', data_dir)
-    shell(schema, 5400)
+    t0 = time.time()
+    shell(schema, int(os.environ.get('TPCH_SE_LOAD_TIMEOUT', '5400')))
+    LOAD_SECONDS.append(round(time.time() - t0, 1))
+    print('  load: %.1f s' % LOAD_SECONDS[-1], flush=True)
     counts = {}
     for t in c.SF1_ROWS:
         out = shell('select count(*) from %s;' % t, 120)[1].split()
@@ -205,14 +210,15 @@ def run(out_dir, data_dir=c.DATA, queries=None, timeout=1200):
         # The check accepts that and the report shows it under "Known defects".
         bad, res['warnings'] = {}, []
         for t, n in res['loaded_rows'].items():
-            if n == c.SF1_ROWS[t]:
+            if n == c.SF1_ROWS[t] or (c.SCALE != 1 and n):
                 continue
             if t in c.REPLICATED and n == c.SF1_ROWS[t] * PARTITIONS:
                 res['warnings'].append('count(*) of the replicated table %s returns %d, not %d' % (t, n, c.SF1_ROWS[t]))
             else:
                 bad[t] = n
         if bad:
-            res['blocked'] = 'the loaded tables are not SF1: %s' % bad
+            res['blocked'] = 'the loaded tables are not SF%g: %s' % (c.SCALE, bad)
+        res['load_seconds'] = LOAD_SECONDS[-1]
     if 'blocked' not in res:
         times = sorted(shell('select count(*) from region;', 60)[2] for _ in range(3))
         res['client_overhead_ms'] = int(times[1] * 1000)   # JDBC client start and a trivial query

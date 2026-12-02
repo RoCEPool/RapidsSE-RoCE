@@ -1,0 +1,51 @@
+name: tpch-scale-dryrun
+# Free dry run of tests/tpch_sf1_correctness/aws/run_scale.sh, the script of the paid SF100 AWS
+# run, on a clean Ubuntu 24.04 (the AMI of that run) at a small scale factor: packages, clone,
+# build, chunked dbgen, DuckDB reference, RapidsSE, report.
+on:
+  push:
+    branches: [aws-sf100-survey]
+    paths: ['tests/tpch_sf1_correctness/**', '.github/workflows/tpch-scale-dryrun.yml']
+  workflow_dispatch:
+    inputs:
+      sf:
+        description: scale factor
+        default: '0.1'
+jobs:
+  dryrun:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    container:
+      image: ubuntu:24.04
+      options: --shm-size=10g
+    env:
+      SF: ${{ github.event.inputs.sf || '0.1' }}
+      WORK: /work
+      REPO_REF: ${{ github.sha }}
+      PARTS: '2'
+      THREADS: '4'
+      SE_SIZE: '6GB'
+      QTIMEOUT: '900'
+    steps:
+      - name: Fetch the script of this commit
+        run: |
+          apt-get update -qq && apt-get install -y -qq curl ca-certificates sudo >/dev/null
+          curl -fsSL "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/tests/tpch_sf1_correctness/aws/run_scale.sh" -o /run_scale.sh
+      - name: run_scale.sh
+        run: bash /run_scale.sh
+      - name: Status, resources, report
+        if: always()
+        run: |
+          cat /work/status.txt || true
+          tail -5 /work/res.log || true
+          cat /work/matrix.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+          cat /work/matrix.md 2>/dev/null || tail -60 /work/run.log 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tpch-scale-dryrun
+          path: |
+            /work/*.txt
+            /work/*.log
+            /work/matrix.md
+            /work/report
