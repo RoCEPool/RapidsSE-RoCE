@@ -91,10 +91,13 @@ make -s -C "$REPO_DIR/dbgen" dbgen > "$WORK/dbgen.log" 2>&1 || fail "dbgen build
 mkdir -p "$DATA/chunks"
 if [ ! -f "$DATA/lineitem.tbl" ]; then
   # chunked generation is byte-identical to one run once the chunks are joined in order
+  PIDS=()
   for i in $(seq 1 "$NCPU"); do
     ( cd "$REPO_DIR/dbgen" && DSS_PATH="$DATA/chunks" DSS_CONFIG="$REPO_DIR/dbgen" ./dbgen -s "$SF" -f -q -C "$NCPU" -S "$i" ) &
+    PIDS+=($!)
   done
-  wait
+  # wait for the generators only: a bare wait would also wait for the resource sampler, forever
+  for p in "${PIDS[@]}"; do wait "$p" || fail "dbgen chunk (pid $p)"; done
   for t in customer lineitem orders part partsupp supplier; do
     cat $(ls "$DATA/chunks/$t.tbl."* | sort -t. -k3 -n) > "$DATA/$t.tbl" || fail "join $t"
     rm -f "$DATA/chunks/$t.tbl."*
