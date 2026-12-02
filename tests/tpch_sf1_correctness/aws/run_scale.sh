@@ -61,6 +61,7 @@ export DEBIAN_FRONTEND=noninteractive
 $SUDO apt-get update -qq >> "$WORK/deps.log" 2>&1
 $SUDO apt-get install -y -qq build-essential cmake git git-lfs pkg-config autoconf automake libtool bison flex \
     libssl-dev zlib1g-dev uuid-dev openjdk-17-jre-headless python3 python3-pip curl util-linux \
+    bc unzip tar gzip xz-utils clang \
     >> "$WORK/deps.log" 2>&1 || fail "apt-get install (see deps.log)"
 pip3 install --break-system-packages -q duckdb >> "$WORK/deps.log" 2>&1 || fail "pip install duckdb"
 done_ "duckdb $(python3 -c 'import duckdb; print(duckdb.__version__)')"
