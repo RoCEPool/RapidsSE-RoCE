@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The whole test with one command.
 
-  run_all.py [--data-dir DIR] [--rounds N] [--reference duckdb|official] [--timeout SECONDS]
+  run_all.py [--data-dir DIR] [--rounds N] [--reference duckdb|official|reuse] [--timeout SECONDS]
 
 1. checks (or generates) the SF1 data set          prepare_sf1.py
 2. produces the reference results                  run_reference.py
@@ -121,7 +121,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--data-dir', default=c.DATA)
     ap.add_argument('--rounds', type=int, default=1)
-    ap.add_argument('--reference', choices=['duckdb', 'official'])
+    ap.add_argument('--reference', choices=['duckdb', 'official', 'reuse'],
+                    help='reuse: the DuckDB results of an earlier run on the same data set, else DuckDB')
     ap.add_argument('--timeout', type=int, default=1200)
     a = ap.parse_args()
 

@@ -83,6 +83,18 @@ def duckdb_reference(data_dir, out):
 
 def run(engine=None, data_dir=c.DATA, out=c.EXPECTED):
     os.makedirs(out, exist_ok=True)
+    if engine == 'reuse':
+        # the DuckDB results an earlier run made from this same data set (scale and
+        # directory): several RapidsSE runs over one data set compute them once
+        src_path = os.path.join(out, 'source.json')
+        if os.path.exists(src_path):
+            src = json.load(open(src_path))
+            if (src['engine'].startswith('DuckDB') and src.get('data_dir') == os.path.abspath(data_dir)
+                    and src.get('scale_factor') == c.SCALE):
+                TIMES_MS.update(src.get('times_ms') or {})
+                print('   reusing the DuckDB results of %s (%s)' % (src['data_dir'], src['engine']), flush=True)
+                return src
+        engine = 'duckdb'
     if engine is None:
         try:
             import duckdb  # noqa: F401
@@ -97,6 +109,8 @@ def run(engine=None, data_dir=c.DATA, out=c.EXPECTED):
                     return src
             engine = 'official'
     src = duckdb_reference(data_dir, out) if engine == 'duckdb' else official(out)
+    if engine == 'duckdb':
+        src.update(data_dir=os.path.abspath(data_dir), scale_factor=c.SCALE, times_ms=dict(TIMES_MS))
     src['queries'] = 'tests/tpch_sf1_correctness/queries (TPC-H validation parameters)'
     c.write(os.path.join(out, 'source.json'), json.dumps(src, indent=2) + '\n')
     return src
@@ -104,7 +118,7 @@ def run(engine=None, data_dir=c.DATA, out=c.EXPECTED):
 
 if __name__ == '__main__':
     ap = argparse.ArgumentParser()
-    ap.add_argument('--engine', choices=['duckdb', 'official'])
+    ap.add_argument('--engine', choices=['duckdb', 'official', 'reuse'])
     ap.add_argument('--data-dir', default=c.DATA)
     ap.add_argument('--out', default=c.EXPECTED)
     a = ap.parse_args()
