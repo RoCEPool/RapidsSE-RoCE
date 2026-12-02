@@ -12,6 +12,53 @@ extern Header*    gaSeShmRegion;
 
 extern CmdLineArgs gxCmdLineArgs;
 
+#include <dlfcn.h>
+#include <stdlib.h>
+
+/*----------------------------------------------------------------------------*/
+/* the region in RoCEPool's global memory instead of a shm segment            */
+/*----------------------------------------------------------------------------*/
+// ROCEPOOL_GA_MAP_OSTS=host:port,... (the OSTs, as rocepool_ga.h's rpga_open
+// takes them) makes the region a mapped region of RoCEPool's global address
+// library (rpga_map, loaded from ROCEPOOL_KV_LIB or librocepool_kv.so): the
+// same addresses and size, its pages kept in the OSTs' memory with at most
+// ROCEPOOL_GA_MAP_CACHE_MIB (default: all) of them on this host, pages of
+// ROCEPOOL_GA_MAP_PAGE_KIB (default 64). Unset: the shm segment, unchanged.
+// The region is then private to this process: other processes (prompt,
+// stop, status) cannot attach to it.
+static void* aGaMap(s32& sRegionName, void* aRegionAddr, i8 iRegionSize, bool bVerbose)
+{
+  const char* osts = getenv("ROCEPOOL_GA_MAP_OSTS");
+  if (!osts || !*osts)
+    return nullptr;
+  const char* lib = getenv("ROCEPOOL_KV_LIB");
+  void* h = dlopen(lib && *lib ? lib : "librocepool_kv.so", RTLD_NOW | RTLD_GLOBAL);
+  if (!h)
+    vThrow(FK_FATAL,__func__,__FILE__,__LINE__,
+           "Region: ROCEPOOL_GA_MAP_OSTS is set but RoCEPool's library does not load: %s\n"_Stz, dlerror());
+  typedef void* (*open_fn)(const char*);
+  typedef void* (*map_fn)(void*, const char*, uint64_t, size_t, size_t, void**);
+  open_fn fOpen = (open_fn)dlsym(h, "rpga_open");
+  map_fn fMap = (map_fn)dlsym(h, "rpga_map");
+  if (!fOpen || !fMap)
+    vThrow(FK_FATAL,__func__,__FILE__,__LINE__, "Region: rpga_open / rpga_map missing in RoCEPool's library\n"_Stz);
+  void* ga = fOpen(osts);
+  if (!ga)
+    vThrow(FK_FATAL,__func__,__FILE__,__LINE__, "Region: rpga_open(%s) failed\n"_Stz, osts);
+  const char* c = getenv("ROCEPOOL_GA_MAP_CACHE_MIB");
+  const char* p = getenv("ROCEPOOL_GA_MAP_PAGE_KIB");
+  size_t cache = c && *c ? (size_t)strtoull(c, nullptr, 10) << 20 : 0;
+  size_t page = p && *p ? (size_t)strtoull(p, nullptr, 10) << 10 : 0;
+  void* base = aRegionAddr;
+  if (!fMap(ga, sRegionName.azChar(), (uint64_t)iRegionSize, page, cache, &base))
+    vThrow(FK_FATAL,__func__,__FILE__,__LINE__,
+           "Region: rpga_map of %lldB at %p failed: %s\n"_Stz, iRegionSize, aRegionAddr, strerror(errno));
+  if (bVerbose)
+    vTrace("Region %s in RoCEPool global memory (OSTs %s), %lldB at %p, cache %lldB\n"_Stz,
+           sRegionName.azChar(), osts, iRegionSize, base, (i8)cache);
+  return base;
+}
+
 /*----------------------------------------------------------------------------*/
 /* attach to an existing shm region                                           */
 /*----------------------------------------------------------------------------*/
@@ -104,6 +151,16 @@ void Region::vCreate(s32& sRegionName,  bool bVerbose,
   bool bResult;
   
   Region::vUnlink(sRegionName);
+
+  if (void* aGa = aGaMap(sRegionName, aRegionAddr, iRegionSize, bVerbose)) {
+    gaSeShmRegion = (Header*)aGa;
+    gpBufferPool = new(gaSeShmRegion) BufferPool(sRegionName, iRegionSize,
+                                                 bTouch, bProgress,
+                                                 bDontFree, bFreeSpecific);
+    if (bLock && bVerbose)
+      vTrace("Region in RoCEPool global memory: not locked (pages come and go)\n"_Stz);
+    return;
+  }
   
   // verbose
   MagLib::vByteMag(iRegionSize, sSizeMag);
