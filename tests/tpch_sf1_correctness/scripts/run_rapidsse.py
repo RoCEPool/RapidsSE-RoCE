@@ -68,9 +68,16 @@ def start(data_dir, node_log):
     LOAD_SECONDS.append(round(time.time() - t0, 1))
     print('  load: %.1f s' % LOAD_SECONDS[-1], flush=True)
     counts = {}
+    # count(*) scans the whole table: 120 s is plenty at SF1, not for lineitem's 600 M rows at
+    # SF100 (the first SF100 run on AWS got None for lineitem and blocked all 22 queries)
+    count_timeout = int(os.environ.get('TPCH_SE_COUNT_TIMEOUT', str(max(120, int(120 * c.SCALE / 10)))))
     for t in c.SF1_ROWS:
-        out = shell('select count(*) from %s;' % t, 120)[1].split()
+        rc, raw, secs = shell('select count(*) from %s;' % t, count_timeout)
+        out = raw.split()
         counts[t] = int(out[-1]) if out and out[-1].isdigit() else None
+        if counts[t] is None:   # say why, so a report never shows a bare None again
+            print('  count(*) of %s: no number after %.0f s (rc %d, timeout %d s): %s'
+                  % (t, secs, rc, count_timeout, raw[-400:].replace('\n', ' | ')), flush=True)
     return counts
 
 
