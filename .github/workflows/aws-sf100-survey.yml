@@ -1,0 +1,46 @@
+name: aws-sf100-survey
+# Free, read-only AWS survey before the SF100 run (rocepool-ci credentials):
+# identity, quota, running instances, instance type, prices, AMI. Launches nothing.
+on:
+  push:
+    branches: [aws-sf100-survey]
+  workflow_dispatch:
+jobs:
+  survey:
+    runs-on: ubuntu-latest
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: us-east-1
+    steps:
+      - name: Secrets present
+        run: |
+          [ -n "$AWS_ACCESS_KEY_ID" ] && echo "AWS key: present" || echo "AWS key: MISSING"
+          [ -n "$AWS_SECRET_ACCESS_KEY" ] && echo "AWS secret: present" || echo "AWS secret: MISSING"
+      - name: Identity
+        run: aws sts get-caller-identity --query Arn --output text || true
+      - name: On-demand vCPU quota (standard A,C,D,H,I,M,R,T,Z)
+        run: aws service-quotas get-service-quota --service-code ec2 --quota-code L-1216C47A --query Quota.Value || true
+      - name: Running instances
+        run: aws ec2 describe-instances --filters Name=instance-state-name,Values=pending,running --query 'Reservations[].Instances[].[InstanceId,InstanceType,LaunchTime]' --output text || true
+      - name: Instance types
+        run: |
+          aws ec2 describe-instance-types --instance-types r6a.24xlarge r7i.24xlarge r6a.16xlarge \
+            --query 'InstanceTypes[].[InstanceType,VCpuInfo.DefaultVCpus,MemoryInfo.SizeInMiB,ProcessorInfo.SustainedClockSpeedInGhz,NetworkInfo.NetworkPerformance]' --output table || true
+          aws ec2 describe-instance-type-offerings --location-type availability-zone --filters Name=instance-type,Values=r6a.24xlarge --query 'InstanceTypeOfferings[].Location' --output text || true
+      - name: On-demand price (Linux, us-east-1)
+        run: |
+          for t in r6a.24xlarge r7i.24xlarge r6a.16xlarge; do
+            aws pricing get-products --region us-east-1 --service-code AmazonEC2 --filters \
+              Type=TERM_MATCH,Field=instanceType,Value=$t "Type=TERM_MATCH,Field=location,Value=US East (N. Virginia)" \
+              Type=TERM_MATCH,Field=operatingSystem,Value=Linux Type=TERM_MATCH,Field=tenancy,Value=Shared \
+              Type=TERM_MATCH,Field=preInstalledSw,Value=NA Type=TERM_MATCH,Field=capacitystatus,Value=Used \
+              --query 'PriceList[0]' --output text > p.json || continue
+            echo "$t on-demand USD/h: $(python3 -c "import json;od=json.load(open('p.json'))['terms']['OnDemand'];print(list(list(od.values())[0]['priceDimensions'].values())[0]['pricePerUnit']['USD'])")"
+          done || true
+      - name: Spot price now
+        run: aws ec2 describe-spot-price-history --instance-types r6a.24xlarge --product-descriptions Linux/UNIX --start-time $(date -u +%Y-%m-%dT%H:%M:%S) --query 'SpotPriceHistory[].[AvailabilityZone,SpotPrice]' --output text || true
+      - name: Ubuntu 24.04 AMI
+        run: aws ssm get-parameter --name /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id --query Parameter.Value --output text || true
+      - name: S3 buckets (status write-back target)
+        run: aws s3api list-buckets --query 'Buckets[].Name' --output text || true
