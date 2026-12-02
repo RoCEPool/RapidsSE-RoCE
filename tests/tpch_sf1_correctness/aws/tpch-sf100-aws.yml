@@ -20,8 +20,8 @@ on:
       sf:
         default: '100'
       ref:
-        description: RapidsSE-RoCE branch or commit
-        default: main
+        description: RapidsSE-RoCE branch or commit (must contain aws/run_scale.sh)
+        default: aws-sf100-survey
       max_hours:
         default: '4'
       parts:

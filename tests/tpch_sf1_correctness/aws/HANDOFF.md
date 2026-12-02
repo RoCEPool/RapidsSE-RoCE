@@ -20,13 +20,15 @@ Steps (all automated):
    - the on-demand standard vCPU quota is at least 96, counting what is already running;
    - the price;
    - the AMI.
-3. Ask for the cost approval with the survey numbers, then run it with `mode=run`.
-4. While it runs:
+3. The ref to build is `aws-sf100-survey`: it is main plus the scale-aware harness and this
+   script. Use `main` only once that branch is merged.
+4. Ask for the cost approval with the survey numbers, then run it with `mode=run`.
+5. While it runs:
    - the branch `tpch-sf100-status` of rocepool-fs holds `status.md`, refreshed every 150 s, and
      `matrix.md` once the run ends;
    - post `status.md` to the chat every 20 minutes.
-5. At the end, the artifact `tpch-sf100-aws` holds the logs and the report. Check in the AWS console
+6. At the end, the artifact `tpch-sf100-aws` holds the logs and the report. Check in the AWS console
    API that no instance tagged `tpch-sf100-*` is still running.
 
-The instance script `run_scale.sh` passed a free dry run of the whole chain at SF0.1 on a clean
+The instance script `run_scale.sh` passed a free dry run of the whole chain at SF0.1 (22/22 PASS) on a clean
 Ubuntu 24.04 container (workflow `tpch-scale-dryrun` of RapidsSE-RoCE).
