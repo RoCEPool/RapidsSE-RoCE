@@ -17,7 +17,7 @@ jobs:
     timeout-minutes: 180
     container:
       image: ubuntu:24.04
-      options: --shm-size=10g
+      options: --shm-size=10g --security-opt seccomp=unconfined   # setarch -R needs personality()
     env:
       SF: ${{ github.event.inputs.sf || '0.1' }}
       WORK: /work
@@ -40,6 +40,7 @@ jobs:
           tail -5 /work/res.log || true
           cat /work/matrix.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
           cat /work/matrix.md 2>/dev/null || tail -60 /work/run.log 2>/dev/null || true
+          echo "== node log"; tail -40 /work/repo/tests/tpch_sf1_correctness/reports/*/round1/node.log 2>/dev/null || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
