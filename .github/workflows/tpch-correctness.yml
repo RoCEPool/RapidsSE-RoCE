@@ -377,6 +377,9 @@ jobs:
           free -g | sed -n 2p; nproc
       - name: TPC-H SF1 on two nodes
         run: python3 tests/tpch_sf1_correctness/scripts/run_all.py --reference duckdb
+      - name: Cached plans see a change made through the other node
+        if: always()
+        run: cd tests/tpch_sf1_correctness/scripts && python3 cluster_cache_check.py
       - name: Matrix and node logs
         if: always()
         run: |

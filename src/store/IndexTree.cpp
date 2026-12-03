@@ -2954,7 +2954,7 @@ namespace STORE {
   // the column cache holds them: a string by its characters), counted on its
   // CRW buffers: all of them up to 64K rows, else a sample of about 64K rows
   // spread over the partitions; a sample whose values are mostly distinct is
-  // scaled to the table. -1 when unknown (several nodes, a buffer that cannot
+  // scaled to the table. -1 when unknown (a buffer that cannot
   // be cached, another column type). Kept per table, column and data epoch.
   // For the cost of a filter column = constant (Card_FiltPredList).
   struct DistinctCount { Table* pTable; i8 iCol; i8 iEpoch; i8 nDistinct; };
@@ -2962,7 +2962,14 @@ namespace STORE {
 
   i8 nColumnDistinct(Table* pTable, i8 iCol)
   {
-    if (! pTable || iCol < 0 || iCol >= 64 || AM::GRID::nKnownNodes() != 1)
+    if (! pTable || iCol < 0 || iCol >= 64)
+      return -1;
+    // Several nodes: the sample is taken from the partitions of this node and the rows are
+    // scaled by the nodes (rows are spread over the nodes by hash, so this node's partitions
+    // are a sample of the table). It was "unknown" there, and a filter column = constant then
+    // kept the default share of the rows: TPC-H Q08 on two nodes did not start from part.
+    i8 nNodes = AM::GRID::nKnownNodes();
+    if (nNodes < 1)
       return -1;
     i8 iEpoch = STORE::iColCacheDataEpoch();
     {
@@ -2978,14 +2985,12 @@ namespace STORE {
     i8 nDistinct = -1;
     if (bString || bFixed) {
       static const i8 C_SAMPLE = 65536;
-      i8 nPtns = AM::PTNMAP::nPtnsInGrid();
+      i8 nPtns = AM::PTNMAP::nPtnsInGrid() / nNodes;   // the table partitions of this node
       std::vector<std::vector<CrwBuffer*>> vvBuf(nPtns);
       i8 nRows = 0;
-      bool bOk = true;
+      bool bOk = nPtns > 0;
       for (i8 t = 0; t < nPtns && bOk; t++) {
-        LglPtn tLglPtn;
-        tLglPtn = t;
-        TablePtn* pTablePtn = pTable->pTablePtn(pTable->iPtnNoToTablePtn(tLglPtn));
+        TablePtn* pTablePtn = pTable->pTablePtn(t);
         if (! pTablePtn || ! pTablePtn->pCrwTablePtn()) {
           bOk = false;
           break;
@@ -2999,6 +3004,8 @@ namespace STORE {
           return true;
         });
       }
+      if (! pTable->bIsReplicated())
+        nRows *= nNodes;
       std::unordered_set<u8> xSeen;
       i8 nSampled = 0;
       // the buffers of each partition in turn, first buffers first, until the

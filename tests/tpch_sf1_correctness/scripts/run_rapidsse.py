@@ -27,11 +27,13 @@ ENGINE_LOG = os.path.join(c.REPO, 'se.log')
 JVM_OPTIONS = os.environ.get('TPCH_SE_JVM_OPTIONS', '-XX:+UseSerialGC -XX:TieredStopAtLevel=1').split()
 
 
-def shell(sql, timeout):
+def shell(sql, timeout, node=0):
+    """Runs SQL through the client of node `node` (0-based; the harness itself always uses node 1)."""
     t0 = time.time()
     p = subprocess.run(['timeout', str(timeout), 'java'] + JVM_OPTIONS + ['-cp', os.path.join(c.REPO, 'shell', '*'),
                         'com.rapidsdata.shell.RapidsShell', '--continueBatchOnError', '-s',
-                        '-h', HOST, '-p', PORT], input=sql, capture_output=True, text=True, env=ENV)
+                        '-h', NODE_ADDRS[node], '-p', str(int(PORT) + (node if SAME_HOST else 0))],
+                       input=sql, capture_output=True, text=True, env=ENV)
     out = '\n'.join(l for l in p.stdout.splitlines() if not l.startswith('Picked up'))
     return p.returncode, out, time.time() - t0
 
@@ -86,9 +88,9 @@ def node_command(i):
     return cmd
 
 
-def start(data_dir, node_log):
-    """Starts TPCH_SE_NODES nodes (default one) with TPCH_SE_PARTITIONS partitions each (default two), loads the schema
-    and the data through node 1. Returns the loaded row counts per table."""
+def start_nodes(node_log):
+    """Starts TPCH_SE_NODES nodes (default one) with TPCH_SE_PARTITIONS partitions each (default two) and waits
+    until they see each other. No table is made."""
     stop()
     for i in range(NODES):
         log = node_log if i == 0 else node_log.replace('.log', '%d.log' % (i + 1))
@@ -105,6 +107,12 @@ def start(data_dir, node_log):
             break
     else:
         print('  the %d node(s) did not come up within 90 s' % NODES, flush=True)
+
+
+def start(data_dir, node_log):
+    """Starts the node(s) (start_nodes), loads the schema and the data through node 1. Returns the loaded row counts
+    per table."""
+    start_nodes(node_log)
     schema = open(os.path.join(c.SUITE, 'schema.sql')).read().replace('${DATA}', data_dir)
     t0 = time.time()
     shell(schema, int(os.environ.get('TPCH_SE_LOAD_TIMEOUT', '5400')))
