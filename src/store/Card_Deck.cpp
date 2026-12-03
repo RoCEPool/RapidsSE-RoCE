@@ -121,6 +121,17 @@ void Card_Deck::vAddStageCasts(CardIter* pCI)
       p_cast_prior = pCI->E.p_cast;
     }
 
+    // An operator that runs on the nodes or the origin (the merge of an aggregate, a sort)
+    // takes the stream out of the partitions. What comes back is sent to every partition, so
+    // the tables the stream was partitioned on say nothing any more: forget them, or
+    // Card_Cast::eStageCast takes the stream for a partitioned one and broadcasts it again
+    // (TPC-H Q11 with /optimiser_off_having_groups: every group once per partition).
+    if (Card_Level* p_level = pCI->E.p_Op->pSub_level()) {
+      eAL e_level = (eAL) p_level->pSymbol()->Y_iGet(P_Level);
+      if (AL_NODE == e_level || AL_ORIGIN == e_level)
+        p_streamPtn->vDeleteAllChildren();
+    }
+
     // -- -- -- -- --
     if (pCI->E.p_Op->pSub_emit())
       p_arriving = pCI->E.p_Op->pSub_emit();

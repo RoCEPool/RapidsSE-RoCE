@@ -12,6 +12,9 @@
 #include "Heartbeat.hpp"
 
 #include "CmdLineArgs.hpp"
+#include <netdb.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 
 
 extern CmdLineArgs gxCmdLineArgs;
@@ -52,11 +55,34 @@ void vHeartInit(void) {
       bIsBroadcast = true;
     }
 
+    // Unicast heartbeat: the address is neither BROADCAST nor a multicast address (224.0.0.0/4).
+    // Then every --heartbeat <addr> <port> names one node of the cluster (this node included) and
+    // the heartbeat is sent to each of them. For networks without broadcast and multicast, such
+    // as a cloud VPC.
+    bool bIsUnicast = false;
+    if (!bIsBroadcast) {
+      struct addrinfo xHints, *pInfo = nullptr;
+      memset(&xHints, 0, sizeof(xHints));
+      xHints.ai_family = AF_INET;
+      if (getaddrinfo(szAddr, nullptr, &xHints, &pInfo) == 0 && pInfo != nullptr) {
+        bIsUnicast = !IN_MULTICAST(ntohl(((struct sockaddr_in*)pInfo->ai_addr)->sin_addr.s_addr));
+        freeaddrinfo(pInfo);
+      }
+    }
+
     //strcpy(szAddr, "192.168.0.255"); // for DEBUG
-    HeartbeatSnd *pSender = new HeartbeatSnd(szAddr, iPort, bIsBroadcast);
+    HeartbeatSnd *pSender = new HeartbeatSnd(szAddr, iPort, bIsBroadcast, bIsUnicast);
+    if (bIsUnicast) {
+      for (i8 i = 1; i < gxCmdLineArgs.m_xSysArgs.m_nDefinedHeartbeats; i++) {
+        int iPeerPort = (int)gxCmdLineArgs.m_xSysArgs.m_xHeartbeatDefn[i].m_iPortNo;
+        pSender->vAddPeer(gxCmdLineArgs.m_xSysArgs.m_xHeartbeatDefn[i].m_sIPAddress.azChar(),
+                          iPeerPort > 0 ? iPeerPort : iPort);
+      }
+      vTrace("SE Heartbeat: unicast to %lld node address(es)\n"_Stz, gxCmdLineArgs.m_xSysArgs.m_nDefinedHeartbeats);
+    }
     PsxThd::iSpawnPosixThread(vHeartSndLoop, pSender);
 
-    HeartbeatRcv *pReceiver = new HeartbeatRcv(szAddr, iPort, bIsBroadcast);
+    HeartbeatRcv *pReceiver = new HeartbeatRcv(szAddr, iPort, bIsBroadcast, bIsUnicast);
     PsxThd::iSpawnPosixThread(vHeartRcvLoop, pReceiver);
 
     // Create Reader thread to maintain the Grid

@@ -14,6 +14,7 @@ Every query goes through the SQL compiler and the execution engine of this repos
 and run.json with the stage results, the failure class and the times.
 """
 import argparse, csv, glob, io, json, os, re, subprocess, sys, time
+import shlex
 import common as c
 
 ENV = dict(os.environ, SE_ENV_METACLUE='1', SE_ENV_INTKEY='1', SE_USERNAME='', SE_PASSWORD='')
@@ -30,42 +31,96 @@ def shell(sql, timeout):
     t0 = time.time()
     p = subprocess.run(['timeout', str(timeout), 'java'] + JVM_OPTIONS + ['-cp', os.path.join(c.REPO, 'shell', '*'),
                         'com.rapidsdata.shell.RapidsShell', '--continueBatchOnError', '-s',
-                        '-h', '127.0.0.1', '-p', PORT], input=sql, capture_output=True, text=True, env=ENV)
+                        '-h', HOST, '-p', PORT], input=sql, capture_output=True, text=True, env=ENV)
     out = '\n'.join(l for l in p.stdout.splitlines() if not l.startswith('Picked up'))
     return p.returncode, out, time.time() - t0
 
 
+# A cluster of several nodes: TPCH_SE_NODES (default 1). Node i has the address of the i-th entry
+# of TPCH_SE_NODE_ADDRS (comma separated; default 127.0.0.1 for all, which puts them on this host
+# with different ports) and is started through the command prefix TPCH_SE_NODE_PREFIX_<i>
+# (i from 2; e.g. "ssh 10.0.0.12" or "sudo ip netns exec ns2"): empty means on this host. The
+# other hosts need this checkout at the same path. The client always talks to node 1.
+NODES = int(os.environ.get('TPCH_SE_NODES', '1'))
+NODE_ADDRS = (os.environ.get('TPCH_SE_NODE_ADDRS', '') or ','.join(['127.0.0.1'] * NODES)).split(',')
+HOST = NODE_ADDRS[0]
+SAME_HOST = len(set(NODE_ADDRS)) < len(NODE_ADDRS)   # nodes sharing an address need their own ports
+
+
+LOAD_SECONDS = []   # wall time of every schema load (create, load, index) of this process
+
+
+def node_prefix(i):
+    return os.environ.get('TPCH_SE_NODE_PREFIX_%d' % (i + 1), '').split()
+
+
+def on_node(i, script, **kw):
+    """Runs a shell script on the host of node i (0-based)."""
+    return subprocess.run(node_prefix(i) + ['bash', '-c', script], **kw)
+
+
 def alive():
-    return subprocess.run(['pgrep', '-x', 'rapidsse'], capture_output=True).returncode == 0
+    if SAME_HOST:   # every node is a process of this host
+        return on_node(0, '[ "$(pgrep -xc rapidsse)" -ge %d ]' % NODES).returncode == 0
+    return all(on_node(i, 'pgrep -x rapidsse >/dev/null').returncode == 0 for i in range(NODES))
 
 
 def stop():
-    subprocess.run(['pkill', '-9', '-x', 'rapidsse'])
-    time.sleep(1)
-    for f in glob.glob('/dev/shm/SE_*'):
-        os.remove(f)
+    for i in ([0] if SAME_HOST else range(NODES)):
+        on_node(i, 'pkill -9 -x rapidsse; sleep 1; rm -f /dev/shm/SE_*; true')
+
+
+def node_command(i):
+    """The command line of node i. One node keeps the multicast heartbeat it always had; a cluster
+    uses the unicast heartbeat: one --heartbeat per node, this node first."""
+    off = i if SAME_HOST else 0
+    name = 'n%d' % (i + 1)
+    cmd = ['setarch', 'x86_64', '-R', './rapidsse', '--partitionsPerNode', str(PARTITIONS), '--threads', str(THREADS),
+           '--size', os.environ.get('TPCH_SE_SIZE', '6GB'), '--node', name, NODE_ADDRS[i], str(9101 + off),
+           str(int(PORT) + off), '--name', name, '--start', '--munged', '--script', '--metadata',
+           '--commands', '../commands', '--cid', '1']
+    if NODES == 1:
+        return cmd + ['--heartbeat', '239.255.10.10', '9201']
+    for j in [i] + [k for k in range(NODES) if k != i]:
+        cmd += ['--heartbeat', NODE_ADDRS[j], str(9201 + (j if SAME_HOST else 0))]
+    return cmd
 
 
 def start(data_dir, node_log):
-    """Starts one node with TPCH_SE_PARTITIONS partitions (default two), loads the schema and the data. Returns the loaded row
-    counts per table."""
+    """Starts TPCH_SE_NODES nodes (default one) with TPCH_SE_PARTITIONS partitions each (default two), loads the schema
+    and the data through node 1. Returns the loaded row counts per table."""
     stop()
-    log = open(node_log, 'a')
-    subprocess.Popen(['setarch', 'x86_64', '-R', './rapidsse', '--partitionsPerNode', str(PARTITIONS), '--threads', str(THREADS),
-                      '--size', os.environ.get('TPCH_SE_SIZE', '6GB'), '--node', 'n1', '127.0.0.1', '9101', PORT,
-                      '--name', 'n1', '--start', '--munged', '--script', '--metadata', '--commands', '../commands',
-                      '--cid', '1', '--heartbeat', '239.255.10.10', '9201'],
-                     cwd=os.path.join(c.REPO, 'bin'), env=ENV, stdout=log, stderr=log)
+    for i in range(NODES):
+        log = node_log if i == 0 else node_log.replace('.log', '%d.log' % (i + 1))
+        env = ' '.join('%s=%s' % (k, shlex.quote(ENV[k])) for k in ('SE_ENV_METACLUE', 'SE_ENV_INTKEY'))
+        # the whole background job is detached from this process's pipes (and from an ssh session)
+        script = '(cd %s && exec env %s nohup %s) >> %s 2>&1 < /dev/null &' % (
+            shlex.quote(os.path.join(c.REPO, 'bin')), env, ' '.join(shlex.quote(x) for x in node_command(i)), shlex.quote(log))
+        on_node(i, 'mkdir -p %s; %s' % (shlex.quote(os.path.dirname(log)), script))
     for _ in range(90):
         time.sleep(1)
-        if '"COL0"' in shell('select count(*) from nodes;', 20)[1]:
+        # every node is listed twice by "nodes" once the cluster has formed
+        out = shell('select * from nodes;', 20)[1]
+        if '"NodeId"' in out and len(set(l.split(',')[0] for l in out.splitlines()[1:] if l.strip())) >= NODES:
             break
+    else:
+        print('  the %d node(s) did not come up within 90 s' % NODES, flush=True)
     schema = open(os.path.join(c.SUITE, 'schema.sql')).read().replace('${DATA}', data_dir)
-    shell(schema, 5400)
+    t0 = time.time()
+    shell(schema, int(os.environ.get('TPCH_SE_LOAD_TIMEOUT', '5400')))
+    LOAD_SECONDS.append(round(time.time() - t0, 1))
+    print('  load: %.1f s' % LOAD_SECONDS[-1], flush=True)
     counts = {}
+    # count(*) scans the whole table: 120 s is plenty at SF1, not for lineitem's 600 M rows at
+    # SF100 (the first SF100 run on AWS got None for lineitem and blocked all 22 queries)
+    count_timeout = int(os.environ.get('TPCH_SE_COUNT_TIMEOUT', str(max(120, int(120 * c.SCALE / 10)))))
     for t in c.SF1_ROWS:
-        out = shell('select count(*) from %s;' % t, 120)[1].split()
+        rc, raw, secs = shell('select count(*) from %s;' % t, count_timeout)
+        out = raw.split()
         counts[t] = int(out[-1]) if out and out[-1].isdigit() else None
+        if counts[t] is None:   # say why, so a report never shows a bare None again
+            print('  count(*) of %s: no number after %.0f s (rc %d, timeout %d s): %s'
+                  % (t, secs, rc, count_timeout, raw[-400:].replace('\n', ' | ')), flush=True)
     return counts
 
 
@@ -195,7 +250,7 @@ def run(out_dir, data_dir=c.DATA, queries=None, timeout=1200):
     os.makedirs(out_dir, exist_ok=True)
     node_log = os.path.join(out_dir, 'node.log')
     res = {'commit': c.git_commit(), 'started': time.strftime('%Y-%m-%d %H:%M:%S %Z'),
-           'node': '1 node, %d partitions, %d threads' % (PARTITIONS, THREADS), 'queries': {}}
+           'node': '%d node(s), %d partitions and %d threads each' % (NODES, PARTITIONS, THREADS), 'queries': {}}
     if not os.path.exists(os.path.join(c.REPO, 'bin', 'rapidsse')):
         res['blocked'] = 'bin/rapidsse is missing: build the source first'
     else:
@@ -205,14 +260,15 @@ def run(out_dir, data_dir=c.DATA, queries=None, timeout=1200):
         # The check accepts that and the report shows it under "Known defects".
         bad, res['warnings'] = {}, []
         for t, n in res['loaded_rows'].items():
-            if n == c.SF1_ROWS[t]:
+            if n == c.SF1_ROWS[t] or (c.SCALE != 1 and n):
                 continue
             if t in c.REPLICATED and n == c.SF1_ROWS[t] * PARTITIONS:
                 res['warnings'].append('count(*) of the replicated table %s returns %d, not %d' % (t, n, c.SF1_ROWS[t]))
             else:
                 bad[t] = n
         if bad:
-            res['blocked'] = 'the loaded tables are not SF1: %s' % bad
+            res['blocked'] = 'the loaded tables are not SF%g: %s' % (c.SCALE, bad)
+        res['load_seconds'] = LOAD_SECONDS[-1]
     if 'blocked' not in res:
         times = sorted(shell('select count(*) from region;', 60)[2] for _ in range(3))
         res['client_overhead_ms'] = int(times[1] * 1000)   # JDBC client start and a trivial query

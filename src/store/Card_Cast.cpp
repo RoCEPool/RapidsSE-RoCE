@@ -54,7 +54,8 @@ eXK Card_Cast::eStageCast(CardIter* pCI,
 
   UNUSED(pCI);
 
-  RASSERT(p_streamPtn && p_streamPtn->nChildCards());
+  // no keys: the stream came back from the nodes or the origin and is in every partition
+  RASSERT(p_streamPtn);
   /*
    *           Prev     Curr
    *   tblPtn  $a.1     $b.1
@@ -107,7 +108,19 @@ eXK Card_Cast::eStageCast(CardIter* pCI,
   // -- -- -- -- -- -- -- -- -- --
   // not joining to table partition
   else {
-    if (Card_COLUMN::bIsReplicated(p_Y_tblCol_prior))
+    // A prior column of a replicated table says nothing about where the rows of the stream
+    // are: only a stream made of replicated tables alone has every row in every partition, so
+    // that each partition can join the rows of the table it holds. Once the stream holds a
+    // partitioned table (supplier joined to the replicated nation, then customer looked up by
+    // n_nationkey), each row exists in one partition only and has to be broadcast, or the join
+    // only finds the matches that happen to be in that partition.
+    bool bStreamReplicated = Card_COLUMN::bIsReplicated(p_Y_tblCol_prior);
+    for (i8 i = 0; bStreamReplicated && i < p_streamPtn->nChildCards(); i++) {
+      Card* p_key = p_streamPtn->pGetChild(i);
+      if (CK_p_STREAMKEY == p_key->eCard() && ! Card_COLUMN::bIsReplicated(p_key->pSymbol()))
+        bStreamReplicated = false;
+    }
+    if (bStreamReplicated)
       eCast = XK_UNICAST;
     else
     // stream requires a broadcast mapping to table partitions

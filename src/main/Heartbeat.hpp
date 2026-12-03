@@ -238,9 +238,14 @@ public:
 
 class HeartbeatSnd {
 public:
-  HeartbeatSnd(const std::string &sAddr, int iPort, bool bIsBroadcast);
+  // bIsUnicast: sAddr is the address of one node (not a broadcast or multicast address). Every
+  // further node is added with vAddPeer and iSend sends the packet to each of them. For networks
+  // that carry neither broadcast nor multicast (a cloud VPC).
+  HeartbeatSnd(const std::string &sAddr, int iPort, bool bIsBroadcast, bool bIsUnicast = false);
 
   ~HeartbeatSnd();
+
+  void vAddPeer(const std::string &sAddr, int iPort);
 
   int iSocket() const { return m_iSocket; }
 
@@ -256,12 +261,16 @@ private:
   bool m_bIsBroadcast;
   std::string m_sAddr;
   struct addrinfo *m_pAddrInfo;
+  enum { C_MAX_PEERS = 64 };
+  struct addrinfo *m_apPeer[C_MAX_PEERS];   // unicast: the further nodes
+  int m_nPeers;
 };
 
 
 class HeartbeatRcv {
 public:
-  HeartbeatRcv(const std::string &addr, int port, bool bIsBroadcast);
+  // bIsUnicast: only bind the port; no broadcast permission and no multicast group
+  HeartbeatRcv(const std::string &addr, int port, bool bIsBroadcast, bool bIsUnicast = false);
 
   ~HeartbeatRcv();
 
