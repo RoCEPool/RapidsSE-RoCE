@@ -56,14 +56,14 @@ jobs:
 
   # The two-machine run of the paid AWS test, free: run_scale.sh in cluster mode. Node 2 is reached
   # the way the AWS run reaches it, by ssh to another address (an sshd in a network namespace
-  # joined by a veth pair), and runs from its own copy of the node files. A larger scale factor
+  # joined by a veth pair), and runs from its own copy of the node files. Twice the scale factor
   # than CI's SF1 shows whether load, memory and query times grow in proportion.
   cluster:
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     env:
       GIT_LFS_SKIP_SMUDGE: "1"
-      SF: ${{ github.event.inputs.sf_cluster || '1.5' }}
+      SF: ${{ github.event.inputs.sf_cluster || '2' }}
       WORK: /mnt/tpch
       PARTS: '2'
       THREADS: '2'

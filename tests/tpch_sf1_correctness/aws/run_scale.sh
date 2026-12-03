@@ -62,6 +62,9 @@ fail() { status "FAILED: $*"; echo FAILED > "$WORK/result"; exit 1; }
 SAMPLER=$!
 trap 'kill $SAMPLER 2>/dev/null' EXIT
 
+# dbgen takes a whole scale factor (or one below 1): 1.5 silently gives the data of SF1
+case "$SF" in *.*) [ "${SF%%.*}" = 0 ] || { PHASE=survey; fail "scale factor $SF: use a whole number (or one below 1)"; };; esac
+
 phase survey "machine survey"
 status "cpus=$NCPU mem_gb=$MEM_GB model=$(lscpu | sed -n 's/^Model name: *//p' | head -1)"
 status "kernel=$(uname -r) os=$(. /etc/os-release; echo "$PRETTY_NAME")"
