@@ -27,8 +27,8 @@
  *
  * @throws Heartbeat_RTE
  */
-HeartbeatSnd::HeartbeatSnd(const std::string &sAddr, int iPort, bool bIsBroadcast)
-    : m_iPort(iPort),  m_bIsBroadcast(bIsBroadcast), m_sAddr(sAddr) {
+HeartbeatSnd::HeartbeatSnd(const std::string &sAddr, int iPort, bool bIsBroadcast, bool bIsUnicast)
+    : m_iPort(iPort),  m_bIsBroadcast(bIsBroadcast), m_sAddr(sAddr), m_nPeers(0) {
 
   std::string szPort = std::to_string(iPort);
 
@@ -80,7 +80,7 @@ HeartbeatSnd::HeartbeatSnd(const std::string &sAddr, int iPort, bool bIsBroadcas
       throw Heartbeat_RTE(acErrMsg);
     }
 
-  } else {
+  } else if (!bIsUnicast) {
     // Multicast
     // Set the sending interface
     in_addr_t iface = INADDR_ANY; /* well, yeah, any */
@@ -100,14 +100,36 @@ HeartbeatSnd::HeartbeatSnd(const std::string &sAddr, int iPort, bool bIsBroadcas
 
 HeartbeatSnd::~HeartbeatSnd() {
   freeaddrinfo(m_pAddrInfo);
+  for (int i = 0; i < m_nPeers; i++) freeaddrinfo(m_apPeer[i]);
   close(m_iSocket);
+}
+
+
+/*
+ * Unicast heartbeat: one more node the packets are sent to.
+ */
+void HeartbeatSnd::vAddPeer(const std::string &sAddr, int iPort) {
+  if (m_nPeers >= C_MAX_PEERS) {
+    throw Heartbeat_RTE("Too many unicast heartbeat addresses");
+  }
+  std::string szPort = std::to_string(iPort);
+  struct addrinfo hints;
+  memset(&hints, 0, sizeof(hints));
+  hints.ai_family = AF_INET;
+  hints.ai_socktype = SOCK_DGRAM;
+  hints.ai_protocol = IPPROTO_UDP;
+  struct addrinfo *pInfo = NULL;
+  if (getaddrinfo(sAddr.c_str(), szPort.c_str(), &hints, &pInfo) != 0 || pInfo == NULL) {
+    throw Heartbeat_RTE(("Invalid heartbeat address or port: \"" + sAddr + ":" + szPort + "\"").c_str());
+  }
+  m_apPeer[m_nPeers++] = pInfo;
 }
 
 
 /*
  */
 int HeartbeatSnd::iSend(const char *pPacket, size_t iSize) {
-  return sendto(
+  int iRet = sendto(
       m_iSocket,
       pPacket,
       iSize,
@@ -115,6 +137,10 @@ int HeartbeatSnd::iSend(const char *pPacket, size_t iSize) {
       m_pAddrInfo->ai_addr,
       m_pAddrInfo->ai_addrlen
   );
+  for (int i = 0; i < m_nPeers; i++) {
+    sendto(m_iSocket, pPacket, iSize, 0, m_apPeer[i]->ai_addr, m_apPeer[i]->ai_addrlen);
+  }
+  return iRet;
 
 }
 
@@ -135,12 +161,12 @@ int HeartbeatSnd::iSend(const char *pPacket, size_t iSize) {
  *
  * @throws Heartbeat_RTE
  */
-HeartbeatRcv::HeartbeatRcv(const std::string &sAddr, int iPort, bool bIsBroadcast)
+HeartbeatRcv::HeartbeatRcv(const std::string &sAddr, int iPort, bool bIsBroadcast, bool bIsUnicast)
     : m_iPort(iPort), m_bIsBroadcast(bIsBroadcast), m_sAddr(sAddr), m_pMulticastAddr(0) {
 
   std::string strPort = std::to_string(iPort);
 
-  if (!m_bIsBroadcast) {
+  if (!m_bIsBroadcast && !bIsUnicast) {
     // Resolve the multicast address
     int status;
     if ((status = getaddrinfo(m_sAddr.c_str(), nullptr, nullptr, &m_pMulticastAddr)) != 0) {
@@ -208,7 +234,7 @@ HeartbeatRcv::HeartbeatRcv(const std::string &sAddr, int iPort, bool bIsBroadcas
   }
 
   // Join the multicast group
-  if (!m_bIsBroadcast) {
+  if (!m_bIsBroadcast && !bIsUnicast) {
     struct ip_mreq xMulticastRequest;  /* Multicast address join structure */
 
     /* Specify the multicast group */
@@ -239,7 +265,7 @@ HeartbeatRcv::HeartbeatRcv(const std::string &sAddr, int iPort, bool bIsBroadcas
 
 HeartbeatRcv::~HeartbeatRcv() {
 
-  freeaddrinfo(m_pMulticastAddr);
+  if (m_pMulticastAddr) freeaddrinfo(m_pMulticastAddr);
   close(m_iSocket);
 }
 

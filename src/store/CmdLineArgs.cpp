@@ -1632,6 +1632,7 @@ void CmdLineArgs::vPrintHelp(void)
   vTrace("--command <cmd>   (run given command)\n"_Stz);
   vTrace("--commands <path> (path to commands directory)\n"_Stz);
   vTrace("--heartbeat BROADCAST|<ip-addr> <port>\n"_Stz);
+  vTrace("                  (a multicast address, or one --heartbeat <node-addr> <port> per node for unicast)\n"_Stz);
   vTrace("--help            (print this list)\n"_Stz);
   vTrace("--list            (print list of available systems)\n"_Stz);
   vTrace("--start           (start system)\n"_Stz);
