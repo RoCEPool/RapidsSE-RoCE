@@ -1,5 +1,6 @@
 {
   "engine": "DuckDB 2.0.1",
   "numeric_tolerance": "0.01",
+  "load_seconds": 3.1,
   "queries": "tests/tpch_sf1_correctness/queries (TPC-H validation parameters)"
 }
