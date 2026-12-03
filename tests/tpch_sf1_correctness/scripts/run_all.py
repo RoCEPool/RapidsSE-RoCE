@@ -102,6 +102,31 @@ def matrix(rounds, info, src, out_dir, duck_ms=None):
             md.append('| %s | %d | %d | %.0f | %.1f |' % (r['query'], net, wall, duck_ms[q], net / max(duck_ms[q], 0.1)))
         if tot_d:
             md.append('| **Total** | **%d** | | **%.0f** | **%.1f** |' % (tot_r, tot_d, tot_r / tot_d))
+        # where the RapidsSE time goes, and what the first run after the load costs on both sides
+        duck_first = dict(run_reference.FIRST_MS)
+        md += ['', '## RapidsSE phases and first runs', '',
+               'Phases of the best RapidsSE run, ms: SQL compiler, run-time optimiser, C compile (0 when the code '
+               'comes from the cache), execution, the rest of the job. First: the engine time of the first '
+               'timed run, which follows one earlier run of the query (that one decodes the columns it reads '
+               'into the column cache; its time as the client sees it is in the Wall column above). DuckDB first: '
+               'its first execution after its load.', '',
+               '| Query | SQL | Optimise | C compile | Execute | Other | First | Runs | DuckDB first |',
+               '|---|---:|---:|---:|---:|---:|---:|---|---:|']
+        for r in rows:
+            q = r['query'][1:]
+            d = last['queries'][q]
+            ph = d.get('phases_ms') or {}
+            if not ph:
+                continue
+            runs = d.get('engine_runs_ms') or []
+            md.append('| %s | %.0f | %.0f | %.0f | %.0f | %.0f | %s | %s | %s |' % (
+                r['query'], ph.get('sql', 0), ph.get('optimise', 0) + ph.get('weave', 0), ph.get('ccompile', 0),
+                ph.get('execute', 0), ph.get('other', 0), runs[0] if runs else '', ' '.join(str(x) for x in runs),
+                ('%.0f' % duck_first[q]) if q in duck_first else ''))
+        counts = last.get('count_seconds') or {}
+        if counts:
+            md += ['', 'First statement on each table after the load (count(*)), s: ' +
+                   ', '.join('%s %.1f' % kv for kv in counts.items()) + '.']
     md += ['', 'Stage columns: Parser, Binder and Logical plan come from `EXPLAIN` (SQL compiler); Optimizer and '
            'Physical plan from the optimised pipeline of the run-time optimiser; Runtime from the execution; '
            'Result from the comparison with the reference. Plans, logs and rows of every query are next to '
@@ -113,7 +138,11 @@ def matrix(rounds, info, src, out_dir, duck_ms=None):
          'status': {r['query']: r['final_status'] for r in rows},
          'time_ms': {r['query']: r['time_ms'] for r in rows},
          'engine_ms': {'Q' + q: d.get('engine_ms') for q, d in last['queries'].items()},
-         'client_overhead_ms': last.get('client_overhead_ms'), 'duckdb_ms': duck_ms or {}}, indent=2) + '\n')
+         'client_overhead_ms': last.get('client_overhead_ms'), 'duckdb_ms': duck_ms or {},
+         'duckdb_first_ms': dict(run_reference.FIRST_MS),
+         'phases_ms': {'Q' + q: d.get('phases_ms') for q, d in last['queries'].items()},
+         'engine_runs_ms': {'Q' + q: d.get('engine_runs_ms') for q, d in last['queries'].items()},
+         'load_seconds': last.get('load_seconds'), 'count_seconds': last.get('count_seconds')}, indent=2) + '\n')
     return passed
 
 

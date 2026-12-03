@@ -6,6 +6,9 @@ on:
   push:
     branches: [aws-sf100-survey]
     paths: ['tests/tpch_sf1_correctness/**', '.github/workflows/tpch-scale-dryrun.yml']
+  pull_request:
+    paths: ['tests/tpch_sf1_correctness/aws/**', 'tests/tpch_sf1_correctness/scripts/run_rapidsse.py',
+            'tests/tpch_sf1_correctness/scripts/run_all.py', '.github/workflows/tpch-scale-dryrun.yml']
   workflow_dispatch:
     inputs:
       sf:
@@ -50,3 +53,74 @@ jobs:
             /work/*.log
             /work/matrix.md
             /work/report
+
+  # The two-machine run of the paid AWS test, free: run_scale.sh in cluster mode. Node 2 is reached
+  # the way the AWS run reaches it, by ssh to another address (an sshd in a network namespace
+  # joined by a veth pair), and runs from its own copy of the node files. A larger scale factor
+  # than CI's SF1 shows whether load, memory and query times grow in proportion.
+  cluster:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      GIT_LFS_SKIP_SMUDGE: "1"
+      SF: ${{ github.event.inputs.sf_cluster || '1.5' }}
+      WORK: /mnt/tpch
+      PARTS: '2'
+      THREADS: '2'
+      SE_SIZE: '7GB'
+      QTIMEOUT: '900'
+      NODE_ADDRS: '10.77.0.1,10.77.0.2'
+      NODE2_DIR: /mnt/node2
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/cache@v4
+        with:
+          path: |
+            thirdparty/antlr/lib
+            thirdparty/antlr/include
+            thirdparty/thrift/lib
+            thirdparty/thrift/include
+            thirdparty/thrift/bin
+            thirdparty/thrift/boost_1_80_0
+          key: thirdparty-${{ runner.os }}-gcc13-${{ hashFiles('thirdparty/antlr/Makefile', 'thirdparty/thrift/Makefile', 'thirdparty/thrift/configureThrift.sh', 'thirdparty/antlr/.gitattributes') }}-v1
+      - name: A second host - network namespace, veth pair, its own sshd
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq openssh-server >/dev/null
+          sudo ip netns add ns2
+          sudo ip link add veth1 type veth peer name veth2
+          sudo ip link set veth2 netns ns2
+          sudo ip addr add 10.77.0.1/24 dev veth1 && sudo ip link set veth1 up
+          sudo ip netns exec ns2 ip addr add 10.77.0.2/24 dev veth2
+          sudo ip netns exec ns2 ip link set veth2 up
+          sudo ip netns exec ns2 ip link set lo up
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh && ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed25519
+          cat ~/.ssh/id_ed25519.pub >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys
+          sudo mkdir -p /run/sshd
+          sudo ip netns exec ns2 /usr/sbin/sshd -o ListenAddress=10.77.0.2 -o PidFile=/run/sshd2.pid
+          ssh -o StrictHostKeyChecking=no -o BatchMode=yes "$USER@10.77.0.2" 'ip -4 addr show veth2 | grep inet'
+          sudo mkdir -p /mnt/tpch /mnt/node2 && sudo chown "$USER" /mnt/tpch /mnt/node2
+          echo "NODE2_HOST=$USER@10.77.0.2" >> "$GITHUB_ENV"
+          free -g | sed -n 2p; df -h /mnt | tail -1
+      - name: run_scale.sh on two nodes
+        run: REPO_DIR="$GITHUB_WORKSPACE" bash tests/tpch_sf1_correctness/aws/run_scale.sh
+      - name: Status, resources, report
+        if: always()
+        run: |
+          cat /mnt/tpch/status.txt || true
+          echo "== resources (every 30 s; last lines)"; tail -8 /mnt/tpch/res.log || true
+          echo "== peak"; sort -t= -k2 -n -r /mnt/tpch/res.log | head -1 || true
+          cat /mnt/tpch/matrix.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+          cat /mnt/tpch/matrix.md 2>/dev/null || tail -60 /mnt/tpch/run.log 2>/dev/null || true
+          sudo dmesg | grep -i "out of memory" | tail -3 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tpch-scale-dryrun-cluster
+          path: |
+            /mnt/tpch/*.txt
+            /mnt/tpch/*.log
+            /mnt/tpch/matrix.md
+            /mnt/tpch/report
+
