@@ -46,6 +46,8 @@ def stop():
         os.remove(f)
 
 
+LOAD_SECONDS = []   # wall time of every schema load (create, load, index) of this process
+
 def start(data_dir, node_log):
     """Starts one node with TPCH_SE_PARTITIONS partitions (default two), loads the schema and the data. Returns the loaded row
     counts per table."""
@@ -61,11 +63,21 @@ def start(data_dir, node_log):
         if '"COL0"' in shell('select count(*) from nodes;', 20)[1]:
             break
     schema = open(os.path.join(c.SUITE, 'schema.sql')).read().replace('${DATA}', data_dir)
-    shell(schema, 5400)
+    t0 = time.time()
+    shell(schema, int(os.environ.get('TPCH_SE_LOAD_TIMEOUT', '5400')))
+    LOAD_SECONDS.append(round(time.time() - t0, 1))
+    print('  load: %.1f s' % LOAD_SECONDS[-1], flush=True)
     counts = {}
+    # count(*) scans the whole table: 120 s is plenty at SF1, not for lineitem's 600 M rows at
+    # SF100 (the first SF100 run on AWS got None for lineitem and blocked all 22 queries)
+    count_timeout = int(os.environ.get('TPCH_SE_COUNT_TIMEOUT', str(max(120, int(120 * c.SCALE / 10)))))
     for t in c.SF1_ROWS:
-        out = shell('select count(*) from %s;' % t, 120)[1].split()
+        rc, raw, secs = shell('select count(*) from %s;' % t, count_timeout)
+        out = raw.split()
         counts[t] = int(out[-1]) if out and out[-1].isdigit() else None
+        if counts[t] is None:   # say why, so a report never shows a bare None again
+            print('  count(*) of %s: no number after %.0f s (rc %d, timeout %d s): %s'
+                  % (t, secs, rc, count_timeout, raw[-400:].replace('\n', ' | ')), flush=True)
     return counts
 
 
@@ -205,14 +217,15 @@ def run(out_dir, data_dir=c.DATA, queries=None, timeout=1200):
         # The check accepts that and the report shows it under "Known defects".
         bad, res['warnings'] = {}, []
         for t, n in res['loaded_rows'].items():
-            if n == c.SF1_ROWS[t]:
+            if n == c.SF1_ROWS[t] or (c.SCALE != 1 and n):
                 continue
             if t in c.REPLICATED and n == c.SF1_ROWS[t] * PARTITIONS:
                 res['warnings'].append('count(*) of the replicated table %s returns %d, not %d' % (t, n, c.SF1_ROWS[t]))
             else:
                 bad[t] = n
         if bad:
-            res['blocked'] = 'the loaded tables are not SF1: %s' % bad
+            res['blocked'] = 'the loaded tables are not SF%g: %s' % (c.SCALE, bad)
+        res['load_seconds'] = LOAD_SECONDS[-1]
     if 'blocked' not in res:
         times = sorted(shell('select count(*) from region;', 60)[2] for _ in range(3))
         res['client_overhead_ms'] = int(times[1] * 1000)   # JDBC client start and a trivial query

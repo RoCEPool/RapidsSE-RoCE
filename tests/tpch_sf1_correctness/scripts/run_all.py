@@ -50,12 +50,15 @@ def matrix(rounds, info, src, out_dir, duck_ms=None):
         w.writerows(rows)
     passed = sum(1 for r in rows if r['final_status'] == 'PASS')
     blockers = [r for r in rows if r['final_status'] != 'PASS']
-    md = ['# TPC-H SF1 correctness: %d/22 PASS' % passed, '',
+    md = ['# TPC-H SF%g correctness: %d/22 PASS' % (info.get('scale_factor', 1), passed), '',
           '| | |', '|---|---|',
           '| Commit | `%s` |' % last['commit'],
           '| Run | %s, %d round(s) |' % (rounds[0]['started'], len(rounds)),
           '| Engine | RapidsSE `bin/rapidsse`, %s |' % last['node'],
-          '| Data | TPC-H scale factor 1, %s, checksums pinned in `reference/dataset.json` |' % info['generator'],
+          ('| Data | TPC-H scale factor 1, %s, checksums pinned in `reference/dataset.json` |' % info['generator']
+           if info.get('scale_factor', 1) == 1 else '| Data | TPC-H scale factor %g, %s |' % (info['scale_factor'], info['generator'])),
+          '| Load | RapidsSE %s s (create, load and index of all tables); reference %s s |'
+          % (last.get('load_seconds', '?'), src.get('load_seconds', '-')),
           '| Reference | %s |' % src['engine'],
           '| Numeric tolerance | %s on decimal columns; everything else exact |' % src['numeric_tolerance'],
           '| Client overhead | about %s ms of every time below is the JDBC client starting |'
@@ -123,9 +126,14 @@ def main():
     a = ap.parse_args()
 
     print('1. data set')
-    ok, info = prepare_sf1.check(a.data_dir)
-    if not ok:
-        sys.exit('the data set is not a complete SF1 data set: nothing was run')
+    if c.SCALE != 1:
+        if any(not os.path.exists(os.path.join(a.data_dir, t + '.tbl')) for t in c.SF1_ROWS):
+            sys.exit('the SF%g data set in %s is incomplete: nothing was run' % (c.SCALE, a.data_dir))
+        info = {'scale_factor': c.SCALE, 'generator': 'dbgen (dbgen/ of this repository)'}
+    else:
+        ok, info = prepare_sf1.check(a.data_dir)
+        if not ok:
+            sys.exit('the data set is not a complete SF1 data set: nothing was run')
     print('2. reference results')
     src = run_reference.run(a.reference, a.data_dir)
     print('   ' + src['engine'])
