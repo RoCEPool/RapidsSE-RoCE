@@ -94,15 +94,21 @@ bool Card_CostStream::bIsLowerCost(Card_CostStream* p_costQuery_arg)
   i8 iCostNetwork_this = p_costNetwork_this->pSymbol()->iTo_integer(SF_INT_LIT);
   i8 iCostNetwork_arg  = p_costNetwork_arg->pSymbol()->iTo_integer(SF_INT_LIT);
 
-  if (iCostNetwork_this < iCostNetwork_arg)
-    return true;
-
-  if (iCostNetwork_this > iCostNetwork_arg)
-    return false;
+  // Job tag /optimiser_off_join_rows_cluster: the network cost first, as it was.
+  if (AM::JOB::bHasTag("<optimiser_off_join_rows_cluster>"_Stz)) {
+    if (iCostNetwork_this < iCostNetwork_arg)
+      return true;
+    if (iCostNetwork_this > iCostNetwork_arg)
+      return false;
+  }
 
   // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-  // the rows the sequence reads (Card_StreamPer::dEstRows); on one node every
-  // sequence has the same network cost
+  // The rows the sequence reads (Card_StreamPer::dEstRows) come first. On one node every
+  // sequence has the same network cost. On several nodes the network cost (buffers sent
+  // between the nodes) used to decide alone: TPC-H Q05 on two nodes then joined supplier to
+  // customer on the nation, 12 million rows at SF1, because that order sends fewer buffers
+  // than the one that reads 200 thousand rows. Rows that are never produced are not sent
+  // either, so the network cost only breaks a tie of the rows.
 
   if (pSymbol()->Y_bHas(P_EstRows) && p_costQuery_arg->pSymbol()->Y_bHas(P_EstRows) &&
       ! AM::JOB::bHasTag("<optimiser_off_join_rows>"_Stz) && ! AM::JOB::bHasTag("<optimiser_off_all>"_Stz)) {
@@ -117,6 +123,15 @@ bool Card_CostStream::bIsLowerCost(Card_CostStream* p_costQuery_arg)
     if (dRows_arg < dRows_this * C_ROWS_TIE)
       return false;
   }
+
+  // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+  // a tie of the rows: the network cost
+
+  if (iCostNetwork_this < iCostNetwork_arg)
+    return true;
+
+  if (iCostNetwork_this > iCostNetwork_arg)
+    return false;
 
   // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 

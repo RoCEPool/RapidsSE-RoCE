@@ -231,7 +231,13 @@ void XF_Flatten_Reorder_join::vReorderTables(void)
   // tag /optimiser_off_join_dp walks every order as before.
   bool bJoinDp = ! AM::JOB::bHasTag("<optimiser_off_join_dp>"_Stz) &&
                  ! AM::JOB::bHasTag("<optimiser_off_all>"_Stz);
-  bool bOneNode = AM::PTNMAP::nKnownNodes() <= 1;
+  // The row estimates are those of the grid (Table::vGetGridEstimates, the fan-out scaled by the
+  // partitions of the grid), so the cheapest order by rows holds on several nodes too. Without it
+  // a cluster kept every connected order and took the first by the network cost model: TPC-H Q05
+  // on two nodes joined supplier to customer on the nation first (12 million rows at SF1).
+  // Job tag /optimiser_off_join_rows_cluster: several nodes as before.
+  bool bOneNode = AM::PTNMAP::nKnownNodes() <= 1 ||
+                  ! AM::JOB::bHasTag("<optimiser_off_join_rows_cluster>"_Stz);
   Card_StreamSet* p_streamPrmAll = bJoinDp
       ? Card_StreamSet::pComputeConnectedPermutations(m_pCI->E.p_tableList, m_pCI->E.p_joinPredList,
                                                       m_pCI->E.p_filtPredList, pPipeline,

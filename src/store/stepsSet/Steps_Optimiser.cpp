@@ -112,7 +112,7 @@ void Step::vOptimiserDissect(void)
     Job* pJob = MY::pJob();
     TagSet* pJobTags = pJob ? pJob->pJobTags() : nullptr;
     ExtendedText* pCmdText = m_pJob.bIsNotNull() ? m_pJob->pCmdText() : nullptr;
-    if (pJobTags && pCmdText && AM::GRID::nKnownNodes() <= 1 &&
+    if (pJobTags && pCmdText &&
         ! pJobTags->bHasName("<optimiser_off_sql_cache>"_Stz) &&
         ! pJobTags->bHasName("<joinOrder>"_Stz) && ! pJobTags->bHasName("<joinPermutations>"_Stz) &&
         ! pJobTags->bHasName("<optimiser_trace>"_Stz)) {

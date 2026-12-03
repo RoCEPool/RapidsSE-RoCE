@@ -980,9 +980,15 @@ L_Exit:
 /* come through the parser step), and an entry is used only while no table    */
 /* data has changed since it was compiled (iColCacheDataEpoch, counted in the */
 /* hooks of CrwBuffer.cpp). Not cached: statements with parameters or with    */
-/* functions of the moment (current_date, now, random ...), EXPLAIN, and any  */
-/* statement on a grid of more than one node (another node's DDL is not seen  */
-/* here). Job tag /optimiser_off_sql_cache: compile every time.               */
+/* functions of the moment (current_date, now, random ...) and EXPLAIN.        */
+/* On a grid of several nodes too: a table or an index made or dropped        */
+/* through another node is made or dropped on this node as well, and rows     */
+/* loaded through another node change this node's partitions, so the count    */
+/* moves here (tests/tpch_sf1_correctness/scripts/cluster_cache_check.py).  */
+/* Rows that only reach                                                       */
+/* other nodes leave an entry in place: its plan is still right, only its     */
+/* row estimates are older.                                                   */
+/* Job tag /optimiser_off_sql_cache: compile every time.                      */
 /*----------------------------------------------------------------------------*/
 namespace STORE { i8 iColCacheDataEpoch(void); }
 #include "StatementCache.hpp"
@@ -1153,7 +1159,7 @@ void Step::vSqlCompilerParser(void)
       g_oSqlCache.clear();
       g_oOptCache.clear();
     }
-    else if (AM::GRID::nKnownNodes() <= 1 && ! AM::JOB::bHasTag("<optimiser_off_sql_cache>"_Stz) &&
+    else if (! AM::JOB::bHasTag("<optimiser_off_sql_cache>"_Stz) &&
              bSqlCacheable(sSqlStatement.szStz()->azChar())) {
       Job* pJob = MY::pJob();
       TagSet* pJobTags = pJob ? pJob->pJobTags() : nullptr;
