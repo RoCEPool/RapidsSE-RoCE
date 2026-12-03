@@ -321,3 +321,72 @@ jobs:
             tests/tpch_sf1_correctness/reports/2*/
             !tests/tpch_sf1_correctness/reports/2*/round*/node.log
           retention-days: 30
+
+  # The same 22 queries on a cluster of two nodes that only reach each other over the network:
+  # node 2 runs in its own network namespace, joined to node 1 by a veth pair (two machines back to
+  # back), with the unicast heartbeat a cloud VPC needs. Results against DuckDB as everywhere.
+  cluster:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      GIT_LFS_SKIP_SMUDGE: "1"
+      TPCH_SF1_DATA: /tmp/tpch_sf1
+      TPCH_SE_NODES: "2"
+      TPCH_SE_NODE_ADDRS: "10.77.0.1,10.77.0.2"
+      TPCH_SE_NODE_PREFIX_2: "sudo ip netns exec ns2"
+      TPCH_SE_PARTITIONS: "2"
+      TPCH_SE_THREADS: "2"
+      TPCH_SE_SIZE: "6GB"
+      TPCH_BUILD_NOTE: "RapidsSE built with -O2; its generated query code with -O3."
+      BUILD_FLAGS: "-O2"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: git lfs pull --include="shell/**,thirdparty/**"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            thirdparty/antlr/lib
+            thirdparty/antlr/include
+            thirdparty/thrift/lib
+            thirdparty/thrift/include
+            thirdparty/thrift/bin
+            thirdparty/thrift/boost_1_80_0
+          key: thirdparty-${{ runner.os }}-gcc13-${{ hashFiles('thirdparty/antlr/Makefile', 'thirdparty/thrift/Makefile', 'thirdparty/thrift/configureThrift.sh', 'thirdparty/antlr/.gitattributes') }}-v1
+      - name: Build RapidsSE
+        run: |
+          cd src
+          make -j "$(nproc)" \
+            CMAKE_ARGS="-DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DANTLR_BUILD_CPP_TESTS=OFF" \
+            CPPFLAGS="-std=c++17 -w $BUILD_FLAGS -D__LINUX__" CFLAGS="-w $BUILD_FLAGS" > "$RUNNER_TEMP/build.log" 2>&1 \
+            || { grep -n -B3 -A3 -E '\*\*\*|error:|Error [0-9]|fatal error' "$RUNNER_TEMP/build.log" | grep -v -- '-Werror' | head -150; exit 1; }
+      - run: pip install --break-system-packages duckdb
+      - name: Two hosts back to back (network namespace ns2, veth pair)
+        run: |
+          sudo ip netns add ns2
+          sudo ip link add veth1 type veth peer name veth2
+          sudo ip link set veth2 netns ns2
+          sudo ip addr add 10.77.0.1/24 dev veth1
+          sudo ip link set veth1 up
+          sudo ip netns exec ns2 ip addr add 10.77.0.2/24 dev veth2
+          sudo ip netns exec ns2 ip link set veth2 up
+          sudo ip netns exec ns2 ip link set lo up
+          ping -c 1 -W 2 10.77.0.2
+          free -g | sed -n 2p; nproc
+      - name: TPC-H SF1 on two nodes
+        run: python3 tests/tpch_sf1_correctness/scripts/run_all.py --reference duckdb
+      - name: Matrix and node logs
+        if: always()
+        run: |
+          d=$(ls -d tests/tpch_sf1_correctness/reports/2*/ 2>/dev/null | tail -1)
+          if [ -f "${d}matrix.md" ]; then cat "${d}matrix.md" >> "$GITHUB_STEP_SUMMARY"; cat "${d}matrix.md"; fi
+          for f in ${d}round1/node*.log; do echo "== $f"; sudo tail -25 "$f"; done
+          free -g | sed -n 2p; sudo dmesg | grep -i "out of memory" | tail -3 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tpch-sf1-correctness-report-cluster
+          path: |
+            tests/tpch_sf1_correctness/reports/2*/
+          retention-days: 30

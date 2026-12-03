@@ -1,0 +1,69 @@
+/*----------------------------------------------------------------------------*/
+/* replStreamCast.test -- a partitioned stream joined through a column of a   */
+/*                        replicated table is broadcast                       */
+/*----------------------------------------------------------------------------*/
+
+// S (partitioned) is joined to the replicated N, then C is looked up by a column of N
+// (c.nk = n.nk). The rows of the stream are those of S: each is in one partition, so the
+// stream has to be broadcast to the partitions of C. Card_Cast::eStageCast took the column of
+// the replicated table as "the stream is replicated" and sent nothing: each row only found the
+// rows of C in its own partition (TPC-H Q05 at SF0.1 with four partitions: a quarter of the
+// revenue). Expected rows: 5 nations, 40 rows of S and 200 of C each (SQLite gives the same).
+
+create table ${testName2}_n (nk integer not null, name varchar(20)) replicated tablesize 1;
+success
+create table ${testName2}_s (sk integer not null, nk integer not null);
+success
+create table ${testName2}_c (ck integer not null, nk integer not null, seg integer);
+success
+create table ${testName2}_o (ok integer not null, ck integer not null);
+success
+create index ${testName2}_n_nk on ${testName2}_n (nk);
+affected: 0
+create index ${testName2}_s_nk on ${testName2}_s (nk);
+affected: 0
+create index ${testName2}_c_nk on ${testName2}_c (nk);
+affected: 0
+create index ${testName2}_c_ck on ${testName2}_c (ck);
+affected: 0
+create index ${testName2}_o_ck on ${testName2}_o (ck);
+affected: 0
+loadReplicated ${testName2}_n "../DATA/ReplCast/n.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_s "../DATA/ReplCast/s.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_c "../DATA/ReplCast/c.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_o "../DATA/ReplCast/o.tbl" <field_delimiter> = "|";
+success
+
+select count(*) from ${testName2}_s s, ${testName2}_n n, ${testName2}_c c where s.nk = n.nk and c.nk = n.nk;
+rows: (40000)
+
+select count(*) from ${testName2}_s s, ${testName2}_n n, ${testName2}_c c where s.nk = n.nk and c.nk = s.nk and c.nk = n.nk;
+rows: (40000)
+
+select n.name, count(*) from ${testName2}_s s, ${testName2}_n n, ${testName2}_c c where s.nk = n.nk and c.nk = n.nk and c.seg = 3 group by n.name order by n.name;
+rows: ('NATION 0', 1160) ('NATION 1', 1120) ('NATION 2', 1160) ('NATION 3', 1160) ('NATION 4', 1120)
+
+select count(*) from ${testName2}_s s, ${testName2}_n n, ${testName2}_c c, ${testName2}_o o where s.nk = n.nk and c.nk = n.nk and o.ck = c.ck;
+rows: (120000)
+
+/optimiser_off_all
+select count(*) from ${testName2}_s s, ${testName2}_n n, ${testName2}_c c where s.nk = n.nk and c.nk = n.nk;
+rows: (40000)
+
+CLEANUP {
+  drop table ${testName2}_n;
+  mute
+  drop table ${testName2}_s;
+  mute
+  drop table ${testName2}_c;
+  mute
+  drop table ${testName2}_o;
+  mute
+}
+
+/*----------------------------------------------------------------------------*/
+/* end                                                                        */
+/*----------------------------------------------------------------------------*/
