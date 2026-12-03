@@ -24,7 +24,7 @@ jobs:
     env:
       SF: ${{ github.event.inputs.sf || '0.1' }}
       WORK: /work
-      REPO_REF: ${{ github.sha }}
+      REPO_REF: ${{ github.event.pull_request.head.sha || github.sha }}
       PARTS: '2'
       THREADS: '4'
       SE_SIZE: '6GB'
@@ -33,7 +33,7 @@ jobs:
       - name: Fetch the script of this commit
         run: |
           apt-get update -qq && apt-get install -y -qq curl ca-certificates sudo >/dev/null
-          curl -fsSL "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/tests/tpch_sf1_correctness/aws/run_scale.sh" -o /run_scale.sh
+          curl -fsSL "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.event.pull_request.head.sha || github.sha }}/tests/tpch_sf1_correctness/aws/run_scale.sh" -o /run_scale.sh
       - name: run_scale.sh
         run: bash /run_scale.sh
       - name: Status, resources, report
