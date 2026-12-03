@@ -12,7 +12,8 @@ DST=$1
 HOST=${2:-}
 # bin: the node and its libraries; commands: the command dictionary; src: the code fragments and
 # headers the generated query code is made from; shell: the client; queryLibs: emptied below
-ITEMS="bin commands src shell queryLibs"
+ITEMS=
+for i in bin commands src shell queryLibs; do [ -e "$SRC/$i" ] && ITEMS="$ITEMS $i"; done   # queryLibs: made by the first query
 if [ -n "$HOST" ]; then
   ssh -o StrictHostKeyChecking=no "$HOST" "mkdir -p '$DST'"
   ( cd "$SRC" && tar cf - --exclude='*.o' --exclude='queryLibs/cache/*' --exclude='queryLibs/bin/*' --exclude='queryLibs/src/*' $ITEMS ) \
