@@ -333,7 +333,6 @@ jobs:
       TPCH_SF1_DATA: /tmp/tpch_sf1
       TPCH_SE_NODES: "2"
       TPCH_SE_NODE_ADDRS: "10.77.0.1,10.77.0.2"
-      TPCH_SE_NODE_PREFIX_2: "sudo ip netns exec ns2"
       TPCH_SE_PARTITIONS: "2"
       TPCH_SE_THREADS: "2"
       TPCH_SE_SIZE: "6GB"
@@ -373,6 +372,8 @@ jobs:
           sudo ip netns exec ns2 ip link set veth2 up
           sudo ip netns exec ns2 ip link set lo up
           ping -c 1 -W 2 10.77.0.2
+          # node 2: in the namespace, as this user (both nodes append to the same se.log here)
+          echo "TPCH_SE_NODE_PREFIX_2=sudo ip netns exec ns2 sudo -u $USER" >> "$GITHUB_ENV"
           free -g | sed -n 2p; nproc
       - name: TPC-H SF1 on two nodes
         run: python3 tests/tpch_sf1_correctness/scripts/run_all.py --reference duckdb
