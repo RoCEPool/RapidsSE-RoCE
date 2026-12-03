@@ -30,6 +30,31 @@ def se_timed_runs():
     return run_rapidsse.TIMED_RUNS
 
 
+def load_table(last, src):
+    """The load of RapidsSE by table and step (run_rapidsse.load_schema), next to DuckDB's."""
+    ld = last.get('load') or {}
+    by = ld.get('by_table')
+    if not by:
+        return []
+    duck = src.get('load_by_table_s') or {}
+    md = ['', '## Load, by table and step', '',
+          'RapidsSE indexes: **%s** (TPCH_SE_LOAD_INDEXES). Every statement of schema.sql in its own client call, '
+          'seconds, the client start-up (%.2f s, a trivial statement) taken off each. DuckDB: create and insert '
+          'from the same .tbl file, no index.' % (ld['indexes'], ld.get('client_startup_s', 0)), '',
+          '| Table | Create table | Create index | Load | compactidx | RapidsSE total | DuckDB | RapidsSE / DuckDB |',
+          '|---|---:|---:|---:|---:|---:|---:|---:|']
+    rows = list(by.items()) + [('**All**', ld['by_kind'])]
+    for t, d in rows:
+        dk = sum(duck.values()) if t == '**All**' else duck.get(t)
+        md.append('| %s | %.2f | %.2f | %.2f | %.2f | %.2f | %s | %s |' % (
+            t, d['create table'], d['create index'], d['load'], d['compactidx'], d['total'],
+            '%.2f' % dk if dk is not None else '-', '%.1f' % (d['total'] / dk) if dk else '-'))
+    if ld.get('errors'):
+        md += ['', '%d load step(s) failed: %s' % (ld['errors'], '; '.join(
+            '%s %s: %s' % (r['table'], r['kind'], r['error']) for r in ld['steps'] if r['error'] or r['rc']))]
+    return md
+
+
 def matrix(rounds, info, src, out_dir, duck_ms=None):
     fx = fixes()
     last = rounds[-1]
@@ -85,8 +110,8 @@ def matrix(rounds, info, src, out_dir, duck_ms=None):
                'RapidsSE: time in the engine, best of %d runs of the last round, from the start of the SQL '
                'compiler to the end of the job (the /phaseTimes marks; the JDBC client and the printing of '
                'the rows are left out); the compiled code comes from the cache. Wall: one run as the JDBC '
-               'client sees it, minus the client overhead (%d ms). DuckDB %s: best of three executions in '
-               'process, %d threads. %s' % (se_timed_runs(), over, src['engine'].split()[-1], os.cpu_count(),
+               'client sees it, minus the client overhead (%d ms). %s: best of three executions in '
+               'process, %d threads. %s' % (se_timed_runs(), over, src.get('engine_times') or src['engine'], os.cpu_count(),
                                              os.environ.get('TPCH_BUILD_NOTE', '')), '',
                '| Query | RapidsSE ms | Wall ms | DuckDB ms | RapidsSE / DuckDB |', '|---|---:|---:|---:|---:|']
         tot_r = tot_d = 0
@@ -102,6 +127,7 @@ def matrix(rounds, info, src, out_dir, duck_ms=None):
             md.append('| %s | %d | %d | %.0f | %.1f |' % (r['query'], net, wall, duck_ms[q], net / max(duck_ms[q], 0.1)))
         if tot_d:
             md.append('| **Total** | **%d** | | **%.0f** | **%.1f** |' % (tot_r, tot_d, tot_r / tot_d))
+    md += load_table(last, src)
     md += ['', 'Stage columns: Parser, Binder and Logical plan come from `EXPLAIN` (SQL compiler); Optimizer and '
            'Physical plan from the optimised pipeline of the run-time optimiser; Runtime from the execution; '
            'Result from the comparison with the reference. Plans, logs and rows of every query are next to '
@@ -113,7 +139,9 @@ def matrix(rounds, info, src, out_dir, duck_ms=None):
          'status': {r['query']: r['final_status'] for r in rows},
          'time_ms': {r['query']: r['time_ms'] for r in rows},
          'engine_ms': {'Q' + q: d.get('engine_ms') for q, d in last['queries'].items()},
-         'client_overhead_ms': last.get('client_overhead_ms'), 'duckdb_ms': duck_ms or {}}, indent=2) + '\n')
+         'client_overhead_ms': last.get('client_overhead_ms'), 'duckdb_ms': duck_ms or {},
+         'load': {k: v for k, v in (last.get('load') or {}).items() if k != 'steps'},
+         'duckdb_load_by_table_s': src.get('load_by_table_s') or {}}, indent=2) + '\n')
     return passed
 
 

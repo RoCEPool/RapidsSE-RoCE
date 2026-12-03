@@ -14,12 +14,13 @@ Without --engine, duckdb is used when it can be imported; otherwise the committe
 are kept as they are, and only when there are none, official. source.json records
 which one produced the files and the numeric tolerance that goes with it.
 """
-import argparse, json, os, re, sys, time
+import argparse, json, os, re, shutil, subprocess, sys, time
 import common as c
 
 # DuckDB's time per query on this machine, filled when DuckDB ran here (not saved with the
 # reference rows: it belongs to a run, not to the reference)
 TIMES_MS = {}
+LOAD_BY_TABLE = {}   # DuckDB's load of each table, seconds (create and insert from the .tbl file)
 
 DDL = {
     'region': 'r_regionkey INTEGER, r_name VARCHAR, r_comment VARCHAR',
@@ -51,22 +52,73 @@ def official(out):
             'numeric_tolerance': '0.01'}
 
 
+def load_statements(data_dir):
+    """(table, create, insert) of DuckDB's load: no index, as DuckDB does not need one."""
+    out = []
+    for t, ddl in DDL.items():
+        # DBGEN ends every line with the delimiter: read it as one extra, empty column
+        cols = ', '.join("'%s': '%s'" % tuple(x.strip().split(' ', 1)) for x in ddl.split(', '))
+        names = ', '.join(x.strip().split(' ', 1)[0] for x in ddl.split(', '))
+        out.append((t, 'create table %s (%s)' % (t, ddl),
+                    "insert into %s select %s from read_csv('%s', delim='|', header=false, "
+                    "columns={%s, 'eol': 'VARCHAR'})" % (t, names, os.path.join(data_dir, t + '.tbl'), cols)))
+    return out
+
+
+def query_sql(q):
+    sql = open(os.path.join(c.QUERIES, 'q%s.sql' % q)).read()
+    return re.sub(r"(interval '\d+' day) \(\d+\)", r'\1', sql)   # DuckDB has no interval precision
+
+
+def duckdb_cli():
+    """DuckDB's command-line client: TPCH_DUCKDB_CLI, or duckdb on the PATH."""
+    p = os.environ.get('TPCH_DUCKDB_CLI') or shutil.which('duckdb')
+    return p if p and os.access(p, os.X_OK) else None
+
+
+def duckdb_cli_times(data_dir, cli):
+    """DuckDB's load (per table) and query times through its command-line client, where the Python
+    package is not installed: the same statements as duckdb_reference, in one in-memory session,
+    timed by .timer on (1 ms resolution), each query once and then three more times, the best of
+    the three kept. The rows are not taken from it: the reference rows stay as they are."""
+    script = ['.timer on', 'PRAGMA threads=%d;' % (os.cpu_count() or 1)]
+    loads = load_statements(data_dir)
+    for _, create, insert in loads:
+        script += [create + ';', insert + ';']
+    script.append('.output /dev/null')
+    for q in c.QIDS:
+        script += [query_sql(q).strip().rstrip(';') + ';'] * 4
+    p = subprocess.run([cli], input='\n'.join(script) + '\n', capture_output=True, text=True)
+    real = [float(x) for x in re.findall(r'Run Time \(s\): real ([\d.]+)', p.stdout + p.stderr)]
+    want = 1 + 2 * len(loads) + 4 * len(c.QIDS)
+    if len(real) != want or 'Error' in p.stderr:
+        raise RuntimeError('DuckDB CLI: %d timings, expected %d: %s' % (len(real), want, p.stderr[-1500:]))
+    real = real[1:]   # the PRAGMA
+    for i, (t, _, _) in enumerate(loads):
+        LOAD_BY_TABLE[t] = round(real[2 * i] + real[2 * i + 1], 3)
+    load_s = round(sum(LOAD_BY_TABLE.values()), 1)
+    real = real[2 * len(loads):]
+    for i, q in enumerate(c.QIDS):
+        TIMES_MS[q] = round(min(real[4 * i + 1:4 * i + 4]) * 1000, 1)
+    ver = subprocess.run([cli, '--version'], capture_output=True, text=True).stdout.split()[0]
+    print('   DuckDB CLI %s load: %.1f s %s' % (ver, load_s, json.dumps(LOAD_BY_TABLE)), flush=True)
+    return {'engine_times': 'DuckDB CLI ' + ver.lstrip('v'), 'load_seconds': load_s,
+            'load_by_table_s': dict(LOAD_BY_TABLE), 'times_ms': dict(TIMES_MS)}
+
+
 def duckdb_reference(data_dir, out):
     import duckdb
     con = duckdb.connect()
     t0 = time.time()
-    for t, ddl in DDL.items():
-        con.execute('create table %s (%s)' % (t, ddl))
-        # DBGEN ends every line with the delimiter: read it as one extra, empty column
-        cols = ', '.join("'%s': '%s'" % tuple(x.strip().split(' ', 1)) for x in ddl.split(', '))
-        names = ', '.join(x.strip().split(' ', 1)[0] for x in ddl.split(', '))
-        con.execute("insert into %s select %s from read_csv('%s', delim='|', header=false, "
-                    "columns={%s, 'eol': 'VARCHAR'})" % (t, names, os.path.join(data_dir, t + '.tbl'), cols))
+    for t, create, insert in load_statements(data_dir):
+        t1 = time.time()
+        con.execute(create)
+        con.execute(insert)
+        LOAD_BY_TABLE[t] = round(time.time() - t1, 3)
     load_s = round(time.time() - t0, 1)
-    print('   DuckDB load: %.1f s' % load_s, flush=True)
+    print('   DuckDB load: %.1f s %s' % (load_s, json.dumps(LOAD_BY_TABLE)), flush=True)
     for q in c.QIDS:
-        sql = open(os.path.join(c.QUERIES, 'q%s.sql' % q)).read()
-        sql = re.sub(r"(interval '\d+' day) \(\d+\)", r'\1', sql)   # DuckDB has no interval precision
+        sql = query_sql(q)
         rows = [['NULL' if v is None else str(v) for v in r] for r in con.execute(sql).fetchall()]
         c.save_rows(os.path.join(out, 'q%s.csv' % q), rows)
         # the time of the query on this machine: the best of three more executions
@@ -78,7 +130,8 @@ def duckdb_reference(data_dir, out):
             best = dt if best is None or dt < best else best
         TIMES_MS[q] = round(best, 1)
     con.close()   # frees DuckDB's memory before RapidsSE loads the same data
-    return {'engine': 'DuckDB ' + duckdb.__version__, 'numeric_tolerance': '0.01', 'load_seconds': load_s}
+    return {'engine': 'DuckDB ' + duckdb.__version__, 'numeric_tolerance': '0.01', 'load_seconds': load_s,
+            'load_by_table_s': dict(LOAD_BY_TABLE)}
 
 
 def run(engine=None, data_dir=c.DATA, out=c.EXPECTED):
@@ -92,6 +145,7 @@ def run(engine=None, data_dir=c.DATA, out=c.EXPECTED):
             if (src['engine'].startswith('DuckDB') and src.get('data_dir') == os.path.abspath(data_dir)
                     and src.get('scale_factor') == c.SCALE):
                 TIMES_MS.update(src.get('times_ms') or {})
+                LOAD_BY_TABLE.update(src.get('load_by_table_s') or {})
                 print('   reusing the DuckDB results of %s (%s)' % (src['data_dir'], src['engine']), flush=True)
                 return src
         engine = 'duckdb'
@@ -106,6 +160,10 @@ def run(engine=None, data_dir=c.DATA, out=c.EXPECTED):
             if os.path.exists(src_path):
                 src = json.load(open(src_path))
                 if src['engine'].startswith('DuckDB'):
+                    # DuckDB's command-line client, when there is one, still gives the times
+                    cli = duckdb_cli()
+                    if cli:
+                        src.update(duckdb_cli_times(data_dir, cli))
                     return src
             engine = 'official'
     src = duckdb_reference(data_dir, out) if engine == 'duckdb' else official(out)
