@@ -54,7 +54,6 @@ SAME_HOST = len(set(NODE_ADDRS)) < len(NODE_ADDRS)   # nodes sharing an address 
 
 
 COUNT_SECONDS = {}  # per table: wall time of the count(*) that follows the load
-LOAD_SECONDS = []   # wall time of every schema load (create, load, index) of this process
 
 
 def node_dir(i):
@@ -102,6 +101,86 @@ def node_command(i):
     return cmd
 
 
+LOAD_SECONDS = []   # time of every schema load (create, load, index) of this process
+LOADS = []          # the steps of every schema load, timed one by one (see load_schema)
+
+# Where the indexes of schema.sql are made (TPCH_SE_LOAD_INDEXES):
+#   before  as schema.sql has it: every index is created on the empty table, then the load
+#           updates all of them row by row, then compactidx
+#   after   the table is created and loaded first, then its indexes are created on the
+#           loaded rows, then compactidx
+#   none    no index and no compactidx at all (DuckDB's load builds none either)
+LOAD_INDEXES = os.environ.get('TPCH_SE_LOAD_INDEXES', 'before')
+# TPCH_SE_LOAD_STEPS=0: the whole schema in one client call, as before (one number only)
+LOAD_STEPS = os.environ.get('TPCH_SE_LOAD_STEPS', '1') != '0'
+
+
+def schema_steps(text, indexes=LOAD_INDEXES):
+    """The statements of schema.sql as (table, kind, statement), in the order of the strategy
+    `indexes`. kind: create table, create index, load, compactidx."""
+    steps = []
+    for s in (x.strip() for x in text.split(';')):
+        if not s:
+            continue
+        w = s.split()
+        kind = w[0].lower()
+        if kind == 'create':
+            kind = 'create index' if w[1].lower() == 'index' else 'create table'
+        elif kind in ('load', 'loadreplicated'):
+            kind = 'load'
+        m = (re.match(r'(?i)create\s+table\s+(\w+)', s) or re.search(r'(?i)\bon\s+(\w+)', s)
+             if kind.startswith('create') else re.match(r'(?i)\w+\s+(\w+)', s))
+        steps.append((m.group(1).lower(), kind, s))
+    if indexes == 'before':
+        return steps
+    if indexes not in ('after', 'none'):
+        raise SystemExit('TPCH_SE_LOAD_INDEXES must be before, after or none, not %r' % indexes)
+    order = ['create table', 'load'] + (['create index', 'compactidx'] if indexes == 'after' else [])
+    tables = list(dict.fromkeys(t for t, _, _ in steps))
+    return [st for t in tables for k in order for st in steps if st[0] == t and st[1] == k]
+
+
+def load_schema(data_dir):
+    """Loads schema.sql in the order of LOAD_INDEXES. With LOAD_STEPS every statement goes in its
+    own client call and is timed; the client's own start-up (a trivial statement, best of three) is
+    taken off each. Returns the record kept in run.json under "load"."""
+    text = open(os.path.join(c.SUITE, 'schema.sql')).read().replace('${DATA}', data_dir)
+    steps = schema_steps(text)
+    timeout = int(os.environ.get('TPCH_SE_LOAD_TIMEOUT', '5400'))
+    rec = {'indexes': LOAD_INDEXES, 'stepwise': LOAD_STEPS}
+    t0 = time.time()
+    if not LOAD_STEPS:
+        rc, out, _ = shell(';\n'.join(s for _, _, s in steps) + ';', timeout)
+        rec.update(seconds=round(time.time() - t0, 1), error=error_of(out))
+        return rec
+    base = min(shell('select count(*) from nodes;', 60)[2] for _ in range(3))
+    rows = []
+    for t, kind, s in steps:
+        rc, out, secs = shell(s + ';', timeout)
+        rows.append({'table': t, 'kind': kind, 'statement': s[:120], 's': round(max(0.0, secs - base), 3),
+                     'client_s': round(secs, 3), 'rc': rc, 'error': error_of(out)})
+        if rows[-1]['error'] or rc:
+            print('  load step failed: %s %s: rc %d %s' % (t, kind, rc, rows[-1]['error']), flush=True)
+    by = {}
+    for r in rows:
+        d = by.setdefault(r['table'], {'create table': 0.0, 'create index': 0.0, 'load': 0.0, 'compactidx': 0.0})
+        d[r['kind']] = round(d[r['kind']] + r['s'], 3)
+    for d in by.values():
+        d['total'] = round(sum(d.values()), 3)
+    tot = {k: round(sum(d[k] for d in by.values()), 3) for k in ('create table', 'create index', 'load', 'compactidx',
+                                                                  'total')}
+    rec.update(seconds=tot['total'], wall_s=round(time.time() - t0, 1), client_startup_s=round(base, 3),
+               by_table=by, by_kind=tot, steps=rows, errors=sum(1 for r in rows if r['error'] or r['rc']))
+    print('  load steps (indexes %s), seconds, client start-up %.2f s taken off each of %d calls:'
+          % (LOAD_INDEXES, base, len(rows)), flush=True)
+    print('    %-9s %12s %12s %9s %10s %9s' % ('table', 'create table', 'create index', 'load', 'compactidx', 'total'))
+    for t, d in list(by.items()) + [('ALL', tot)]:
+        print('    %-9s %12.2f %12.2f %9.2f %10.2f %9.2f' % (t, d['create table'], d['create index'], d['load'],
+                                                           d['compactidx'], d['total']), flush=True)
+    return rec
+
+
+
 def start_nodes(node_log):
     """Starts TPCH_SE_NODES nodes (default one) with TPCH_SE_PARTITIONS partitions each (default two) and waits
     until they see each other. No table is made."""
@@ -127,10 +206,8 @@ def start(data_dir, node_log):
     """Starts the node(s) (start_nodes), loads the schema and the data through node 1. Returns the loaded row counts
     per table."""
     start_nodes(node_log)
-    schema = open(os.path.join(c.SUITE, 'schema.sql')).read().replace('${DATA}', data_dir)
-    t0 = time.time()
-    shell(schema, int(os.environ.get('TPCH_SE_LOAD_TIMEOUT', '5400')))
-    LOAD_SECONDS.append(round(time.time() - t0, 1))
+    LOADS.append(load_schema(data_dir))
+    LOAD_SECONDS.append(round(LOADS[-1]['seconds'], 1))
     print('  load: %.1f s' % LOAD_SECONDS[-1], flush=True)
     counts = {}
     # count(*) scans the whole table: 120 s is plenty at SF1, not for lineitem's 600 M rows at
@@ -302,6 +379,8 @@ def run(out_dir, data_dir=c.DATA, queries=None, timeout=1200):
             res['blocked'] = 'the loaded tables are not SF%g: %s' % (c.SCALE, bad)
         res['load_seconds'] = LOAD_SECONDS[-1]
         res['count_seconds'] = dict(COUNT_SECONDS)
+        res['load'] = LOADS[0]
+        res['reloads'] = LOADS[1:]   # after a crash
     if 'blocked' not in res:
         times = sorted(shell('select count(*) from region;', 60)[2] for _ in range(3))
         res['client_overhead_ms'] = int(times[1] * 1000)   # JDBC client start and a trivial query
