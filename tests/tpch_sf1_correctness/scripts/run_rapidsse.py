@@ -108,7 +108,10 @@ LOADS = []          # the steps of every schema load, timed one by one (see load
 #   before  as schema.sql has it: every index is created on the empty table, then the load
 #           updates all of them row by row, then compactidx
 #   after   the table is created and loaded first, then its indexes are created on the
-#           loaded rows, then compactidx
+#           loaded rows, then compactidx. Replicated tables (loadReplicated: region, nation)
+#           keep their indexes before the load: an index created on a replicated table after
+#           its load makes index joins from it return every row once per partition (SF1, 2
+#           partitions: Q02, Q05, Q07, Q10, Q20 doubled, with the same plans as before)
 #   none    no index and no compactidx at all (DuckDB's load builds none either)
 LOAD_INDEXES = os.environ.get('TPCH_SE_LOAD_INDEXES', 'before')
 # TPCH_SE_LOAD_STEPS=0: the whole schema in one client call, as before (one number only)
@@ -136,8 +139,10 @@ def schema_steps(text, indexes=LOAD_INDEXES):
     if indexes not in ('after', 'none'):
         raise SystemExit('TPCH_SE_LOAD_INDEXES must be before, after or none, not %r' % indexes)
     order = ['create table', 'load'] + (['create index', 'compactidx'] if indexes == 'after' else [])
+    replicated = {t for t, k, s in steps if k == 'load' and s.lower().startswith('loadreplicated')}
     tables = list(dict.fromkeys(t for t, _, _ in steps))
-    return [st for t in tables for k in order for st in steps if st[0] == t and st[1] == k]
+    return [st for t in tables for st in ([x for x in steps if x[0] == t] if indexes == 'after' and t in replicated
+                                          else [x for k in order for x in steps if x[0] == t and x[1] == k])]
 
 
 def load_schema(data_dir):
