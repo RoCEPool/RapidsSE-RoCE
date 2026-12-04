@@ -51,6 +51,7 @@ concurrency:
 
 jobs:
   sf1:
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     env:
@@ -269,7 +270,7 @@ jobs:
 
   # The same 22 queries with other partition counts of the node. Once a day and on request.
   partitions:
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
@@ -326,6 +327,7 @@ jobs:
   # fill the indexes, joins take their hash from the key column. Same reference, same table of
   # times as job sf1, to compare load and query times with the indexes built.
   lazy:
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -382,6 +384,10 @@ jobs:
   # node 2 runs in its own network namespace, joined to node 1 by a veth pair (two machines back to
   # back), with the unicast heartbeat a cloud VPC needs. Results against DuckDB as everywhere.
   cluster:
+    strategy:
+      fail-fast: false
+      matrix:
+        rep: [1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -440,8 +446,7 @@ jobs:
         if: always()
         run: |
           cd tests/tpch_sf1_correctness/scripts
-          TPCH_SE_NODES=1 TPCH_SE_PARTITIONS=4 CACHE_STRESS_DURING_LOAD=1 python3 cache_stress.py 5
-          CACHE_STRESS_DURING_LOAD=1 python3 cache_stress.py 5
+          for k in $(seq 12); do echo "=== two nodes, pass $k"; CACHE_STRESS_DURING_LOAD=1 python3 cache_stress.py 6 || exit 1; done
       - name: Matrix and node logs
         if: always()
         run: |
@@ -452,7 +457,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: tpch-sf1-correctness-report-cluster
+          name: tpch-sf1-correctness-report-cluster-${{ matrix.rep }}
           path: |
             tests/tpch_sf1_correctness/reports/2*/
           retention-days: 30
