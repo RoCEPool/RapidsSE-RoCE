@@ -33,6 +33,10 @@ namespace STORE
 
 			bool m_bTreeDebug; // currently debugging
 
+			// Lazy index (SE_INDEX_LAZY=1): the rows of the table partition that are not in
+			// the tree; -1 when the tree holds every row. See vReady.
+			i8 m_nDeferred;
+
 			// must be last
 			Footer m_xFooter;
 
@@ -132,7 +136,16 @@ namespace STORE
 			PayStr *pAllotPayStr(Stz *szStz);
 
 			i8 nBufferCount(void);
-			i8 nEntriesNow(void) { return m_nTreeInsertCnt - m_nTreeDeleteCnt; }
+			i8 nEntriesNow(void) { return m_nDeferred >= 0 ? m_nDeferred : m_nTreeInsertCnt - m_nTreeDeleteCnt; }
+			bool bDeferred(void) { return m_nDeferred >= 0; }
+			void vDeferRows(i8 nRows) { m_nDeferred = (m_nDeferred < 0 ? 0 : m_nDeferred) + nRows; }
+			void vDeferNone(void) { m_nDeferred = -1; }
+			i8   iTablePtnOfTree(void) { return m_i_TablePtn; }
+			// the tree holds every row of its table partition on return: fills it now if it was
+			// left empty by a lazy load (azWhy: who needs it, for the trace)
+			void vReady(const char* azWhy) { if (m_nDeferred >= 0) vMaterialise(azWhy); }
+			void vMaterialise(const char* azWhy);
+			static bool bLazy(void);
 
 			void vCompact(void);
 
@@ -229,6 +242,8 @@ namespace STORE
 
 			return m_pRootEntBuffer;
 		}
+		// the root as it is, without filling a lazy index (to tell one tree from another)
+		inline EntBuffer *pRootBufferAsIs(void) { return m_pRootEntBuffer; }
 
 	};
 

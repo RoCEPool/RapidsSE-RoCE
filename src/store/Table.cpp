@@ -835,6 +835,8 @@ void Table::vCompactIndex(Index* pIndex)
   
   for (i8 i_TablePtn = 0; i_TablePtn < AM::PTNMAP::nPtnsPerNode(); i_TablePtn++) {
     IndexTree *pIndexTree = pTablePtn(i_TablePtn)->pIndexTree(pIndex->iIndexNo());
+    if (pIndexTree->bDeferred())
+      continue;                   // a lazy index: nothing in the tree to compact
     pIndexTree->vCompact();
   }
 }
