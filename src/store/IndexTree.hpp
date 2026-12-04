@@ -33,6 +33,12 @@ namespace STORE
 
 			bool m_bTreeDebug; // currently debugging
 
+			// A deferred index (RAPIDSSE_DEFER_INDEXES): the inserts of a load
+			// leave it empty; it is built from its table partition when it is
+			// first used (TablePtn::pIndexTree), except by a hash join that scans
+			// the joined table's key column, which needs no index at all.
+			volatile bool m_bDeferred;
+
 			// must be last
 			Footer m_xFooter;
 
@@ -133,6 +139,15 @@ namespace STORE
 
 			i8 nBufferCount(void);
 			i8 nEntriesNow(void) { return m_nTreeInsertCnt - m_nTreeDeleteCnt; }
+
+			// still to be built (a deferred index not used yet)
+			bool bDeferred(void) { return __atomic_load_n(&m_bDeferred, __ATOMIC_ACQUIRE); }
+			void vDeferredBuilt(void) { __atomic_store_n(&m_bDeferred, false, __ATOMIC_RELEASE); }
+			// the index is named in RAPIDSSE_DEFER_INDEXES (comma separated, any case)
+			static bool bDeferName(Stz* szIndexNm);
+			// rows per key of the column of a one-column integer index, from the
+			// table partition's cached cells (-1: cannot)
+			static i8 nColumnFanOut(TablePtn* pTablePtn, IndexDef* pIndexDef);
 
 			void vCompact(void);
 

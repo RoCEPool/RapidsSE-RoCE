@@ -14,6 +14,9 @@ namespace STORE { void vColCacheCatalogueChanged(void); }
 #include "Op.hpp"
 #include "Stage.hpp"
 #include "Stream.hpp"
+#include "StatementCache.hpp"
+#include <map>
+#include <mutex>
 #include "Ent.hpp"
 #include "Key.hpp"
 
@@ -235,7 +238,28 @@ i8 Index::nEstKeyFanOut(void)
   if (! pTablePtn)
     return 1;
 
-  IndexTree* pIndexTree = pTablePtn->pIndexTree(m_iIndexNo);
+  // a deferred index not built: the rows per key from the cached column cells
+  // (all of the partition's rows, not the first entries in key order), rather
+  // than build the index at plan time
+  IndexTree* pIndexTree = pTablePtn->pIndexTreeNoBuild(m_iIndexNo);
+  if (pIndexTree && pIndexTree->bDeferred()) {
+    static std::mutex oLock;
+    static std::map<std::pair<Index*, i8>, i8> oKnown;   // (index, data epoch) -> fan-out
+    std::pair<Index*, i8> xKey(this, STORE::iColCacheDataEpoch());
+    {
+      std::lock_guard<std::mutex> oGuard(oLock);
+      auto it = oKnown.find(xKey);
+      if (it != oKnown.end())
+        return it->second;
+    }
+    i8 n = IndexTree::nColumnFanOut(pTablePtn, m_pIndexDef);
+    if (n > 0) {
+      std::lock_guard<std::mutex> oGuard(oLock);
+      oKnown[xKey] = n;
+      return n;
+    }
+  }
+  pIndexTree = pTablePtn->pIndexTree(m_iIndexNo);
   if (! pIndexTree)
     return 1;
 

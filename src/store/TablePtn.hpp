@@ -51,7 +51,9 @@ namespace STORE
     i8   nBuffers(void);
     void vDump(void);
     BufferId oExtractBufferId(void* pItemAddr);
-    IndexTree* pIndexTree(i8 iIndexNo);
+    IndexTree* pIndexTree(i8 iIndexNo);          // a deferred index is built here first
+    IndexTree* pIndexTreeNoBuild(i8 iIndexNo);   // as it is (a deferred one may be empty)
+    void vBuildDeferred(IndexTree* pIndexTree);  // build a deferred index of this partition
     IndexTreeVec* pIndexTreeVec(void);
     void vInsertIndexEntries(CrwBuffer* pCrwBuffer);
     bool bPopulateIndex(i8 iIndexNo);

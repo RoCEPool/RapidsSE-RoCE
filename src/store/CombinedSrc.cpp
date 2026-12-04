@@ -583,8 +583,11 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
 
         // - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
         // initialize with key kind
+        char* azJoinInit;             // the join's initialisation (vHashJoinLazyFind)
+        azJoinInit = nullptr;         // (no initialiser: a case label follows)
         if (pOpSketch->m_pIndexDef->eKeyKind() == KE_INT) {
           char* azInit = m_azCodeCrs;
+          azJoinInit = azInit;
           vAppendCodeFragment(pOpSketch, "vIndexJoinIntKey"_Stz, pOperatorFile);
           vJoinHashAttach(pOpSketch, azInit);
         }
@@ -680,6 +683,7 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
           // - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
           // position the index (or build and probe a hash join)
           if (bHashJoinEligible(pStencil, iOpSketch, eCurrentHandler)) {
+            vHashJoinLazyFind(azJoinInit);
             vAppendCodeHashJoin(pOpSketch, pOperatorFile);
             vsHashJoinStages.push_back(pStencil->szStageNm()->azChar());
           }
@@ -1213,6 +1217,24 @@ void CombinedSrc::vJoinHashAttach(OpSketch* pOpSketch, char* azInit)
     return;
   std::string sCall = "    vExtern_JoinHashAttach(" + std::string(azInfo, azComma - azInfo) + ");\n";
   vInsertText(azEol + 1, sCall.c_str());
+}
+
+// A hash join finds its index without building it when it is a deferred
+// index (IndexTree.cpp, vExtern_IndexFindLazy): it scans the joined table's
+// key column instead. The call in the join's initialisation (from azInit) is
+// renamed in place, padded to the same length.
+void CombinedSrc::vHashJoinLazyFind(char* azInit)
+{
+  _precondition_(_ADDRESS_,_MAGIC_,CN_COMBINEDSRC,_FOOTER_);
+
+  if (! azInit)
+    return;
+  static const char szFrom[] = "aDynamicT->m_fp_vExtern_IndexFind(";
+  static const char szTo[]   = "            vExtern_IndexFindLazy(";
+  static_assert(sizeof(szFrom) == sizeof(szTo), "same length");
+  char* azFind = strstr(azInit, szFrom);
+  if (azFind && azFind < m_azCodeCrs)
+    memcpy(azFind, szTo, sizeof(szTo) - 1);
 }
 
 // A scan of a replicated table whose stream meets no inner join to a

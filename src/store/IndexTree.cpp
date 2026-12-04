@@ -127,9 +127,77 @@ IndexTree::IndexTree(Index* pIndex, IndexDef* pIndexDef, i8 i_TablePtn)
 
   m_bTreeDebug = false;
 
+  m_bDeferred = pIndex && bDeferName(pIndex->szIndexNm());
+
   _checkInitialised_(CN_INDEXTREE);
   
   _postcondition_(_ADDRESS_,_MAGIC_,CN_INDEXTREE,_FOOTER_);
+}
+
+/*----------------------------------------------------------------------------*/
+/* the rows per key of an integer key column of a table partition, from the   */
+/* cached cells of its buffers (a deferred index, at plan time: in place of a  */
+/* walk of the index); -1 when the column cannot be read so                   */
+/*----------------------------------------------------------------------------*/
+i8 IndexTree::nColumnFanOut(TablePtn* pTablePtn, IndexDef* pIndexDef)
+{
+  if (! pTablePtn || ! pIndexDef || pIndexDef->nColumns() != 1 || pIndexDef->eKeyKind() != KE_INT ||
+      ! pTablePtn->pCrwTablePtn())
+    return -1;
+  Column* pKey = pTablePtn->pTable()->pStreamDef()->pFindColumn(pIndexDef->pGetColumn(0)->szColNm());
+  if (! pKey)
+    return -1;
+  i8 iCol = pKey->iColumnNo();
+  std::vector<i8> aiKeys;
+  bool bOk = pTablePtn->pCrwTablePtn()->bForEachCrwBuffer([&](CrwBuffer* pCrwBuffer) {
+    i8 nHeads = pCrwBuffer->pRowTray()->pNub()->nHeads();
+    if (nHeads <= 0)
+      return true;
+    void* pPin = nullptr;
+    const i8* aiCells = aColCacheColumn(pCrwBuffer, iCol, &pPin);
+    if (! aiCells)
+      return false;
+    for (i8 i = 0; i < nHeads; i++)
+      if (aiCells[i] != C_DATUM_NULL)
+        aiKeys.push_back(aiCells[i]);
+    vColCacheUnpin(pPin);
+    return true;
+  });
+  if (! bOk)
+    return -1;
+  if (aiKeys.empty())
+    return 1;
+  std::sort(aiKeys.begin(), aiKeys.end());
+  i8 nKeys = 1;
+  for (size_t i = 1; i < aiKeys.size(); i++)
+    nKeys += aiKeys[i] != aiKeys[i - 1];
+  return ((i8) aiKeys.size() + nKeys - 1) / nKeys;
+}
+
+/*----------------------------------------------------------------------------*/
+/* a deferred index: named in RAPIDSSE_DEFER_INDEXES                          */
+/*----------------------------------------------------------------------------*/
+bool IndexTree::bDeferName(Stz* szIndexNm)
+{
+  const char* szList = getenv("RAPIDSSE_DEFER_INDEXES");
+  if (! szList || ! *szList || ! szIndexNm)
+    return false;
+  std::string sNm = (const char*) szIndexNm->azChar();
+  for (char& c : sNm) c = (char) toupper((unsigned char) c);
+  std::string sList = szList;
+  for (char& c : sList) c = (char) toupper((unsigned char) c);
+  size_t i = 0;
+  while (i <= sList.size()) {
+    size_t j = sList.find(',', i);
+    if (j == std::string::npos) j = sList.size();
+    std::string sItem = sList.substr(i, j - i);
+    while (! sItem.empty() && sItem.front() == ' ') sItem.erase(0, 1);
+    while (! sItem.empty() && sItem.back() == ' ') sItem.pop_back();
+    if (sItem == sNm)
+      return true;
+    i = j + 1;
+  }
+  return false;
 }
 
 /*----------------------------------------------------------------------------*/
@@ -313,7 +381,20 @@ extern "C" void vExtern_IndexNew(void* aDynamic, i8 nNumCols, ColumnInfo* pColum
 	vExtern_GbyHashFree(&pDynamicT->m_xIndexInfoPL[0]);
 }
 
+static void vIndexFind(void* aIndexInfo, char* aTableName, char* aIndexName, bool bBuild);
+
 extern "C" void vExtern_IndexFind(void* aIndexInfo, char* aTableName, char* aIndexName) {
+	vIndexFind(aIndexInfo, aTableName, aIndexName, true);
+}
+
+// The index of a hash join (CombinedSrc::vHashJoinLazyFind): a deferred index
+// is left as it is, the join scanning the joined table's key column instead;
+// iExtern_HashJoinMode builds it only when that scan cannot be done.
+extern "C" void vExtern_IndexFindLazy(void* aIndexInfo, char* aTableName, char* aIndexName) {
+	vIndexFind(aIndexInfo, aTableName, aIndexName, false);
+}
+
+static void vIndexFind(void* aIndexInfo, char* aTableName, char* aIndexName, bool bBuild) {
 
 	LglPtn tLglPtn;
 	IndexInfo* pIndexInfo = (IndexInfo*)aIndexInfo;
@@ -342,7 +423,7 @@ extern "C" void vExtern_IndexFind(void* aIndexInfo, char* aTableName, char* aInd
 	TablePtn* pTablePtn = pTable->pTablePtn(i_TablePtn);
 
 	i8 iIndexNo = pIndex->iIndexNo();
-	pIndexInfo->m_aIndexTree = pTablePtn->pIndexTree(iIndexNo);
+	pIndexInfo->m_aIndexTree = bBuild ? pTablePtn->pIndexTree(iIndexNo) : pTablePtn->pIndexTreeNoBuild(iIndexNo);
 	pIndexInfo->m_aTable = pTablePtn;   // a hash join scans its buffers
 }
 
@@ -2094,7 +2175,9 @@ static bool bHashJoinScanPrepare(IndexInfo* pIndexInfo, HashJoin* pHash)
     nRows += nHeads;
     return true;
   });
-  if (! bOk || nRows != pIndexTree->nEntriesNow()) {
+  // (a deferred index has no entries yet: the cached cells exist only for
+  // buffers with no deleted rows, so the rows read are the table's rows)
+  if (! bOk || (! pIndexTree->bDeferred() && nRows != pIndexTree->nEntriesNow())) {
     for (const HashJoin::ScanBuf& x : pHash->vScan)
       vColCacheUnpin(x.pPin);
     pHash->vScan.clear();
@@ -2238,6 +2321,33 @@ extern "C" i8 iExtern_HashJoinMode(void* aIndexInfo, i8 iFlags)
   if (! pHash || pHash->nRows == 0)
     return 0;
   IndexTree* pIndexTree = (IndexTree*) pIndexInfo->m_aIndexTree;
+  // A deferred index not built: the scan of the key column, as DuckDB probes
+  // (no walk or replay without the index); the index is built only when the
+  // scan cannot be done, and the join goes on as with any index.
+  if (pIndexTree->bDeferred()) {
+    if (! (iFlags & 16) && bHashJoinScanPrepare(pIndexInfo, pHash)) {
+      if (! pHash->bBuilt)
+        pHash->vBuild();
+      u8 nBits = 64;
+      while (nBits < (u8) pHash->nUsed * 16)
+        nBits <<= 1;
+      pHash->auBloom.assign(nBits / 64, 0);
+      for (const HashJoin::Slot& x : pHash->axSlot)
+        if (x.aFirst) {
+          u8 u = HashJoin::uHash(x.iKey);
+          pHash->auBloom[(u & (nBits - 1)) >> 6] |= 1ull << (u & 63);
+          u8 v = u >> 32;
+          pHash->auBloom[(v & (nBits - 1)) >> 6] |= 1ull << (v & 63);
+        }
+      pIndexInfo->m_auHjBloom = pHash->auBloom.data();
+      pIndexInfo->m_uHjBloomMask = nBits - 1;
+      if (iFlags & 8)
+        vTrace("hash join: %lld rows stored, deferred index: scan of %lld buffers\n"_Stz,
+               (long long) pHash->nRows, (long long) pHash->vScan.size());
+      return 3;
+    }
+    ((TablePtn*) pIndexInfo->m_aTable)->vBuildDeferred(pIndexTree);
+  }
   i8 nEntries = pIndexTree->nEntriesNow();
   bool bWalk = (iFlags & 1) ||
                (! (iFlags & 2) &&
@@ -2282,6 +2392,11 @@ extern "C" i8 iExtern_HashJoinEntries(void* aIndexInfo)
   IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
   IndexTree* pIndexTree = (IndexTree*) pIndexInfo->m_aIndexTree;
   i8 n = pIndexTree ? pIndexTree->nEntriesNow() : 0;
+  // a deferred index not built: no row may go straight to it (the generated
+  // code sends the first rows of a join to the index while m_iHjSeen * 1000
+  // is below this): every row is stored and the join probes by scanning
+  if (pIndexTree && pIndexTree->bDeferred())
+    return -1;
   return n > 0 ? n : 1;
 }
 
@@ -2439,7 +2554,7 @@ extern "C" void vExtern_JoinHashAttach(void* aIndexInfo)
   IndexTree* pIndexTree = (IndexTree*) pIndexInfo->m_aIndexTree;
   IndexDef* pIndexDef = (IndexDef*) pIndexInfo->m_aIndexDef;
   if (! pIndexTree || ! pIndexDef || pIndexDef->eKeyKind() != KE_INT || pIndexDef->nColumns() != 1 ||
-      pIndexInfo->m_aJoinHash)
+      pIndexInfo->m_aJoinHash || pIndexTree->bDeferred())
     return;
   std::shared_ptr<JoinHash> pHash;
   {
@@ -2747,8 +2862,9 @@ namespace {
       LglPtn tLglPtn;
       tLglPtn = t;
       TablePtn* pTablePtn = pTable->pTablePtn(pTable->iPtnNoToTablePtn(tLglPtn));
-      IndexTree* pTree = pTablePtn ? pTablePtn->pIndexTree(iIndexNo) : nullptr;
-      if (! pTree)
+      // (a deferred index not built: no directory, rather than build it at plan time)
+      IndexTree* pTree = pTablePtn ? pTablePtn->pIndexTreeNoBuild(iIndexNo) : nullptr;
+      if (! pTree || pTree->bDeferred())
         return p;
       apTree.push_back(pTree);
     }
@@ -2930,8 +3046,9 @@ namespace STORE {
         LglPtn tLglPtn;
         tLglPtn = t;
         TablePtn* pTablePtn = pTable->pTablePtn(pTable->iPtnNoToTablePtn(tLglPtn));
-        IndexTree* pTree = pTablePtn ? pTablePtn->pIndexTree(pIndex->iIndexNo()) : nullptr;
-        if (! pTree) { bAll = false; break; }
+        // (a deferred index not built: unknown, rather than build it at plan time)
+        IndexTree* pTree = pTablePtn ? pTablePtn->pIndexTreeNoBuild(pIndex->iIndexNo()) : nullptr;
+        if (! pTree || pTree->bDeferred()) { bAll = false; break; }
         void* aBuf = nullptr;
         for (void* aEnt = aExtern_IndexTreeBegin(pTree, &aBuf); aEnt; aEnt = aExtern_EntBufferNextEntry(&aBuf, aEnt)) {
           i8 iKey = ((Ent_int*) aEnt)->m_iIntElm0;

@@ -19,6 +19,10 @@
 #include "TablePtn.hpp"
 #include "Table.hpp"
 #include "CrwTablePtn.hpp"
+#include "Index.hpp"
+#include <mutex>
+#include <time.h>
+#include <execinfo.h>
 
 /*----------------------------------------------------------------------------*/
 /*-- LifeCycle ---------------------------------------------------------------*/
@@ -306,6 +310,19 @@ IndexTree *TablePtn::pIndexTree(i8 iIndexNo)
 {
   _precondition_(_ADDRESS_, _MAGIC_, CN_TABLEPTN, _FOOTER_);
 
+  IndexTree* pIndexTree = pIndexTreeNoBuild(iIndexNo);
+  if (pIndexTree && pIndexTree->bDeferred())
+    vBuildDeferred(pIndexTree);
+  return pIndexTree;
+}
+
+/*----------------------------------------------------------------------------*/
+/* get IndexTree, a deferred one left as it is                                */
+/*----------------------------------------------------------------------------*/
+IndexTree *TablePtn::pIndexTreeNoBuild(i8 iIndexNo)
+{
+  _precondition_(_ADDRESS_, _MAGIC_, CN_TABLEPTN, _FOOTER_);
+
   IndexTree* pIndexTree = nullptr;
   i8 nIndexes = m_pIndexTreeVec->nItems();
 
@@ -317,6 +334,38 @@ IndexTree *TablePtn::pIndexTree(i8 iIndexNo)
   }
 
   return pIndexTree;
+}
+
+/*----------------------------------------------------------------------------*/
+/* build a deferred index of this partition from its rows, once: the first    */
+/* use that needs the index waits for it (one lock per index tree)            */
+/*----------------------------------------------------------------------------*/
+void TablePtn::vBuildDeferred(IndexTree* pIndexTree)
+{
+  _precondition_(_ADDRESS_, _MAGIC_, CN_TABLEPTN, _FOOTER_);
+
+  static std::mutex aoLock[64];
+  std::mutex& rLock = aoLock[((u8) (uintptr_t) pIndexTree >> 6) & 63];
+  std::lock_guard<std::mutex> oGuard(rLock);
+  if (! pIndexTree->bDeferred())
+    return;
+  struct timespec t0, t1;
+  clock_gettime(CLOCK_MONOTONIC, &t0);
+  if (getenv("RAPIDSSE_DEFER_TRACE")) {          // who needs the index (addresses: addr2line)
+    void* apFrame[24];
+    int n = backtrace(apFrame, 24);
+    fprintf(stderr, "deferred index %s: built for\n", (const char*) pIndexTree->pIndex()->szIndexNm()->azChar());
+    backtrace_symbols_fd(apFrame, n, 2);
+  }
+  if (m_eKind == CN_CRWTABLEPTN)
+    m_pCrwTablePtn->bPopulateIndexTree(pIndexTree);
+  pIndexTree->vDeferredBuilt();
+  clock_gettime(CLOCK_MONOTONIC, &t1);
+  fprintf(stderr, "deferred index %s of %s built on first use: %lld entries, %.3f s\n",
+          (const char*) pIndexTree->pIndex()->szIndexNm()->azChar(),
+          (const char*) m_pTable->szTableNm()->azChar(),
+          (long long) pIndexTree->nEntriesNow(),
+          (double) (t1.tv_sec - t0.tv_sec) + (double) (t1.tv_nsec - t0.tv_nsec) / 1e9);
 }
 
 /*----------------------------------------------------------------------------*/
@@ -344,6 +393,10 @@ void TablePtn::vInsertIndexEntries(CrwBuffer *pCrwBuffer)
     // get index
     IndexTree* pIndexTree = m_pIndexTreeVec->pGet(i_Index);
 
+    // a deferred index is built from all the rows when first used
+    if (pIndexTree->bDeferred())
+      continue;
+
     // insert entries from EntBuffer into the index
     pIndexTree->vInsertEntries(pCrwBuffer);
   }
@@ -356,8 +409,12 @@ bool TablePtn::bPopulateIndex(i8 iIndexNo)
 {
   _precondition_(_ADDRESS_, _MAGIC_, CN_TABLEPTN, _FOOTER_);
 
-  IndexTree* pIndexTree = this->pIndexTree(iIndexNo);
+  IndexTree* pIndexTree = this->pIndexTreeNoBuild(iIndexNo);
   bool b;
+
+  // a deferred index stays empty: built from all the rows when first used
+  if (pIndexTree->bDeferred())
+    return true;
 
   switch (m_eKind) {
     case CN_CRWTABLEPTN:

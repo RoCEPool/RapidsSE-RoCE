@@ -834,7 +834,10 @@ void Table::vCompactIndex(Index* pIndex)
   _precondition_(_ADDRESS_,_MAGIC_,CN_TABLE,_FOOTER_);
   
   for (i8 i_TablePtn = 0; i_TablePtn < AM::PTNMAP::nPtnsPerNode(); i_TablePtn++) {
-    IndexTree *pIndexTree = pTablePtn(i_TablePtn)->pIndexTree(pIndex->iIndexNo());
+    // (a deferred index not built yet has nothing to compact)
+    IndexTree *pIndexTree = pTablePtn(i_TablePtn)->pIndexTreeNoBuild(pIndex->iIndexNo());
+    if (pIndexTree->bDeferred())
+      continue;
     pIndexTree->vCompact();
   }
 }

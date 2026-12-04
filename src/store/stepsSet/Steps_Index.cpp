@@ -137,9 +137,11 @@ void Step::vIndexCompactPtn(void)
   LglPtn tPtn  = m_pOp->tLglPtn();
   i8 i_TablePtn = pTable->iPtnNoToTablePtn(tPtn);
   
-  IndexTree *pIndexTree = pTable->pTablePtn(i_TablePtn)->pIndexTree(iIdxNo);
+  // (a deferred index not built yet has nothing to compact)
+  IndexTree *pIndexTree = pTable->pTablePtn(i_TablePtn)->pIndexTreeNoBuild(iIdxNo);
   
-  pIndexTree->vCompact();
+  if (! pIndexTree->bDeferred())
+    pIndexTree->vCompact();
 
   EXIT();
 }
@@ -602,7 +604,8 @@ void Step::vIndexVerifyPtn(void)
   LglPtn tPtn  = m_pOp->tLglPtn();
   i8 i_TablePtn = pTable->iPtnNoToTablePtn(tPtn);
 
-  IndexTree *pIndexTree = pTable->pTablePtn(i_TablePtn)->pIndexTree(iIdxNo);
+  // (a deferred index not built yet is empty: nothing to verify)
+  IndexTree *pIndexTree = pTable->pTablePtn(i_TablePtn)->pIndexTreeNoBuild(iIdxNo);
   
   EntBuffer *pIndexRootBuffer = pIndexTree->pRootBuffer();
 
