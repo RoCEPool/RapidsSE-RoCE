@@ -1,0 +1,174 @@
+/*----------------------------------------------------------------------------*/
+/* opTaskCoordination.test -- how the tasks of a pipeline are started and fed */
+/*----------------------------------------------------------------------------*/
+
+// The operator tasks of a pipeline are created when it begins on a node and
+// scheduled when it executes; a next phase (execute, end) that reaches a
+// participant before its task has hibernated is scheduled by that task as it
+// hibernates (src/store/DeferredOpTasks.hpp); a job for this very node is handed
+// over in process instead of through the node's own socket ([job].sendLocal?);
+// an operator waiting for an operand of its own stream runs on the thread that
+// produced it (Scheduler::bTask_RunInline); an idle thread watches the ready
+// queue shortly before it sleeps. None of this may change a result, lose a
+// pipeline or leave one behind: joins and aggregates over several stages, a
+// correlated and an IN subquery, an empty result, the shortest pipeline, and a
+// query that fails while it executes followed by queries that must still run.
+// Each query also with /optimiser_off_deferred_op_start (tasks scheduled at
+// begin, phases polled for, as before). The other switches are per node:
+// run this file also with SE_INLINE_RUN=0, SE_LOCAL_JOB_SEND=0,
+// SE_IDLE_SPIN_USEC=0 and SE_TCP_NODELAY=0 in the node's environment.
+
+create table ${testName2}_region (
+  R_REGIONKEY INTEGER      NOT NULL,
+  R_NAME      VARCHAR(25)  NOT NULL,
+  R_COMMENT   VARCHAR(152) NOT NULL
+);
+success
+
+create index ${testName2}_ixr on ${testName2}_region (R_REGIONKEY);
+success
+
+load ${testName2}_region "../DATA/TPCH/region.tbl" <field_delimiter> = "|";
+success
+
+create table ${testName2}_nation (
+  N_NATIONKEY INTEGER      NOT NULL,
+  N_NAME      VARCHAR(25)  NOT NULL,
+  N_REGIONKEY INTEGER      NOT NULL,
+  N_COMMENT   VARCHAR(152) NOT NULL
+);
+success
+
+create index ${testName2}_ixn on ${testName2}_nation (N_NATIONKEY);
+success
+
+create index ${testName2}_ixnr on ${testName2}_nation (N_REGIONKEY);
+success
+
+load ${testName2}_nation "../DATA/TPCH/nation.tbl" <field_delimiter> = "|";
+success
+
+select r_name, count(*), sum(n_nationkey) from ${testName2}_nation, ${testName2}_region where n_regionkey = r_regionkey group by r_name order by r_name;
+ordered rows: ('AFRICA', 5, 50)
+              ('AMERICA', 5, 47)
+              ('ASIA', 5, 68)
+              ('EUROPE', 5, 77)
+              ('MIDDLE EAST', 5, 58)
+
+/optimiser_off_deferred_op_start
+select r_name, count(*), sum(n_nationkey) from ${testName2}_nation, ${testName2}_region where n_regionkey = r_regionkey group by r_name order by r_name;
+ordered rows: ('AFRICA', 5, 50)
+              ('AMERICA', 5, 47)
+              ('ASIA', 5, 68)
+              ('EUROPE', 5, 77)
+              ('MIDDLE EAST', 5, 58)
+
+select count(*) from ${testName2}_nation a, ${testName2}_nation b where a.n_regionkey = b.n_regionkey and a.n_nationkey < b.n_nationkey;
+rows: (50)
+
+/optimiser_off_deferred_op_start
+select count(*) from ${testName2}_nation a, ${testName2}_nation b where a.n_regionkey = b.n_regionkey and a.n_nationkey < b.n_nationkey;
+rows: (50)
+
+select count(*) from ${testName2}_nation where n_regionkey in (select n_regionkey from ${testName2}_nation group by n_regionkey having sum(n_nationkey) > 60);
+rows: (10)
+
+/optimiser_off_deferred_op_start
+select count(*) from ${testName2}_nation where n_regionkey in (select n_regionkey from ${testName2}_nation group by n_regionkey having sum(n_nationkey) > 60);
+rows: (10)
+
+select r_name from ${testName2}_region where r_regionkey + 18 < (select max(n_nationkey) from ${testName2}_nation where n_regionkey = r_regionkey) order by r_name;
+ordered rows: ('AMERICA')
+              ('ASIA')
+              ('EUROPE')
+
+/optimiser_off_deferred_op_start
+select r_name from ${testName2}_region where r_regionkey + 18 < (select max(n_nationkey) from ${testName2}_nation where n_regionkey = r_regionkey) order by r_name;
+ordered rows: ('AMERICA')
+              ('ASIA')
+              ('EUROPE')
+
+select n_name from ${testName2}_nation, ${testName2}_region where n_regionkey = r_regionkey and r_name = 'ANTARCTICA';
+rows: 0
+
+/optimiser_off_deferred_op_start
+select n_name from ${testName2}_nation, ${testName2}_region where n_regionkey = r_regionkey and r_name = 'ANTARCTICA';
+rows: 0
+
+select count(*) from ${testName2}_region;
+rows: (5)
+
+/optimiser_off_deferred_op_start
+select count(*) from ${testName2}_region;
+rows: (5)
+
+// a pipeline that fails while it executes: its parked and waiting tasks must go,
+// and the next pipelines must run
+
+select 99999999999999.99 * 99999999999999.99 from ${testName2}_region where r_regionkey = 0;
+failure contains: 'overflow'
+
+select r_name, count(*), sum(n_nationkey) from ${testName2}_nation, ${testName2}_region where n_regionkey = r_regionkey group by r_name order by r_name;
+ordered rows: ('AFRICA', 5, 50)
+              ('AMERICA', 5, 47)
+              ('ASIA', 5, 68)
+              ('EUROPE', 5, 77)
+              ('MIDDLE EAST', 5, 58)
+
+/optimiser_off_deferred_op_start
+select 99999999999999.99 * 99999999999999.99 from ${testName2}_region where r_regionkey = 0;
+failure contains: 'overflow'
+
+/optimiser_off_deferred_op_start
+select count(*) from ${testName2}_nation a, ${testName2}_nation b where a.n_regionkey = b.n_regionkey and a.n_nationkey < b.n_nationkey;
+rows: (50)
+
+// many short pipelines one after the other
+
+select count(*) from ${testName2}_nation where n_regionkey = 0;
+rows: (5)
+
+/optimiser_off_deferred_op_start
+select count(*) from ${testName2}_nation where n_regionkey = 1;
+rows: (5)
+
+select count(*) from ${testName2}_nation where n_regionkey = 2;
+rows: (5)
+
+/optimiser_off_deferred_op_start
+select count(*) from ${testName2}_nation where n_regionkey = 3;
+rows: (5)
+
+select count(*) from ${testName2}_nation where n_regionkey = 4;
+rows: (5)
+
+/optimiser_off_deferred_op_start
+select count(*) from ${testName2}_nation where n_regionkey = 0;
+rows: (5)
+
+select count(*) from ${testName2}_nation where n_regionkey = 1;
+rows: (5)
+
+/optimiser_off_deferred_op_start
+select count(*) from ${testName2}_nation where n_regionkey = 2;
+rows: (5)
+
+select count(*) from ${testName2}_nation where n_regionkey = 3;
+rows: (5)
+
+/optimiser_off_deferred_op_start
+select count(*) from ${testName2}_nation where n_regionkey = 4;
+rows: (5)
+
+select count(*) from ${testName2}_nation where n_regionkey = 0;
+rows: (5)
+
+/optimiser_off_deferred_op_start
+select count(*) from ${testName2}_nation where n_regionkey = 1;
+rows: (5)
+
+drop table ${testName2}_nation;
+success
+
+drop table ${testName2}_region;
+success

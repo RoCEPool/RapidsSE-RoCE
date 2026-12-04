@@ -2,6 +2,7 @@
 /* Steps_Optimiser.cpp -- Optimiser step group                                */
 /*============================================================================*/
 
+#include "../../base/SchedStats.hpp"
 #include <time.h>
 #include "BASE.h"
 #include "Step.hpp"
@@ -181,6 +182,16 @@ void Step::vPhaseMark(const char* szPoint)
   JobId tId = pJob->tJobId();
   vTrace("[phase] %s J%04lld.%04lld %s %.3f\n"_Stz,
          AM::pGrid()->pThisNode()->szNodeNm(), tId.uNodeId(), tId.uJobNo(), (Stz*) szPoint, dMs);
+  // coordination counters of the node at this mark (base/SchedStats.hpp)
+  using namespace SCHEDSTATS;
+  vTrace("[sched] %s J%04lld.%04lld %s spawned %llu scheduled %llu woke_idle %llu queued %llu "
+         "bide %llu retire %llu yield %llu waitresume %llu sleep %llu thread_sleeps %llu "
+         "lock_collisions %llu lock_spins %llu yield_wait %llu yield_oploop %llu inline_runs %llu inline_marker %llu inline_move %llu inline_work %llu inline_handed %llu\n"_Stz,
+         AM::pGrid()->pThisNode()->szNodeNm(), tId.uNodeId(), tId.uJobNo(), (Stz*) szPoint,
+         nGet(SS_TASKS_SPAWNED), nGet(SS_TASKS_SCHEDULED), nGet(SS_HANDED_TO_IDLE), nGet(SS_APPENDED_READY),
+         nGet(SS_TR_BIDE_OPERAND) + nGet(SS_TR_BIDE_PAGEIN), nGet(SS_TR_RETIRE), nGet(SS_TR_YIELD),
+         nGet(SS_TR_WAIT_RESUME), nGet(SS_TR_SLEEP) + nGet(SS_TR_HIBERNATE), nGet(SS_THREAD_SLEEPS),
+         nGet(SS_LOCK_COLLISIONS), nGet(SS_LOCK_SPINS), nGet(SS_YIELD_WAIT), nGet(SS_YIELD_OPLOOP), nGet(SS_INLINE_RUNS), nGet(SS_INLINE_MARKER), nGet(SS_INLINE_MOVE), nGet(SS_INLINE_WORK), nGet(SS_INLINE_HANDED));
 }
 
 /*----------------------------------------------------------------------------*/

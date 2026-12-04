@@ -11,6 +11,9 @@
 
 //#include <pcap/pcap.h>
 #include <arpa/inet.h>
+#include <netinet/tcp.h>
+#include <vector>
+#include <cstring>
 //#include <netinet/in.h>
 
 Stz* C_LOOPBACK_IP  = "127.0.0.1"_Stz;
@@ -191,6 +194,26 @@ void Port::vRepair(Object* pObject)
 /*----------------------------------------------------------------------------*/
 
 /*----------------------------------------------------------------------------*/
+/* TCP_NODELAY on a connected socket: a message goes out as it is written.    */
+/* Messages are small and written in pieces (8-byte header, then the body);   */
+/* with Nagle's algorithm the second piece waited for the delayed ACK of the  */
+/* first, a stall of about 40 ms per message exchange (seen as 41-42 ms       */
+/* recvfrom waits per statement). SE_TCP_NODELAY=0 leaves Nagle on as before. */
+/*----------------------------------------------------------------------------*/
+static void vSetNoDelay(int iSocketFd)
+{
+  static int s_iOn = -1;
+  if (s_iOn < 0) {
+    const char* sz = getenv("SE_TCP_NODELAY");
+    s_iOn = (sz && '0' == sz[0]) ? 0 : 1;
+  }
+  if (s_iOn) {
+    int iOne = 1;
+    setsockopt(iSocketFd, IPPROTO_TCP, TCP_NODELAY, (void*) &iOne, sizeof(iOne));
+  }
+}
+
+/*----------------------------------------------------------------------------*/
 /* accept a socket connection request from a client                           */
 /*----------------------------------------------------------------------------*/
 bool Port::bAcceptClient(int& iSocketId, SysCall& roSysCall)
@@ -212,6 +235,7 @@ bool Port::bAcceptClient(int& iSocketId, SysCall& roSysCall)
     roSysCall.vError(errno);
     return false;
   }
+  vSetNoDelay(iSocketId);
 
   s256 sServerAddr;
   s256 sClientAddr;
@@ -395,6 +419,8 @@ bool Port::bConnectServer(Stz* sAddr, int iPort, SysCall& roSysCall)
     return false;
   }
   
+  vSetNoDelay(m_iSocketFd);
+
   if (AM::bAttached()) AM::pResources()->vIncSocketOpen();
   
   roSysCall.vSuccess();
@@ -822,6 +848,27 @@ Totup* Port::pWhyTot(void)
 
 
 /*----------------------------------------------------------------------------*/
+/* in-process loop-back of this thread (see Port.hpp)                         */
+/*----------------------------------------------------------------------------*/
+static thread_local bool               t_bLoopback = false;
+static thread_local std::vector<char>* t_pLoopBytes = nullptr;
+static thread_local size_t             t_iLoopRead = 0;
+
+void Port::vLoopbackBegin(void)
+{
+  if (! t_pLoopBytes)
+    t_pLoopBytes = new std::vector<char>();
+  t_pLoopBytes->clear();
+  t_iLoopRead = 0;
+  t_bLoopback = true;
+}
+
+void Port::vLoopbackEnd(void)
+{
+  t_bLoopback = false;
+}
+
+/*----------------------------------------------------------------------------*/
 /* recv n bytes from this socket into given buffer                            */
 /*----------------------------------------------------------------------------*/
 bool Port::bBytesRecv(void* aBytes, i8 nBytes, SysCall& roSysCall)
@@ -833,6 +880,17 @@ bool Port::bBytesRecv(void* aBytes, i8 nBytes, SysCall& roSysCall)
   char* pSoFar = (char*)aBytes;
   
   roSysCall.vClear();
+
+  if (t_bLoopback) {
+    if (t_iLoopRead + (size_t) nBytes > t_pLoopBytes->size()) {
+      roSysCall.vError(EIO);
+      return false;
+    }
+    memcpy(aBytes, t_pLoopBytes->data() + t_iLoopRead, (size_t) nBytes);
+    t_iLoopRead += (size_t) nBytes;
+    roSysCall.vSuccess();
+    return true;
+  }
   
   if (nBytes == 0) {
     vTrace("bRecvBytes() asked to recv 0 bytes\n"_Stz);
@@ -887,6 +945,12 @@ bool Port::bBytesSend(void* aBytes, i8 nBytes, SysCall& roSysCall)
   _precondition_(_MAGIC_,_FOOTER_);
   
   roSysCall.vClear();
+
+  if (t_bLoopback) {
+    t_pLoopBytes->insert(t_pLoopBytes->end(), (char*) aBytes, (char*) aBytes + nBytes);
+    roSysCall.vSuccess();
+    return true;
+  }
   
   if (nBytes == 0) {
     vTrace("sendto() sending 0 bytes\n"_Stz);

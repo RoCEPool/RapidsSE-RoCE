@@ -2,6 +2,7 @@
 /* Lock.cpp -- Shared Read / Exclusive Write Lock                             */
 /*============================================================================*/
 
+#include "SchedStats.hpp"
 #include <sched.h>
 #include "BASE.h"
 
@@ -542,6 +543,7 @@ bool Lock::bGrabWrite(void)
   }
   
   ++m_ixWriteCollisions;
+  SCHEDSTATS::vInc(SCHEDSTATS::SS_LOCK_COLLISIONS);
 #ifdef WITH_LOCK_TRACKING
   if (AM::SYSARGS::bLockTracking())
     ++AM::pLocks()->m_ixWriteCollisions[m_eLockKind];
@@ -589,7 +591,8 @@ void Lock::vGrabWrite(void)
   // a thread that is not running (more threads than CPUs). The loop read the
   // clock on every turn for a timer it never acted on: the clock was most of
   // what the spinning threads did in the TPC-H stack samples.
-  for (u8 nSpins = 1; ! Lock::iLockGrabWrite(&m_uLockWord); nSpins++) {
+  u8 nSpins = 1;
+  for (; ! Lock::iLockGrabWrite(&m_uLockWord); nSpins++) {
 #if defined(__x86_64__) || defined(__i386__)
     __asm__ __volatile__("pause" ::: "memory");   // and the lock word is read again
 #else
@@ -598,6 +601,7 @@ void Lock::vGrabWrite(void)
     if ((nSpins & 63) == 0)
       sched_yield();
   }
+  SCHEDSTATS::vInc(SCHEDSTATS::SS_LOCK_SPINS, nSpins);
   
   // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
   // write lock has been acquired

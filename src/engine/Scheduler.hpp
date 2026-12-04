@@ -41,6 +41,8 @@ namespace ENGINE
                                              Task* pActiviating2PcTask);
     static void vTaskCross_TriggerBidingOperand(Task* pTaskBidingOperand,
                                                 Task* pTriggeringTask);
+    static bool bTask_RunInline(Task* pTask, Task* pTriggeringTask);
+    static void vHint_OperandIsMarker(bool bIsMarker);   // of the operand about to trigger a biding task
     static void vTaskCross_TriggerBidingPageIn(Task* pTaskBidingPageIn,
                                                 Task* pTriggeringTask);
     static void vTaskCross_WakeSleepers(Task* pWakerTask);

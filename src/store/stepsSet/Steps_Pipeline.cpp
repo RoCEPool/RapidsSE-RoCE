@@ -3,6 +3,7 @@
 /*============================================================================*/
 
 #include "BASE.h"
+#include "DeferredOpTasks.hpp"
 #include "Step.hpp"
 #include "EnterExit.h"
 #include "StepAccum.hpp"
@@ -42,6 +43,7 @@ void Step::vAddSteps_Pipeline(void)
   vAddStep("Pipeline[].dump"_Stz,           &Step::vPipelineDump);
   vAddStep("Pipeline[].rootDeck@"_Stz,      &Step::vPipelineRootDeckFetch);
   vAddStep("Pipeline[].spawnOpTasks"_Stz,   &Step::vPipelineSpawnOpTasks);
+  vAddStep("Pipeline[].spawnOpTasksDeferred"_Stz, &Step::vPipelineSpawnOpTasksDeferred);
 }
 
 /*----------------------------------------------------------------------------*/
@@ -146,6 +148,33 @@ void Step::vPipelineSpawnOpTasks(void)
   }
     
   m_pLogicUnit->m_xpPipeline->vSpawnOpTasks();
+
+  EXIT();
+}
+
+/*----------------------------------------------------------------------------*/
+/* Pipeline[].spawnOpTasksDeferred -- create the tasks of the ops of the      */
+/* pipeline on this node, but park them until [job].releaseOpTasks (when the */
+/* pipeline executes): see DeferredOpTasks.hpp. Job tag                       */
+/* /optimiser_off_deferred_op_start schedules them now, as spawnOpTasks does. */
+/*----------------------------------------------------------------------------*/
+void Step::vPipelineSpawnOpTasksDeferred(void)
+{
+  ENTRY();
+
+  bool bDefer = DEFERRED_OP_TASKS::bEnabled() &&
+                ! pOuterJobOfTask()->bHasTag("<optimiser_off_deferred_op_start>"_Stz);
+
+  DEFERRED_OP_TASKS::vDeferring(bDefer);
+  try {
+    m_pLogicUnit->m_xpPipeline->vSpawnOpTasks();
+  }
+  catch (...) {
+    DEFERRED_OP_TASKS::vDeferring(false);
+    DEFERRED_OP_TASKS::nRelease(pOuterJobOfTask());
+    throw;
+  }
+  DEFERRED_OP_TASKS::vDeferring(false);
 
   EXIT();
 }

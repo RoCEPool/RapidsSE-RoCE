@@ -680,7 +680,8 @@ then
 /* _ptp beg */  // - - - - - - - - - - - - - -
 /* _ptp beg */  PipeSpec[]\clear Pipeline[].create
 /* _ptp beg */  // Pipeline[].dump
-/* _ptp beg */  Pipeline[].spawnOpTasks
+/* _ptp beg */  // tasks are parked until execute: see store/DeferredOpTasks.hpp
+/* _ptp beg */  Pipeline[].spawnOpTasksDeferred
 /* _ptp beg */
 /* _ptp beg */
 /* _ptp beg */  // - - - - - - - - - - - - - - - -  - -
@@ -701,6 +702,7 @@ then
 /* _ptp bgn */  "pipeline:ptpExecute" [job].entryPoint!
 /* _ptp bgn */  [job].tscParticipant
 /* _ptp bgn */  [job].addParticipant not if
+/* _ptp bgn */     [job].releaseOpTasks
 /* _ptp bgn */     [job]:retireAndExit
 /* _ptp bgn */  then
 /* _ptp bgn */  [job].assertParticipant
@@ -784,8 +786,13 @@ then
 /* _ptp exe */  // enqueue invoke-marker to start op
 /* _ptp exe */  //   to execute the pipeline job
 /* _ptp exe */  // - - - - - - - - - - - - - - - - -
+/* _ptp exe */  // the op tasks parked at begin run once this task waits in
+/* _ptp exe */  // deck:invoke (they find it waiting); without a wait (no ops
+/* _ptp exe */  // on this node) they are released right after it
+/* _ptp exe */  [job].releaseOpTasksOnWait
 /* _ptp exe */  Pipeline[].rootDeck@ to Deck[]
 /* _ptp exe */  deck:invoke
+/* _ptp exe */  [job].releaseOpTasks
 /* _ptp exe */  nullptr to Deck[]
 /* _ptp exe */
 /* ---- --- */  // !!! exd !!! exd !!! exd !!! exd !!! exd !!! exd !!! exd !!!
@@ -835,6 +842,7 @@ then
 /*----------------------------------------------------------------------------*/
 : pipeline:ptpEnd
   //"pipeline:ptpEnd" .
+  [job].releaseOpTasks
 
 /* ---- --- */  // >>> end >>> end >>> end >>> end >>> end >>> end >>> end >>>
 
@@ -895,6 +903,7 @@ then
 /*----------------------------------------------------------------------------*/
 : pipeline:ptpCancel
   //"pipeline:ptpCancel" .
+  [job].releaseOpTasks
 
 /* ---- --- */  // >>> can >>> can >>> can >>> can >>> can >>> can >>> can >>>
 

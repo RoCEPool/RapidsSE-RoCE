@@ -92,6 +92,13 @@ namespace BASE
     bool bBytesRecv(void* pBuffer, i8 nBytes, SysCall& SysCall);
     bool bBytesSend(void* pBuffer, i8 nBytes, SysCall& SysCall);
 
+    // In-process loop-back for this thread: between vLoopbackBegin and vLoopbackEnd
+    // bBytesSend appends to a memory buffer and bBytesRecv reads from it, no system
+    // call. Used to hand a job to this very node ([job].sendLocal?) through the same
+    // serialise / receive code as a job sent to another node.
+    static void vLoopbackBegin(void);
+    static void vLoopbackEnd(void);
+
   protected:
     Footer* aFooter(void);
   };

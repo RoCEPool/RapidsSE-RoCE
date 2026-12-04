@@ -2,6 +2,7 @@
 /* Steps_Task.cpp - task step group                                           */
 /*============================================================================*/
 
+#include "../../base/SchedStats.hpp"
 #include "BASE.h"
 #include "Step.hpp"
 #include "EnterExit.h"
@@ -521,6 +522,7 @@ void Step::vTaskWait(void)
 void Step::vTaskYield(void)
 {
   ENTRY();
+  SCHEDSTATS::vInc(SCHEDSTATS::SS_YIELD_WAIT);
     
   vGrabTaskLock((Stz*)__func__);
   vScheduleYield();
@@ -534,6 +536,7 @@ void Step::vTaskYield(void)
 void Step::vTaskYield_opLoop(void)
 {
   ENTRY();
+  SCHEDSTATS::vInc(SCHEDSTATS::SS_YIELD_OPLOOP);
     
   vGrabTaskLock((Stz*)__func__);
   RASSERT(bIsLocked());
@@ -541,6 +544,11 @@ void Step::vTaskYield_opLoop(void)
 
   EXIT();
 }
+
+
+
+
+
 
 /*============================================================================*/
 /* end                                                                        */

@@ -22,17 +22,21 @@
 /* >end ptp */  // find job to be ended in participating job list
 /* >end ptp */  [job].distId@ ListedJob[].findParticipant? if
 /* >end ptp */
-/* >end ptp */    // stall till job's previous phase (task) has completed
-/* >end ptp */    begin
-/* >end ptp */      ListedJob[].taskState@ TS_HIBERNATING !=
-/* >end ptp */    while
-/* >end ptp */      "job to be ended still has non-hibernating task" .
-/* >end ptp */      [task].yield
-/* >end ptp */    repeat
-/* >end ptp */    ListedJob[].cycleTaskLock
+/* >end ptp */    // schedule the next phase now, or when the task hibernates
+/* >end ptp */    // (see store/DeferredOpTasks.hpp); off: poll as before
+/* >end ptp */    ListedJob[].nextPhaseOrPend? not if
+/* >end ptp */      // stall till job's previous phase (task) has completed
+/* >end ptp */      begin
+/* >end ptp */        ListedJob[].taskState@ TS_HIBERNATING !=
+/* >end ptp */      while
+/* >end ptp */        "job to be ended still has non-hibernating task" .
+/* >end ptp */        [task].yield
+/* >end ptp */      repeat
+/* >end ptp */      ListedJob[].cycleTaskLock
 /* >end ptp */
-/* >end ptp */    // execute the job on this participating node
-/* >end ptp */    ListedJob[].scheduleNextPhase
+/* >end ptp */      // execute the job on this participating node
+/* >end ptp */      ListedJob[].scheduleNextPhase
+/* >end ptp */    then
 /* >end ptp */
 /* >end ptp */    ListedJob[].returnReference
 /* >end ptp */  then

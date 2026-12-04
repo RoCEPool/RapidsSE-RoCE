@@ -3,6 +3,9 @@
 /*============================================================================*/
 
 #include "BASE.h"
+#include "DeferredOpTasks.hpp"
+#include "Socket.hpp"
+#include "Node.hpp"
 #include "Step.hpp"
 #include "EnterExit.h"
 #include "StepAccum.hpp"
@@ -48,6 +51,9 @@ void Step::vAddSteps_Job(void)
   vAddStep("[job].CodeBlock@"_Stz,       &Step::vJobCodeBlockFetch);
 
   vAddStep("[job].disableAllocate"_Stz,  &Step::vJobDisableAllocate);
+  vAddStep("[job].releaseOpTasks"_Stz,   &Step::vJobReleaseOpTasks);
+  vAddStep("[job].sendLocal?"_Stz,       &Step::vJobSendLocal);
+  vAddStep("[job].releaseOpTasksOnWait"_Stz, &Step::vJobReleaseOpTasksOnWait);
   vAddStep("[job].disableJobMetrics"_Stz, &Step::vJobDisableJobMetrics);
   vAddStep("[job].disableObjectTracker"_Stz,&Step::vJobDisableObjectTracker);
   vAddStep("[job].distId@"_Stz,          &Step::vJobDistIdFetch);
@@ -1644,6 +1650,98 @@ void Step::vJobOtherIdFetch(void)
 
   Job* pJob = _pJob(m_oDataStack.pPopPtr(__func__));
   m_oDataStack.vPushInt(pJob->tJobId().iAsI8());
+
+  EXIT();
+}
+
+/*----------------------------------------------------------------------------*/
+/* [job].releaseOpTasks -- schedule the op tasks parked by                    */
+/* Pipeline[].spawnOpTasksDeferred (none parked: nothing to do)               */
+/*----------------------------------------------------------------------------*/
+void Step::vJobReleaseOpTasks(void)
+{
+  ENTRY();
+
+  DEFERRED_OP_TASKS::nRelease(pOuterJobOfTask());
+
+  EXIT();
+}
+
+/*----------------------------------------------------------------------------*/
+/* [job].releaseOpTasksOnWait -- release the parked op tasks of the job when  */
+/* this task next waits (Scheduler::vTaskSelf_WaitForResume): deck:invoke     */
+/* waits for the ops' acks, and they must find it waiting                     */
+/*----------------------------------------------------------------------------*/
+void Step::vJobReleaseOpTasksOnWait(void)
+{
+  ENTRY();
+
+  DEFERRED_OP_TASKS::vReleaseOnWait(this, pOuterJobOfTask());
+
+  EXIT();
+}
+
+/*----------------------------------------------------------------------------*/
+/* [job].sendLocal? ( -- t|f ) -- job.send to this very node without the      */
+/* socket: the job is serialised and received through an in-process loop-back */
+/* (Port::vLoopbackBegin), exactly as the node's receiver would build it, and */
+/* spawned here (api::spawnJob, the post-receive word of a job). Before, every*/
+/* job-control message of a pipeline (begin, begun, execute, executed, end,   */
+/* ended; about 13.6 KB each) went to the node's own receiver thread over     */
+/* TCP: four sends, several receives and two thread hand-overs per message.   */
+/* false: SendNode[] is another node, or SE_LOCAL_JOB_SEND=0: send as before. */
+/*----------------------------------------------------------------------------*/
+void Step::vJobSendLocal(void)
+{
+  ENTRY();
+
+  static int s_iOn = -1;
+  if (s_iOn < 0) {
+    const char* sz = getenv("SE_LOCAL_JOB_SEND");
+    s_iOn = (sz && '0' == sz[0]) ? 0 : 1;
+  }
+
+  Node* pNode = *m_pLogicUnit->m_xpSendNode;
+  Socket* pSocket = pNode ? pNode->pSendSocket() : nullptr;
+
+  if (! s_iOn || ! pNode || pNode != AM::pGrid()->pThisNode() || ! pSocket) {
+    m_oDataStack.vPushBol(false);
+    EXIT();
+    return;
+  }
+
+  Job* pJob = pOuterJobOfTask();
+  SysCall oSysCall;
+
+  // the socket object carries the receive state; its write lock keeps it ours
+  pSocket->vGrabWrite();
+  Port::vLoopbackBegin();
+  Object* pReceived = nullptr;
+  if (pSocket->bSendObject(pJob, oSysCall, SY_NONE)) {
+    // the receiver thread may allocate; a job at this point of its protocol may
+    // not ([job].disableAllocate). The job was serialised with its flag as it is;
+    // allow allocation only while the copy is built.
+    bool bAllocate = pJob->bAllocateMemory();
+    pJob->vSetAllocate(true);
+    pReceived = pSocket->pRecvObject();
+    pJob->vSetAllocate(bAllocate);
+  }
+  Port::vLoopbackEnd();
+  pSocket->vDropWrite();
+
+  RASSERT(pReceived && CN_JOB == pReceived->eGetClassNo());
+
+  Job* pLocalJob = _pJob(pReceived);
+  {
+    bool bAllocate = pJob->bAllocateMemory();
+    pJob->vSetAllocate(true);
+    if (! pLocalJob->pTask())
+      pLocalJob->vTaskCreate();
+    pJob->vSetAllocate(bAllocate);
+  }
+  Scheduler::vTaskApi_Add(pLocalJob->pTask());
+
+  m_oDataStack.vPushBol(true);
 
   EXIT();
 }

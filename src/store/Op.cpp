@@ -2,6 +2,8 @@
 /* Op.cpp -- Operator of Stream of Stage of Pipeline                          */
 /*============================================================================*/
 
+#include "../base/SchedStats.hpp"
+#include "DeferredOpTasks.hpp"
 #include "BASE.h"
 
 #include "eYX.h"
@@ -412,7 +414,7 @@ void Op::vAppendLeft(Operand* pOperand, Task* pTriggeringTask)
 
   eTS eTaskState = (eTS)AM::iTaskState(m_pTask);
   if (TS_BIDING_OPERAND == eTaskState) {
-    AM::TASK::vTriggerBidingOperand(m_pTask, pTriggeringTask);
+    Scheduler::vHint_OperandIsMarker(! BufferId::bIsBufferId(pOperand) && pOperand->bIsMarker()); AM::TASK::vTriggerBidingOperand(m_pTask, pTriggeringTask);
     return;
   }
   else {
@@ -483,7 +485,7 @@ void Op::vAppendLeftMulti(Operand* pOperand, Task* pTriggeringTask)
 
 		eTS eTaskState = (eTS)AM::iTaskState(pTask);
 		if (TS_BIDING_OPERAND == eTaskState) {
-			AM::TASK::vTriggerBidingOperand(pTask, pTriggeringTask);
+			Scheduler::vHint_OperandIsMarker(! BufferId::bIsBufferId(pOperand) && pOperand->bIsMarker()); AM::TASK::vTriggerBidingOperand(pTask, pTriggeringTask);
 			return;
 		}
 		else {
@@ -510,7 +512,7 @@ void Op::vAppendLeftMulti(Operand* pOperand, Task* pTriggeringTask)
 
 			eTS eTaskState = (eTS) AM::iTaskState(pTask);
 			if (TS_BIDING_OPERAND == eTaskState) {
-				AM::TASK::vTriggerBidingOperand(pTask, pTriggeringTask);
+				Scheduler::vHint_OperandIsMarker(! BufferId::bIsBufferId(pOperand) && pOperand->bIsMarker()); AM::TASK::vTriggerBidingOperand(pTask, pTriggeringTask);
 				//return;
 			} else {
 				AM::vDropTaskLock(pTask, (Stz *) __func__);
@@ -554,7 +556,7 @@ void Op::vAppendOoO(Operand* pOperand, Task* pTriggeringTask)
 
   eTS eTaskState = (eTS)AM::iTaskState(m_pTask);
   if (TS_BIDING_OPERAND == eTaskState) {
-    AM::TASK::vTriggerBidingOperand(m_pTask, pTriggeringTask);
+    Scheduler::vHint_OperandIsMarker(! BufferId::bIsBufferId(pOperand) && pOperand->bIsMarker()); AM::TASK::vTriggerBidingOperand(m_pTask, pTriggeringTask);
     return;
   }
   else {
@@ -599,7 +601,7 @@ void Op::vAppendOoOMulti(Operand* pOperand, Task* pTriggeringTask)
 
 		eTS eTaskState = (eTS) AM::iTaskState(pTask);
 		if (TS_BIDING_OPERAND == eTaskState) {
-			AM::TASK::vTriggerBidingOperand(pTask, pTriggeringTask);
+			Scheduler::vHint_OperandIsMarker(! BufferId::bIsBufferId(pOperand) && pOperand->bIsMarker()); AM::TASK::vTriggerBidingOperand(pTask, pTriggeringTask);
 			return;
 		} else {
 			AM::vDropTaskLock(pTask, (Stz *) __func__);
@@ -2172,6 +2174,7 @@ void Op::vSpawnTask(bool bIsSecondary)
   Job* pJob = this->pOuterJobOfOp();
 
   Task* pTask = pCreateTaskForOp(bIsSecondary);
+  SCHEDSTATS::vInc(SCHEDSTATS::SS_TASKS_SPAWNED);
   pJob->vActiveOpsInc();
 
   //Task* pTask = this->pTask();
@@ -2182,6 +2185,13 @@ void Op::vSpawnTask(bool bIsSecondary)
 
   if (m_pOpTags->bHasName(C_TAG_DEDICATEDTHD))
     pTask->vDedicatedThread(true);
+
+  // Pipeline[].spawnOpTasksDeferred: parked until the pipeline executes
+  // ([job].releaseOpTasks); a dedicated-thread task is scheduled as before
+  if (DEFERRED_OP_TASKS::bDeferring() && ! pTask->bDedicatedThread()) {
+    DEFERRED_OP_TASKS::vPark(pJob, pTask);
+    return;
+  }
 
   Scheduler::vTaskApi_Add(pTask);
 }

@@ -826,6 +826,9 @@ void vDdlLockAssertNone(void);
   void vJobCodeBlockFetch(void);
 
   void vJobDisableAllocate(void);
+  void vJobReleaseOpTasks(void);
+  void vJobSendLocal(void);
+  void vJobReleaseOpTasksOnWait(void);
   void vJobDisableJobMetrics(void);
   void vJobDisableObjectTracker(void);
   void vJobDistIdFetch(void);
@@ -896,6 +899,7 @@ void vJobIdLastJobIdFetch(void);
   void vJobOtherIdFetch(void);
 
   void vListedJobScheduleNextPhase(void);
+  void vListedJobScheduleNextPhaseWhenHibernated(void);
   void vJobScheduleNextPhase(void);
 
   void vJobSetInxPtr(void);
@@ -1425,6 +1429,7 @@ void vJobIdLastJobIdFetch(void);
   void vPipelineSet(void);
   void vPipelineRootDeckFetch(void);
   void vPipelineSpawnOpTasks(void);
+  void vPipelineSpawnOpTasksDeferred(void);
 
   // pipelineOfOp
   void vPipelineOfOpAddAccum(void);

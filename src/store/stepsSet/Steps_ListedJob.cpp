@@ -3,6 +3,7 @@
 /*============================================================================*/
 
 #include "BASE.h"
+#include "DeferredOpTasks.hpp"
 #include "Step.hpp"
 #include "EnterExit.h"
 #include "StepAccum.hpp"
@@ -28,6 +29,7 @@ void Step::vAddSteps_ListedJob(void)
   vAddStep("ListedJob[].references"_Stz,       &Step::vListedJobReferences);
   vAddStep("ListedJob[].returnReference"_Stz,  &Step::vListedJobReturn);
   vAddStep("ListedJob[].scheduleNextPhase"_Stz,&Step::vListedJobScheduleNextPhase);
+  vAddStep("ListedJob[].nextPhaseOrPend?"_Stz,&Step::vListedJobScheduleNextPhaseWhenHibernated);
   vAddStep("ListedJob[].taskAck"_Stz,          &Step::vListedJobTaskAck);
   vAddStep("ListedJob[].task@"_Stz,            &Step::vListedJobTaskFetch);
   vAddStep("ListedJob[].taskState@"_Stz,       &Step::vListedJobTaskStateFetch);
@@ -261,6 +263,43 @@ void Step::vListedJobTaskStateFetch(void)
   
   m_oDataStack.vPushInt((i8)eState);
   
+  EXIT();
+}
+
+/*----------------------------------------------------------------------------*/
+/* ListedJob[].nextPhaseOrPend? ( -- t|f ) -- schedule the     */
+/* next phase of the job's participant task if it has hibernated, else leave  */
+/* it pending: the task schedules it itself as it hibernates                  */
+/* (Scheduler::vTaskSelf_HibernateThisTask; see DeferredOpTasks.hpp). false:  */
+/* job tag /optimiser_off_deferred_op_start, the caller polls as before.      */
+/*----------------------------------------------------------------------------*/
+void Step::vListedJobScheduleNextPhaseWhenHibernated(void)
+{
+  ENTRY();
+
+  Job* pJob = m_pLogicUnit->m_xpListedJob.pReferencedObject();
+  Task* pTaskParticipant = pJob->pTask();
+  RASSERT(pTaskParticipant);
+
+  if (! DEFERRED_OP_TASKS::bEnabled() || pJob->bHasTag("<optimiser_off_deferred_op_start>"_Stz)) {
+    m_oDataStack.vPushBol(false);
+    EXIT();
+    return;
+  }
+
+  pTaskParticipant->vGrabTaskLock((Stz*)__func__);
+  if (TS_HIBERNATING == pTaskParticipant->eState()) {
+    pTaskParticipant->vDropTaskLock((Stz*)__func__);
+    pJob->vResetTaskForJob();
+    Scheduler::vTaskCross_ScheduleNextPhase(pTaskParticipant, this);
+  }
+  else {
+    DEFERRED_OP_TASKS::vPendNextPhase(pTaskParticipant, pJob);
+    pTaskParticipant->vDropTaskLock((Stz*)__func__);
+  }
+
+  m_oDataStack.vPushBol(true);
+
   EXIT();
 }
 

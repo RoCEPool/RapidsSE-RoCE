@@ -137,7 +137,24 @@ same document), hash_join (an inner index join on one
 integer key stores the arriving rows by key and, at the end of its input, walks the
 joined index once or looks the stored rows up in it; see doc/design/hash-join.md) and
 hash_join_bloom (the walk skips index entries whose key has no stored row with a Bloom
-filter).
+filter). One switch is not an optimiser transformation and `/optimiser_off_all` leaves it on:
+deferred_op_start (the operator tasks of a pipeline are created when it begins on a node but
+scheduled only when it executes, and a next phase that reaches a participant before its task
+has hibernated is scheduled by that task as it hibernates, instead of tasks polling for both
+through the scheduler; see `src/store/DeferredOpTasks.hpp`).
+
+Four more parts of the coordination between tasks are properties of the node, not of a query,
+and are switched off in the node's environment (each is on by default; `0` restores the earlier
+behaviour): `SE_DEFERRED_OP_START` (the above, node-wide), `SE_IDLE_SPIN_USEC` (an idle thread
+watches the ready queue for this many microseconds, default 50, before it sleeps),
+`SE_INLINE_RUN` (an operator waiting for an operand of its own stream runs on the thread that
+produced it when the work is tiny: a marker, or a consumer that only moves the operand on; data
+for a stage's generated code is scheduled as before), `SE_LOCAL_JOB_SEND` (a job-control message for this very node is handed over in
+process instead of through the node's own socket) and `SE_TCP_NODELAY` (TCP_NODELAY on the
+node's connections). `seth/tests/tests1N4P/Regression/opTaskCoordination.test` is their
+regression test; run it with each of them off as well. The `[sched]` lines that the engine
+writes with the `/phaseTimes` marks count the coordination work of a query
+(`src/base/SchedStats.hpp`); `scripts/phase_times.py` reports them per query.
 
     python3 tests/tpch_sf1_correctness/scripts/run_optimiser_equivalence.py
 

@@ -17,6 +17,19 @@ times from the engine log. Columns, in ms:
   other       the rest between the start of the SQL compiler and the end of the job
               (job set-up between the phases, begin and end of the participants)
 
+With the phase marks the engine writes its coordination counters ("[sched]" lines,
+src/base/SchedStats.hpp); the difference over a query is the second table of each run:
+
+  tasks       operator tasks created
+  scheduled   tasks put on the ready queue or handed to an idle thread
+  polls       [task].yield: a task polling for a state (should be 0)
+  yields      operator loops giving the thread away every --operandYield operands
+  sleeps      times a thread found no work and slept (each one a futex wake-up later)
+  spins       turns spun on a held scheduler/write lock
+  run here    operators run on the producer's thread instead of being scheduled: for a marker,
+              for data the consumer only moves on, for data of the stage's code; and the
+              hand-overs of data for the stage's code that were scheduled instead
+
 With --repeat N the query runs N times. The tables show the first run and the last one; with
 --clear-cache the cache of compiled query code (queryLibs/cache) is emptied first, so the first
 run of each query includes the C compile and the last one reuses it.
@@ -39,6 +52,23 @@ def marks_since(n0):
             for m in re.finditer(r'\[phase\] \S+ (J\d+\.\d+) (\w+) ([\d.]+)', l):
                 out.append((m.group(1), m.group(2), float(m.group(3))))
     return out
+
+
+SCHED = ['spawned', 'scheduled', 'yield_wait', 'yield_oploop', 'thread_sleeps', 'lock_spins',
+         'inline_marker', 'inline_move', 'inline_work', 'inline_handed']
+SCHED_COLS = ['Tasks', 'Scheduled', 'Polls', 'Yields', 'Sleeps', 'Spins', 'Run here: marker', 'moved on', 'stage code', 'Stage code scheduled']
+
+
+def sched_since(n0):
+    """Coordination counters of the node over the query: last [sched] line minus the first."""
+    lines = []
+    with open(se.ENGINE_LOG, errors='replace') as f:
+        for i, l in enumerate(f):
+            if i >= n0 and '[sched]' in l:
+                lines.append(dict((k, int(v)) for k, v in re.findall(r'(\w+) (\d+)', l.split('[sched]', 1)[1])))
+    if len(lines) < 2:
+        return None
+    return dict((k, lines[-1].get(k, 0) - lines[0].get(k, 0)) for k in SCHED)
 
 
 def phases(marks, wall_ms):
@@ -92,6 +122,8 @@ def main():
             rc, out, dt = se.shell('/phaseTimes\n' + stmt + ';', 1200)
             time.sleep(0.5)
             r = phases(marks_since(n0), dt * 1000) if not se.error_of(out) else None
+            if r is not None:
+                r['sched'] = sched_since(n0)
             if i == 0:
                 firsts[q] = r
         rows[q] = r
@@ -113,11 +145,23 @@ def main():
         t.append('| **Total** | ' + ' | '.join('**%.0f**' % tot[k] for k in cols) + ' |')
         if tot['wall']:
             t.append('| **Share** | | ' + ' | '.join('%.0f%%' % (100 * tot[k] / tot['wall']) for k in cols[1:]) + ' |')
+        t += ['', 'Coordination (counts over the query):', '',
+              '| Query | ' + ' | '.join(SCHED_COLS) + ' |', '|---|' + '---:|' * len(SCHED)]
+        stot = dict.fromkeys(SCHED, 0)
+        for q, r in rs.items():
+            sc = r and r.get('sched')
+            if not sc:
+                t.append('| Q%s | no counters |' % q)
+                continue
+            for k in SCHED:
+                stot[k] += sc[k]
+            t.append('| Q%s | ' % q + ' | '.join('%d' % sc[k] for k in SCHED) + ' |')
+        t.append('| **Total** | ' + ' | '.join('**%d**' % stot[k] for k in SCHED) + ' |')
         return t + ['']
 
     md = ['# Where the time of each query goes', '',
-          'Commit `%s`, %s, 1 node, %d partitions, %d threads, TPC-H SF1, %d run(s) of each query, in ms.%s'
-          % (c.git_commit(), time.strftime('%Y-%m-%d %H:%M %Z'), se.PARTITIONS, se.THREADS, a.repeat,
+          'Commit `%s`, %s, 1 node, %d partitions, %d threads, TPC-H SF%g, %d run(s) of each query, in ms.%s'
+          % (c.git_commit(), time.strftime('%Y-%m-%d %H:%M %Z'), se.PARTITIONS, se.THREADS, getattr(c, 'SCALE', 1), a.repeat,
              ' The cache of compiled query code was emptied first.' if a.clear_cache else ''), '']
     if a.repeat > 1:
         md += table('First run', firsts)

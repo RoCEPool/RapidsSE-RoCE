@@ -57,8 +57,10 @@
 /*----------------------------------------------------------------------------*/
 : job.send
 
-
-  //[job].name@ [grid].thisNodeName@ "(%v) job.send %v" .printf
+  // to this very node: handed over in process, no socket (see [job].sendLocal?)
+  [job].sendLocal? if
+    exit
+  then
 
   SendNode[] node.sendSocket@ to Socket[]
 
