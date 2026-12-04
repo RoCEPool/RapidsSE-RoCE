@@ -2,6 +2,7 @@
 """Time the 22 TPC-H SF1 queries on two builds of RapidsSE on the same machine.
 
   ab_compare.py --base DIR --head DIR [--data-dir DIR] [--order base,head,head,base] [--out FILE]
+                [--variants FILE]
 
 DIR is a source tree with its engine built (DIR/bin/rapidsse). The generated query code of a
 build is compiled against the headers of its own tree, so each tree runs its own node, one at a
@@ -13,6 +14,15 @@ trees (base, head, head, base) spreads a drift of the machine over both.
 The comparison of two CI runs is not reliable: the runners differ in speed by tens of percent
 between runs, and RapidsSE and DuckDB do not scale alike with the runner. Here both builds run
 on one runner. Writes a markdown table (base ms, head ms, change) and prints it.
+
+--variants FILE times head also with settings in the node's environment, to find which part of
+a change costs or gains. One variant a line: a name, then NAME=VALUE settings, e.g.
+
+  no_idle_spin SE_IDLE_SPIN_USEC=0
+
+Each variant is a run of head like any other; the runs go base, head, the variants, then all of
+them again in reverse order, so a drift of the runner cancels out. The report gets a table of
+the variants against head (per query, and summed for the short, medium and long queries).
 """
 import argparse, os, sys, time
 
@@ -23,8 +33,12 @@ import prepare_sf1
 import run_rapidsse as se
 
 
-def time_tree(repo, data_dir, log):
+BASE_ENV = dict(se.ENV)
+
+
+def time_tree(repo, data_dir, log, env=None):
     c.REPO = repo
+    se.ENV = dict(BASE_ENV, **(env or {}))       # the node's environment for this run
     se.ENGINE_LOG = os.path.join(repo, 'se.log')
     counts = se.start(data_dir, log)
     # region and nation are replicated: count(*) adds up a copy per partition
@@ -52,17 +66,29 @@ def main():
     ap.add_argument('--data-dir', default=c.DATA)
     ap.add_argument('--order', default='base,head,head,base')
     ap.add_argument('--out', default=os.path.join(c.REPORTS, 'AB_TIMES.md'))
+    ap.add_argument('--variants')
     a = ap.parse_args()
     trees = {'base': os.path.abspath(a.base), 'head': os.path.abspath(a.head)}
-    best = {'base': {}, 'head': {}}
-    best_ph = {'base': {}, 'head': {}}       # query -> phase -> best ms
+    envs = {}                                # variant -> settings in the node's environment
+    order = a.order.split(',')
+    if a.variants and os.path.exists(a.variants):
+        for line in open(a.variants):
+            w = line.split('#')[0].split()
+            if w:
+                envs[w[0]] = dict(x.split('=', 1) for x in w[1:])
+                trees[w[0]] = trees['head']
+        if envs:
+            order = ['base', 'head'] + list(envs) + list(envs)[::-1] + ['head', 'base']
+    best = dict((n, {}) for n in trees)
+    best_ph = dict((n, {}) for n in trees)   # query -> phase -> best ms
     os.makedirs(os.path.dirname(a.out), exist_ok=True)
     ok, _ = prepare_sf1.check(a.data_dir)          # generates the data with this tree's DBGEN
     if not ok:
         raise SystemExit('the SF1 data set is not right')
-    for i, name in enumerate(a.order.split(',')):
+    for i, name in enumerate(order):
         t0 = time.time()
-        times, phases = time_tree(trees[name], a.data_dir, os.path.join(os.path.dirname(a.out), 'ab_node_%d_%s.log' % (i, name)))
+        times, phases = time_tree(trees[name], a.data_dir, os.path.join(os.path.dirname(a.out), 'ab_node_%d_%s.log' % (i, name)),
+                                  envs.get(name))
         for q, ms in times.items():
             if ms is not None:
                 best[name][q] = min(best[name].get(q, ms), ms)
@@ -75,7 +101,7 @@ def main():
     md = ['## RapidsSE: base against head on the same machine', '',
           'Time in the engine (SQL compile to end of job, compiled code from the cache), best of %d runs '
           'in each of the runs of a build; runs in the order %s, %d partitions, %d threads, %d CPUs.'
-          % (se.TIMED_RUNS, a.order, se.PARTITIONS, se.THREADS, os.cpu_count()), '',
+          % (se.TIMED_RUNS, ','.join(order), se.PARTITIONS, se.THREADS, os.cpu_count()), '',
           '| Query | base ms | head ms | change |', '|---|---:|---:|---:|']
     tb = th = 0
     for q in c.QIDS:
@@ -98,6 +124,27 @@ def main():
         h = sum(d.get(k, 0) for d in best_ph['head'].values())
         if b or h:
             md.append('| %s | %d | %d | %+.1f%% |' % (label, b, h, 100.0 * (h - b) / max(b, 1)))
+    if envs:
+        names = list(envs)
+        md += ['', '## Head with one setting changed, against head', '',
+               'Each column: head run with the settings below in the node\'s environment; change against '
+               'head as it is. Short: under 30 ms in head; long: 60 ms and more.', '']
+        md += ['- `%s`: %s' % (n, ' '.join('%s=%s' % kv for kv in envs[n].items())) for n in names]
+        md += ['', '| Query | head ms | ' + ' | '.join(names) + ' |', '|---|---:|' + '---:|' * len(names)]
+        hq = best['head']
+        for q in c.QIDS:
+            if q in hq:
+                md.append('| Q%s | %d | ' % (q, hq[q]) + ' | '.join(
+                    '%+.1f%%' % (100.0 * (best[n][q] - hq[q]) / max(hq[q], 1)) if q in best[n] else '' for n in names) + ' |')
+        for label, sel in (('Short', lambda ms: ms < 30), ('Medium', lambda ms: 30 <= ms < 60),
+                           ('Long', lambda ms: ms >= 60), ('**Total**', lambda ms: True)):
+            qs = [q for q in hq if sel(hq[q]) and all(q in best[n] for n in names)]
+            h = sum(hq[q] for q in qs)
+            if h:
+                md.append('| %s (%d) | %d | ' % (label, len(qs), h) + ' | '.join(
+                    '%+.1f%%' % (100.0 * (sum(best[n][q] for q in qs) - h) / h) for n in names) + ' |')
+        md += ['', 'Execute phase (best of each, summed over the queries), ms: head %d; ' % sum(d.get('execute', 0) for d in best_ph['head'].values())
+               + '; '.join('%s %d' % (n, sum(d.get('execute', 0) for d in best_ph[n].values())) for n in names)]
     md.append('')
     open(a.out, 'w').write('\n'.join(md) + '\n')
     print('\n'.join(md))

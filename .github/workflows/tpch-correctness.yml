@@ -189,7 +189,9 @@ jobs:
             ls -la $t/bin/rapidsse
           done
       - name: Base against head
-        run: python3 head/tests/tpch_sf1_correctness/scripts/ab_compare.py --base base --head head --out "$RUNNER_TEMP/AB_TIMES.md"
+        # head/tests/tpch_sf1_correctness/ab_variants.txt, when a branch carries one, also times
+        # head with single settings changed (see ab_compare.py --variants)
+        run: python3 head/tests/tpch_sf1_correctness/scripts/ab_compare.py --base base --head head --out "$RUNNER_TEMP/AB_TIMES.md" --variants head/tests/tpch_sf1_correctness/ab_variants.txt
       - name: Summary
         if: always()
         run: |
