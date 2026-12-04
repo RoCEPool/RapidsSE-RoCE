@@ -33,7 +33,7 @@ namespace STORE
 
 			bool m_bTreeDebug; // currently debugging
 
-			// Lazy index (SE_INDEX_LAZY=1): the rows of the table partition that are not in
+			// Lazy index (default; SE_INDEX_LAZY=0 turns it off): the rows of the table partition that are not in
 			// the tree; -1 when the tree holds every row. See vReady.
 			i8 m_nDeferred;
 

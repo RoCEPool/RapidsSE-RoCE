@@ -322,10 +322,10 @@ jobs:
             !tests/tpch_sf1_correctness/reports/2*/round*/node.log
           retention-days: 30
 
-  # The 22 queries with lazy indexes (SE_INDEX_LAZY=1, doc/design/lazy-index.md): the load does not
-  # fill the indexes, joins take their hash from the key column. Same reference, same table of
-  # times as job sf1, to compare load and query times with the indexes built.
-  lazy:
+  # The 22 queries with eager indexes (SE_INDEX_LAZY=0): every append fills every index, as before
+  # lazy indexes became the default (doc/design/lazy-index.md). Keeps the tree paths of the joins
+  # tested. Same reference, same table of times as job sf1, to compare with the lazy default.
+  eager:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -334,8 +334,7 @@ jobs:
       TPCH_SE_PARTITIONS: "4"
       TPCH_SE_SIZE: "10GB"
       TPCH_SE_THREADS: "4"
-      SE_INDEX_LAZY: "1"
-      SE_INDEX_LAZY_TRACE: "1"
+      SE_INDEX_LAZY: "0"
       TPCH_BUILD_NOTE: "RapidsSE built with -O2; its generated query code with -O3."
       BUILD_FLAGS: "-O2"
     steps:
@@ -361,18 +360,17 @@ jobs:
             CPPFLAGS="-std=c++17 -w $BUILD_FLAGS -D__LINUX__" CFLAGS="-w $BUILD_FLAGS" > "$RUNNER_TEMP/build.log" 2>&1 \
             || { grep -n -B3 -A3 -E '\*\*\*|error:|Error [0-9]|fatal error' "$RUNNER_TEMP/build.log" | grep -v -- '-Werror' | head -150; exit 1; }
       - run: pip install --break-system-packages duckdb
-      - name: TPC-H SF1 with lazy indexes
+      - name: TPC-H SF1 with eager indexes
         run: python3 tests/tpch_sf1_correctness/scripts/run_all.py --reference duckdb
       - name: Matrix
         if: always()
         run: |
           f=$(ls -d tests/tpch_sf1_correctness/reports/2*/ 2>/dev/null | tail -1)matrix.md
           if [ -f "$f" ]; then cat "$f" >> "$GITHUB_STEP_SUMMARY"; sed -n '/^## Time against DuckDB/,$p' "$f" | head -75; grep '^| Load' "$f"; fi
-          echo "indexes filled:"; grep -rh "lazy index: filled" tests/tpch_sf1_correctness/reports/ 2>/dev/null | sed 's/ partition [0-9]* ([0-9]* rows)//' | sort | uniq -c || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: tpch-sf1-correctness-report-lazy
+          name: tpch-sf1-correctness-report-eager
           path: |
             tests/tpch_sf1_correctness/reports/2*/
             !tests/tpch_sf1_correctness/reports/2*/round*/node.log

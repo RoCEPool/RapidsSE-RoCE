@@ -2364,7 +2364,7 @@ extern "C" void* aExtern_HashJoinFirst(void* aIndexInfo, i8 iKey)
 /*----------------------------------------------------------------------------*/
 /* lazy indexes: an index a load leaves empty until something needs its tree  */
 /*----------------------------------------------------------------------------*/
-// With SE_INDEX_LAZY=1 an append does not put the rows of a buffer into the
+// By default (SE_INDEX_LAZY=0: off) an append does not put the rows of a buffer into the
 // indexes of the table: it counts them (m_nDeferred). The joins that do not
 // need the tree never fill it: the join hash of an integer-key index is made
 // from a scan of the key column (pJoinHashBuildScan), the scanning hash join
@@ -2383,7 +2383,8 @@ namespace {
 
 bool IndexTree::bLazy(void)
 {
-  static const bool b = getenv("SE_INDEX_LAZY") && atoi(getenv("SE_INDEX_LAZY")) != 0;
+  // on unless SE_INDEX_LAZY=0 (then every append fills every index, as before)
+  static const bool b = ! getenv("SE_INDEX_LAZY") || atoi(getenv("SE_INDEX_LAZY")) != 0;
   return b;
 }
 
