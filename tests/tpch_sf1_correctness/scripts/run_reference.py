@@ -20,6 +20,7 @@ import common as c
 # DuckDB's time per query on this machine, filled when DuckDB ran here (not saved with the
 # reference rows: it belongs to a run, not to the reference)
 TIMES_MS = {}
+FIRST_MS = {}   # per query: the first execution after the load (TIMES_MS: best of three more)
 
 DDL = {
     'region': 'r_regionkey INTEGER, r_name VARCHAR, r_comment VARCHAR',
@@ -67,7 +68,9 @@ def duckdb_reference(data_dir, out):
     for q in c.QIDS:
         sql = open(os.path.join(c.QUERIES, 'q%s.sql' % q)).read()
         sql = re.sub(r"(interval '\d+' day) \(\d+\)", r'\1', sql)   # DuckDB has no interval precision
+        t0 = time.time()
         rows = [['NULL' if v is None else str(v) for v in r] for r in con.execute(sql).fetchall()]
+        FIRST_MS[q] = round((time.time() - t0) * 1000, 1)   # the first execution after the load
         c.save_rows(os.path.join(out, 'q%s.csv' % q), rows)
         # the time of the query on this machine: the best of three more executions
         best = None

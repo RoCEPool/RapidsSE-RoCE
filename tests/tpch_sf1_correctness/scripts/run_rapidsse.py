@@ -42,14 +42,23 @@ def shell(sql, timeout, node=0):
 # of TPCH_SE_NODE_ADDRS (comma separated; default 127.0.0.1 for all, which puts them on this host
 # with different ports) and is started through the command prefix TPCH_SE_NODE_PREFIX_<i>
 # (i from 2; e.g. "ssh 10.0.0.12" or "sudo ip netns exec ns2"): empty means on this host. The
-# other hosts need this checkout at the same path. The client always talks to node 1.
+# other hosts need a checkout too: at the same path, or at TPCH_SE_NODE_DIR_<i> (aws/node_copy.sh makes one from
+# this one). The client always talks to node 1.
 NODES = int(os.environ.get('TPCH_SE_NODES', '1'))
 NODE_ADDRS = (os.environ.get('TPCH_SE_NODE_ADDRS', '') or ','.join(['127.0.0.1'] * NODES)).split(',')
 HOST = NODE_ADDRS[0]
 SAME_HOST = len(set(NODE_ADDRS)) < len(NODE_ADDRS)   # nodes sharing an address need their own ports
 
 
+COUNT_SECONDS = {}  # per table: wall time of the count(*) that follows the load
 LOAD_SECONDS = []   # wall time of every schema load (create, load, index) of this process
+
+
+def node_dir(i):
+    """The checkout node i runs from: TPCH_SE_NODE_DIR_<i> (i from 2), by default the path of this one. Two machines
+    each have their own (same path or not); on one host, a second copy gives node 2 its own files (generated query
+    libraries, logs) as a second machine would have."""
+    return os.environ.get('TPCH_SE_NODE_DIR_%d' % (i + 1), '') or c.REPO
 
 
 def node_prefix(i):
@@ -58,7 +67,9 @@ def node_prefix(i):
 
 def on_node(i, script, **kw):
     """Runs a shell script on the host of node i (0-based)."""
-    return subprocess.run(node_prefix(i) + ['bash', '-c', script], **kw)
+    # the script goes in on standard input: ssh joins its arguments with spaces and the remote
+    # shell would split a script passed as one argument
+    return subprocess.run(node_prefix(i) + ['bash', '-s'], input=script, text=True, **kw)
 
 
 def alive():
@@ -97,7 +108,7 @@ def start_nodes(node_log):
         env = ' '.join('%s=%s' % (k, shlex.quote(ENV[k])) for k in ('SE_ENV_METACLUE', 'SE_ENV_INTKEY'))
         # the whole background job is detached from this process's pipes (and from an ssh session)
         script = '(cd %s && exec env %s nohup %s) >> %s 2>&1 < /dev/null &' % (
-            shlex.quote(os.path.join(c.REPO, 'bin')), env, ' '.join(shlex.quote(x) for x in node_command(i)), shlex.quote(log))
+            shlex.quote(os.path.join(node_dir(i), 'bin')), env, ' '.join(shlex.quote(x) for x in node_command(i)), shlex.quote(log))
         on_node(i, 'mkdir -p %s; %s' % (shlex.quote(os.path.dirname(log)), script))
     for _ in range(90):
         time.sleep(1)
@@ -126,9 +137,11 @@ def start(data_dir, node_log):
         rc, raw, secs = shell('select count(*) from %s;' % t, count_timeout)
         out = raw.split()
         counts[t] = int(out[-1]) if out and out[-1].isdigit() else None
+        COUNT_SECONDS[t] = round(secs, 2)   # the first statement on a table after its load
         if counts[t] is None:   # say why, so a report never shows a bare None again
             print('  count(*) of %s: no number after %.0f s (rc %d, timeout %d s): %s'
                   % (t, secs, rc, count_timeout, raw[-400:].replace('\n', ' | ')), flush=True)
+    print('  count(*) after the load, s: %s' % ', '.join('%s %.1f' % kv for kv in COUNT_SECONDS.items()), flush=True)
     return counts
 
 
@@ -220,7 +233,12 @@ def run_query(q, sql, out_dir, timeout, data_dir, node_log):
             rows = parse_rows(out)
             c.save_rows(os.path.join(out_dir, 'results', 'q%s.csv' % q), rows)
             r.update(runtime='PASS', rows=len(rows), **{'class': 'EXECUTED'})
-            r['engine_ms'] = engine_time(stmt, timeout)
+            ph = {}
+            r['engine_ms'] = engine_time(stmt, timeout, ph)
+            # every phase of the best run and the engine time of each run, the first one first:
+            # the first run after a load also decodes the columns it reads into the column cache
+            r['engine_runs_ms'] = ph.pop('runs', [])
+            r['phases_ms'] = {k: round(v, 1) for k, v in ph.items()}
     c.write(os.path.join(out_dir, 'logs', 'q%s.log' % q), '\n'.join(log) + '\n')
     return r
 
@@ -247,10 +265,13 @@ def engine_time(stmt, timeout, phases_out=None):
         p = phase_times.phases(marks, dt * 1000)
         if p:
             span = p['wall'] - p['client']
-            best = span if best is None else min(best, span)
             if phases_out is not None:
-                for k, v in p.items():
-                    phases_out[k] = v if k not in phases_out else min(phases_out[k], v)
+                phases_out.setdefault('runs', []).append(int(round(span)))
+                if best is None or span < best:     # the phases of the best run, as one set
+                    for k in [k for k in phases_out if k != 'runs']:
+                        del phases_out[k]
+                    phases_out.update(p)
+            best = span if best is None else min(best, span)
     return None if best is None else int(round(best))
 
 
@@ -277,6 +298,7 @@ def run(out_dir, data_dir=c.DATA, queries=None, timeout=1200):
         if bad:
             res['blocked'] = 'the loaded tables are not SF%g: %s' % (c.SCALE, bad)
         res['load_seconds'] = LOAD_SECONDS[-1]
+        res['count_seconds'] = dict(COUNT_SECONDS)
     if 'blocked' not in res:
         times = sorted(shell('select count(*) from region;', 60)[2] for _ in range(3))
         res['client_overhead_ms'] = int(times[1] * 1000)   # JDBC client start and a trivial query

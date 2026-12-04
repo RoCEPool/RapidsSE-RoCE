@@ -15,6 +15,16 @@
 #   THREADS     RapidsSE threads                     (default nproc)
 #   SE_SIZE     RapidsSE memory size                 (default 75% of RAM, in GB)
 #   QTIMEOUT    per-query timeout in seconds         (default 3600)
+#   BASE_REF    also build this branch or commit and compare it with REPO_REF on the same
+#               machine(s): load, first statement on each table, every query (aws/ab_scale.py)
+#
+# A cluster of two nodes (node 1 is this machine and runs this script, DuckDB and the client):
+#   NODE2_HOST    ssh target of the second machine, e.g. ubuntu@10.0.1.12 (key-based, no prompt)
+#   NODE2_PREFIX  instead of NODE2_HOST: the command prefix that starts node 2 on this host, e.g.
+#                 "sudo ip netns exec ns2 sudo -u $USER" (the free dry run: a network namespace)
+#   NODE_ADDRS    the addresses the two nodes reach each other at, "addr1,addr2"
+#   NODE2_DIR     directory of node 2's own copy of the node files (default $WORK/node2)
+# PARTS, THREADS and SE_SIZE are per node; both machines are taken to be the same.
 set -uo pipefail
 
 SF=${SF:-100}
@@ -28,9 +38,14 @@ THREADS=${THREADS:-$NCPU}
 SE_SIZE=${SE_SIZE:-$(( MEM_GB * 3 / 4 ))GB}
 QTIMEOUT=${QTIMEOUT:-3600}
 DATA=$WORK/sf$SF
+NODE2_HOST=${NODE2_HOST:-}
+NODE2_PREFIX=${NODE2_PREFIX:-${NODE2_HOST:+ssh -o StrictHostKeyChecking=no -o BatchMode=yes $NODE2_HOST}}
+NODE2_DIR=${NODE2_DIR:-$WORK/node2}
+NODES=1; [ -n "$NODE2_PREFIX" ] && NODES=2
+on2() { printf '%s\n' "$1" | $NODE2_PREFIX bash -s; }    # runs a script on the host of node 2 (ssh or a local prefix)
 SUDO=; [ "$(id -u)" = 0 ] || SUDO=sudo
 
-mkdir -p "$WORK"
+$SUDO mkdir -p "$WORK" && $SUDO chown "$(id -u):$(id -g)" "$WORK"
 STATUS=$WORK/status.txt
 PHASE=start
 status() { echo "$(date -u +%H:%M:%S) [$PHASE] $*" | tee -a "$STATUS"; }
@@ -41,17 +56,33 @@ fail() { status "FAILED: $*"; echo FAILED > "$WORK/result"; exit 1; }
 # resource samples every 30 s: used memory, /dev/shm use, load average, disk use of $WORK
 ( while true; do
     echo "$(date -u +%H:%M:%S) mem_used_gb=$(free -g | awk '/Mem:/ {print $3}') shm_used=$(df -h /dev/shm | awk 'NR==2 {print $3}')" \
-         "load=$(cut -d' ' -f1 /proc/loadavg) disk_used=$(df -h "$WORK" | awk 'NR==2 {print $3}')" >> "$WORK/res.log"
+         "load=$(cut -d' ' -f1 /proc/loadavg) disk_used=$(df -h "$WORK" | awk 'NR==2 {print $3}')" \
+         "rapidsse_rss_gb=$(ps -C rapidsse -o rss= | awk '{s+=$1} END {printf "%.1f", s/1048576}')" \
+         "$([ -n "$NODE2_HOST" ] && on2 'echo node2: mem_used_gb=$(free -g | awk "/Mem:/ {print \$3}") load=$(cut -d" " -f1 /proc/loadavg)' 2>/dev/null)" >> "$WORK/res.log"
     sleep 30
   done ) &
 SAMPLER=$!
 trap 'kill $SAMPLER 2>/dev/null' EXIT
 
+# dbgen takes a whole scale factor (or one below 1): 1.5 silently gives the data of SF1
+case "$SF" in *.*) [ "${SF%%.*}" = 0 ] || { PHASE=survey; fail "scale factor $SF: use a whole number (or one below 1)"; };; esac
+
 phase survey "machine survey"
 status "cpus=$NCPU mem_gb=$MEM_GB model=$(lscpu | sed -n 's/^Model name: *//p' | head -1)"
 status "kernel=$(uname -r) os=$(. /etc/os-release; echo "$PRETTY_NAME")"
 status "work_disk=$(df -h "$WORK" | awk 'NR==2 {print $2" total, "$4" free"}') shm=$(df -h /dev/shm | awk 'NR==2 {print $2}')"
-status "sf=$SF parts=$PARTS threads=$THREADS se_size=$SE_SIZE qtimeout=$QTIMEOUT"
+status "sf=$SF nodes=$NODES parts=$PARTS threads=$THREADS se_size=$SE_SIZE (per node) qtimeout=$QTIMEOUT"
+if [ "$NODES" = 2 ]; then
+  [ -n "${NODE_ADDRS:-}" ] || fail "NODE_ADDRS is not set"
+  on2 true || fail "node 2 is not reachable through: $NODE2_PREFIX"
+  status "node2: $(on2 'echo cpus=$(nproc) mem_gb=$(awk "/MemTotal/ {printf \"%d\", \$2/1048576}" /proc/meminfo) kernel=$(uname -r)')"
+  A1=${NODE_ADDRS%%,*}; A2=${NODE_ADDRS##*,}
+  on2 "ping -c 1 -W 2 $A1 >/dev/null" && ping -c 1 -W 2 "$A2" >/dev/null && status "the nodes reach each other ($A1, $A2)" \
+    || fail "the nodes do not reach each other at $NODE_ADDRS"
+  if [ -n "$NODE2_HOST" ]; then
+    on2 "sudo mount -o remount,size=$(( MEM_GB * 9 / 10 ))G /dev/shm" && status "node2 shm $(on2 'df -h /dev/shm' | awk 'NR==2 {print $2}')"
+  fi
+fi
 # RapidsSE keeps its data in /dev/shm: make it big enough for SE_SIZE (best effort; a container may refuse)
 $SUDO mount -o remount,size=$(( MEM_GB * 9 / 10 ))G /dev/shm 2>/dev/null && status "shm now $(df -h /dev/shm | awk 'NR==2 {print $2}')"
 done_
@@ -86,6 +117,23 @@ phase build "RapidsSE, -O2, $NCPU jobs"
 [ -x "$REPO_DIR/bin/rapidsse" ] || fail "bin/rapidsse missing after the build"
 done_
 
+if [ "$NODES" = 2 ]; then
+  phase node2 "node 2: packages and its own copy of the node files"
+  if [ -n "$NODE2_HOST" ]; then
+    # node 2 compiles the generated query code itself and runs the same client-less binary
+    on2 "export DEBIAN_FRONTEND=noninteractive; sudo apt-get update -qq && sudo apt-get install -y -qq build-essential clang util-linux procps iputils-ping" \
+      >> "$WORK/deps.log" 2>&1 || fail "packages of node 2 (see deps.log)"
+    # node 2 writes its node logs under the same paths as node 1 ($WORK/...), on its own disk
+    on2 "sudo mkdir -p $WORK $NODE2_DIR $REPO_DIR/tests/tpch_sf1_correctness/reports && sudo chown \$(id -u):\$(id -g) $WORK $NODE2_DIR && sudo chown -R \$(id -u):\$(id -g) $REPO_DIR/tests/tpch_sf1_correctness/reports" || fail "directories of node 2"
+    bash "$REPO_DIR/tests/tpch_sf1_correctness/aws/node_copy.sh" "$NODE2_DIR" "$NODE2_HOST" >> "$WORK/deps.log" 2>&1 || fail "copy to node 2"
+  else
+    bash "$REPO_DIR/tests/tpch_sf1_correctness/aws/node_copy.sh" "$NODE2_DIR" >> "$WORK/deps.log" 2>&1 || fail "copy for node 2"
+  fi
+  [ "$(on2 "md5sum < $NODE2_DIR/bin/rapidsse")" = "$(md5sum < "$REPO_DIR/bin/rapidsse")" ] || fail "node 2 does not have the same rapidsse binary"
+  export TPCH_SE_NODES=2 TPCH_SE_NODE_ADDRS=$NODE_ADDRS TPCH_SE_NODE_PREFIX_2="$NODE2_PREFIX" TPCH_SE_NODE_DIR_2=$NODE2_DIR
+  done_ "same binary on both nodes"
+fi
+
 phase dbgen "SF$SF in $NCPU chunks"
 make -s -C "$REPO_DIR/dbgen" dbgen > "$WORK/dbgen.log" 2>&1 || fail "dbgen build"
 mkdir -p "$DATA/chunks"
@@ -106,16 +154,54 @@ if [ ! -f "$DATA/lineitem.tbl" ]; then
 fi
 done_ "$(du -sh "$DATA" | cut -f1), lineitem $(wc -l < "$DATA/lineitem.tbl") rows"
 
-phase run "DuckDB reference, then RapidsSE (22 queries)"
+phase run "DuckDB reference (this machine), then RapidsSE on $NODES node(s), 22 queries"
 cd "$REPO_DIR/tests/tpch_sf1_correctness/scripts"
 TPCH_SCALE=$SF TPCH_SE_PARTITIONS=$PARTS TPCH_SE_THREADS=$THREADS TPCH_SE_SIZE=$SE_SIZE \
 TPCH_SE_LOAD_TIMEOUT=14400 TPCH_BUILD_NOTE="RapidsSE built with -O2." \
   python3 -u run_all.py --reference duckdb --data-dir "$DATA" --timeout "$QTIMEOUT" 2>&1 \
-  | while IFS= read -r l; do echo "$l" >> "$WORK/run.log"; case "$l" in *"load:"*|*Q[0-9][0-9]*|*round*|*report:*|*DuckDB*|*Error*|*rror:*) status "$l";; esac; done
+  | while IFS= read -r l; do echo "$l" >> "$WORK/run.log"; case "$l" in *"load:"*|*"count(*)"*|*"did not come up"*|*Q[0-9][0-9]*|*round*|*report:*|*DuckDB*|*Error*|*rror:*) status "$l";; esac; done
 RC=${PIPESTATUS[0]}
 REPORT=$(ls -td "$REPO_DIR"/tests/tpch_sf1_correctness/reports/*/ 2>/dev/null | head -1)
 [ -n "$REPORT" ] && cp -r "$REPORT" "$WORK/report" && cp "$REPORT/matrix.md" "$WORK/matrix.md"
+# the log of node 2 next to the report (it is written on node 2's host)
+[ "$NODES" = 2 ] && [ -n "$REPORT" ] && for f in $(on2 "ls $REPORT/round*/node2.log $NODE2_DIR/se*.log 2>/dev/null"); do
+  on2 "tail -c 2000000 $f" > "$WORK/report/node2_$(basename "$f")" 2>/dev/null; done
 done_ "run_all exit $RC"
 [ -f "$WORK/matrix.md" ] || fail "no report"
+
+if [ -n "${BASE_REF:-}" ]; then
+  phase base "build $BASE_REF to compare with"
+  BASE_DIR=$WORK/base
+  if [ ! -x "$BASE_DIR/bin/rapidsse" ]; then
+    git -C "$REPO_DIR" fetch -q origin "$BASE_REF" 2>/dev/null || true
+    BASE_SHA=$(git -C "$REPO_DIR" rev-parse -q --verify "origin/$BASE_REF^{commit}" || git -C "$REPO_DIR" rev-parse -q --verify "$BASE_REF^{commit}") \
+      || fail "unknown BASE_REF $BASE_REF"
+    GIT_LFS_SKIP_SMUDGE=1 git -C "$REPO_DIR" worktree add -f --detach "$BASE_DIR" "$BASE_SHA" > "$WORK/base_build.log" 2>&1 || fail "worktree of $BASE_REF"
+    # the third-party libraries are the same: taken built from the first tree
+    for d in antlr/lib antlr/include thrift/lib thrift/include thrift/bin thrift/boost_1_80_0; do
+      [ -e "$REPO_DIR/thirdparty/$d" ] && { mkdir -p "$BASE_DIR/thirdparty/$(dirname $d)"; cp -a "$REPO_DIR/thirdparty/$d" "$BASE_DIR/thirdparty/$(dirname $d)/"; }
+    done
+    ( cd "$BASE_DIR/src" && make -j "$NCPU" \
+        CMAKE_ARGS="-DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DANTLR_BUILD_CPP_TESTS=OFF" \
+        CPPFLAGS="-std=c++17 -w -O2 -D__LINUX__" CFLAGS="-w -O2" ) >> "$WORK/base_build.log" 2>&1 \
+      || { grep -n -E '\*\*\*|error:|fatal error|No rule' "$WORK/base_build.log" | tail -20 >> "$STATUS"; fail "build of $BASE_REF (see base_build.log)"; }
+  fi
+  BASE2=; HEAD2=
+  if [ "$NODES" = 2 ]; then
+    BASE2=${NODE2_DIR}_base; HEAD2=$NODE2_DIR
+    [ -n "$NODE2_HOST" ] && { on2 "sudo mkdir -p $BASE2 && sudo chown \$(id -u):\$(id -g) $BASE2" || fail "directory of node 2 for $BASE_REF"; }
+    NODE_COPY_SRC=$BASE_DIR bash "$REPO_DIR/tests/tpch_sf1_correctness/aws/node_copy.sh" "$BASE2" $NODE2_HOST >> "$WORK/deps.log" 2>&1 || fail "copy of $BASE_REF to node 2"
+  fi
+  done_ "commit $(git -C "$BASE_DIR" rev-parse --short=10 HEAD)"
+
+  phase ab "$BASE_REF, then $REPO_REF: load, first statements, 22 queries each"
+  TPCH_SCALE=$SF TPCH_SE_PARTITIONS=$PARTS TPCH_SE_THREADS=$THREADS TPCH_SE_SIZE=$SE_SIZE TPCH_SE_LOAD_TIMEOUT=14400 \
+    python3 -u "$REPO_DIR/tests/tpch_sf1_correctness/aws/ab_scale.py" --base "$BASE_DIR" --head "$REPO_DIR" \
+      ${BASE2:+--base-node2 "$BASE2" --head-node2 "$HEAD2"} --data-dir "$DATA" --out "$WORK/ab" --timeout "$QTIMEOUT" \
+      --labels "$BASE_REF,$REPO_REF" 2>&1 \
+    | while IFS= read -r l; do echo "$l" >> "$WORK/ab.log"; case "$l" in base*|head*|*"did not come up"*|*rror*) status "$l";; esac; done
+  [ -f "$WORK/ab/ab_scale.md" ] && { echo >> "$WORK/matrix.md"; cat "$WORK/ab/ab_scale.md" >> "$WORK/matrix.md"; done_ "comparison added to the report"; } \
+    || status "the comparison did not finish (see ab.log; the partial numbers are in ab/)"
+fi
 echo "DONE rc=$RC" > "$WORK/result"
 status "DONE (run_all exit $RC; exit 1 means not every query passed)"

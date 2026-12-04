@@ -380,6 +380,12 @@ jobs:
       - name: Cached plans see a change made through the other node
         if: always()
         run: cd tests/tpch_sf1_correctness/scripts && python3 cluster_cache_check.py
+      - name: Caches under parallel readers and loads (one node, then two)
+        if: always()
+        run: |
+          cd tests/tpch_sf1_correctness/scripts
+          TPCH_SE_NODES=1 TPCH_SE_PARTITIONS=4 CACHE_STRESS_DURING_LOAD=1 python3 cache_stress.py 5
+          CACHE_STRESS_DURING_LOAD=1 python3 cache_stress.py 5
       - name: Matrix and node logs
         if: always()
         run: |
