@@ -10,7 +10,7 @@ aggregate and two joins on it from several clients at once: every answer must be
 the rows loaded so far. A stale cache shows as the answer of an earlier round.
 CACHE_STRESS_DURING_LOAD=1 also runs readers while the load runs (they must neither fail nor hang).
 """
-import os, sys, tempfile, threading
+import os, sys, tempfile, threading, time
 # several statements at once need threads: with the two of the other scripts the node's jobs wait for
 # each other for ever (four clients, two threads: no statement ends)
 os.environ['TPCH_SE_THREADS'] = str(max(8, int(os.environ.get('TPCH_SE_THREADS', '8'))))
@@ -19,6 +19,27 @@ import run_rapidsse as se
 N = 30000          # rows of t per round
 M = 500            # rows of u (loaded once); t.k is spread over 0..M-1
 READERS = 4
+
+
+def engine_context(why, at=None):
+    """What the engine logs of every node say around an error: printed at once (the logs rotate), so
+    that a failure seen once in a CI run leaves the place it came from."""
+    script = ('cd %s 2>/dev/null || exit 0; for f in se_0.log se.log; do [ -f "$f" ] || continue; '
+              'echo "--- $f: $(wc -l < "$f") lines"; '
+              'grep -n -i -E -B45 -A8 "SIGSEGV|SIGBUS|SIGABRT|RASSERT|NEVER_REACH" "$f" | grep -v "non-hibernating" | tail -260; '
+              'done; echo "--- at the time of the failure (%s)"; '
+              'cat se_0.log se.log 2>/dev/null | grep -F "%s" | grep -v "non-hibernating" | tail -150; '
+              'echo "--- last lines of se.log"; tail -40 se.log 2>/dev/null')
+    print('==== engine logs after: %s' % why, flush=True)
+    for i in range(se.NODES):
+        print('==== node %d (%s)' % (i + 1, se.node_dir(i)), flush=True)
+        try:
+            # the ten seconds of the failure (the log lines start with "[date HH:MM:SS]")
+            ten = (at or time.strftime('%H:%M:%S'))[:7]
+            out = se.on_node(i, script % (se.node_dir(i), ten, ' ' + ten), capture_output=True, timeout=60).stdout
+        except Exception as e:      # the diagnosis must not hide the failure
+            out = 'could not read: %s' % e
+        print(out[-20000:], flush=True)
 
 
 def main():
@@ -58,13 +79,16 @@ def main():
         # readers while the load runs: no failure, no hang (their answers are of some moment of the load)
         stop = threading.Event()
         errs = []
+        err_at = []
 
         def reader(i):
             while not stop.is_set():
                 for name, q in queries.items():
                     rc, out, dt = se.shell(q, 120)
                     if rc != 0 or 'rror' in out:
-                        errs.append('%s during the load of round %d: %s' % (name, r + 1, out[:120].replace('\n', ' ')))
+                        err_at.append(time.strftime('%H:%M:%S'))
+                        errs.append('%s during the load of round %d at %s (rc %d): %s' % (
+                            name, r + 1, time.strftime('%H:%M:%S'), rc, out[:400].replace('\n', ' ')))
         # CACHE_STRESS_DURING_LOAD=1: also readers on the table while it is loaded
         ths = [threading.Thread(target=reader, args=(i,)) for i in range(2 if os.environ.get('CACHE_STRESS_DURING_LOAD') == '1' else 0)]
         for t in ths:
@@ -74,6 +98,8 @@ def main():
         for t in ths:
             t.join()
         bad += errs
+        if errs:
+            engine_context('; '.join(errs[:3]), err_at[0])
         # after the load: every client, at the same time, gets the rows loaded so far
         want = {'count': ['%d' % tot['n']], 'sum': ['%d' % tot['sum_lt250']],
                 'join': ['%d,%d' % (tot['join_n'], tot['join_v'])],
@@ -93,6 +119,8 @@ def main():
         wrong = sorted(set(name for (i, name), g in got.items() if g != want[name]))
         print('  round %d: %d rows, %d answers, %s%s' % (r + 1, tot['n'], len(got), 'all right' if not wrong else 'WRONG: ' + ', '.join(wrong),
               '' if not errs else '; %d failures during the load' % len(errs)), flush=True)
+        if wrong:
+            engine_context('wrong answers in round %d: %s' % (r + 1, ', '.join(wrong)))
         for name in wrong:
             bad.append('round %d %s: got %s, want %s' % (r + 1, name, [g for (i, n), g in got.items() if n == name][0][:3], want[name][:3]))
     alive = se.alive()

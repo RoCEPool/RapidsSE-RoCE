@@ -147,6 +147,24 @@ namespace STORE
 			void vMaterialise(const char* azWhy);
 			static bool bLazy(void);
 
+			// A walk of the tree by a thread that does not run the partition (the optimiser's
+			// statistics, the join hash, the key sets) holds the read lock; an append of a buffer
+			// (vInsertEntries) holds the write lock. An insert compacts and splits the buffers of
+			// the tree: a walk next to it read entries that had moved (a SIGSEGV in a count(*)
+			// compiled while its table was loaded).
+			struct ReadGuard {
+				IndexTree* p;
+				ReadGuard(IndexTree* pTree) : p(pTree) { if (p) p->m_okLock.vGrabRead(); }
+				~ReadGuard() { if (p) p->m_okLock.vDropRead(); }
+				ReadGuard(const ReadGuard&) = delete;
+			};
+			struct WriteGuard {
+				IndexTree* p;
+				WriteGuard(IndexTree* pTree) : p(pTree) { p->m_okLock.vGrabWrite(); }
+				~WriteGuard() { p->m_okLock.vDropWrite(); }
+				WriteGuard(const WriteGuard&) = delete;
+			};
+
 			void vCompact(void);
 
 			i8 iCountH0Entries(void);

@@ -1113,6 +1113,8 @@ void IndexTree::vInsertEntries(CrwBuffer* pCrwBuffer)
 {
   _precondition_(_ADDRESS_,_MAGIC_,CN_INDEXTREE,_FOOTER_);
 
+  WriteGuard oWrite(this);          // against the walks of other threads (IndexTree.hpp)
+
   //pEntBuffer->vShow();
 
   StreamDef* pStreamDef = pCrwBuffer->pStreamDef_dbuff();
@@ -2559,6 +2561,8 @@ namespace {
     i8 nTogether = 0;                          // rows that follow a row of their key in its buffer
     void* aBuf = nullptr;
     u8 uPrevBuffer = 0;
+    pIndexTree->vReady("join hash");        // before the read lock: filling takes the write lock
+    IndexTree::ReadGuard oRead(pIndexTree);
     for (void* aEnt = aExtern_IndexTreeBegin(pIndexTree, &aBuf); aEnt;
          aEnt = aExtern_EntBufferNextEntry(&aBuf, aEnt)) {
       Ent_int* pEnt = (Ent_int*) aEnt;
@@ -2967,6 +2971,8 @@ namespace {
         return;
       }
     }
+    pTree->vReady("keys");                  // before the read lock: filling takes the write lock
+    IndexTree::ReadGuard oRead(pTree);
     void* aBuf = nullptr;
     for (void* aEnt = aExtern_IndexTreeBegin(pTree, &aBuf); aEnt; aEnt = aExtern_EntBufferNextEntry(&aBuf, aEnt))
       if (! fKey(((Ent_int*) aEnt)->m_iIntElm0))
