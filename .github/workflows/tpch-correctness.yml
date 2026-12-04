@@ -446,7 +446,10 @@ jobs:
         if: always()
         run: |
           cd tests/tpch_sf1_correctness/scripts
-          for k in $(seq 12); do echo "=== two nodes, pass $k"; CACHE_STRESS_DURING_LOAD=1 python3 cache_stress.py 6 || exit 1; done
+          for k in $(seq 9); do
+            echo "=== pass $k: one node"; TPCH_SE_NODES=1 TPCH_SE_PARTITIONS=4 CACHE_STRESS_DURING_LOAD=1 python3 cache_stress.py 5 || exit 1
+            echo "=== pass $k: two nodes"; CACHE_STRESS_DURING_LOAD=1 python3 cache_stress.py 5 || exit 1
+          done
       - name: Matrix and node logs
         if: always()
         run: |
