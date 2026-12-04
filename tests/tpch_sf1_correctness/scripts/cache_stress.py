@@ -26,7 +26,7 @@ def engine_context(why, at=None):
     that a failure seen once in a CI run leaves the place it came from."""
     script = ('cd %s 2>/dev/null || exit 0; for f in se_0.log se.log; do [ -f "$f" ] || continue; '
               'echo "--- $f: $(wc -l < "$f") lines"; '
-              'grep -n -i -E -B12 -A6 "INTERNAL|RASSERT|ASSERT|NEVER_REACH|exception|terminate|signal|backtrace" "$f" | tail -160; '
+              'grep -n -i -E -B45 -A8 "SIGSEGV|SIGBUS|SIGABRT|RASSERT|NEVER_REACH" "$f" | grep -v "non-hibernating" | tail -260; '
               'done; echo "--- at the time of the failure (%s)"; '
               'cat se_0.log se.log 2>/dev/null | grep -F "%s" | grep -v "non-hibernating" | tail -150; '
               'echo "--- last lines of se.log"; tail -40 se.log 2>/dev/null')
