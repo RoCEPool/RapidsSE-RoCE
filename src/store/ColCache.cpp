@@ -39,6 +39,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <condition_variable>
+#include <unordered_set>
 #include <memory>
 #include <unistd.h>
 
@@ -63,8 +64,24 @@ namespace {
     std::vector<std::shared_ptr<ColData>> vCols;   // one per column (empty: not built)
   };
 
+  // No lock is shared by the partitions on the paths a query or a load runs.
+  //
+  // The cache of the columns of a buffer is in one of C_SHARDS shards, taken by the address of
+  // the buffer, each with its own lock: a partition that scans its buffers meets no other
+  // partition there. (One lock for the whole cache was taken once per buffer of every scan, about
+  // every nine thousand rows, by every partition: 96 threads in one queue.)
+  // g_oColCacheLock is left for the join snapshots only (the table of buffer numbers, the
+  // retired snapshots): the slow path of an index join, taken when a stage first reaches a
+  // buffer. Order: g_oColCacheLock, then a shard lock; never the other way round.
   std::mutex g_oColCacheLock;
-  std::unordered_map<void*, ColCacheEntry> g_oColCache;
+  const i8 C_SHARDS = 1024;
+  struct ColShard {
+    std::mutex oLock;
+    std::unordered_map<void*, ColCacheEntry> oMap;
+    std::unordered_set<void*> oBuilding;        // buffers being decoded outside the lock (bPrebuildCols)
+    std::condition_variable oCv;                // a build ended
+  };
+  ColShard g_aShard[C_SHARDS];
 
   // Which buffers may have an entry (here or a join snapshot): a bit by the hash of the buffer's
   // address, set under the lock when an entry is made, read without it. A buffer whose bit is
@@ -84,22 +101,17 @@ namespace {
     u8 u = uMaybeHash(p);
     g_auMaybe[u >> 6].fetch_or((u8)1 << (u & 63), std::memory_order_relaxed);
   }
-  void vMaybeClearAllNL(void)
+  // the shard of a buffer: the top 10 of the 20 bits, so that the bits of the buffers of a shard
+  // are 16 whole words of g_auMaybe, cleared with the shard (vColCacheBumpEpoch)
+  inline ColShard& rShardOf(void* p) { return g_aShard[uMaybeHash(p) >> 10]; }
+  void vMaybeClearShardNL(i8 iShard)
   {
-    for (i8 i = 0; i < C_MAYBE_WORDS; i++)
-      g_auMaybe[i].store(0, std::memory_order_relaxed);
+    for (i8 i = 0; i < C_MAYBE_WORDS / C_SHARDS; i++)
+      g_auMaybe[iShard * (C_MAYBE_WORDS / C_SHARDS) + i].store(0, std::memory_order_relaxed);
   }
 
-  // Columns are decoded without the lock (bPrebuildCols): the builds in progress, counted under
-  // the lock. A change of a buffer waits for them (vColCacheDrop), as it waited for the lock
-  // while the build held it. A mutex by buffer address keeps two threads from decoding the
-  // same buffer twice.
-  i8 g_nColCacheBuilders = 0;
-  std::condition_variable g_oColCacheBuildersCv;
-  const i8 C_BUILD_STRIPES = 64;
-  std::mutex g_aoBuildStripe[C_BUILD_STRIPES];
   std::atomic<i8> g_iColCacheEpoch(0);
-  i8 g_nColCacheBytes = 0;
+  std::atomic<i8> g_nColCacheBytes(0);
 
   // byte budget of the cache: environment variable SE_COLCACHE_MB, by default
   // a quarter of the physical memory; a column that does not fit is not
@@ -126,7 +138,12 @@ namespace {
   // The arrays a running handler reads stay alive while it reads them: each
   // call pins the arrays it hands out to the Dynamic_T that asked, until that
   // Dynamic_T asks again, so dropping an entry never frees them under a scan.
-  std::unordered_map<void*, std::vector<std::shared_ptr<ColData>>> g_oColCachePins;
+  // the columns a handler reads, by its Dynamic: a handler only meets its own entry
+  struct PinShard {
+    std::mutex oLock;
+    std::unordered_map<void*, std::vector<std::shared_ptr<ColData>>> oMap;
+  };
+  PinShard g_aPinShard[256];
 
   void vFreeEntry(ColCacheEntry& rEntry)
   {
@@ -162,45 +179,77 @@ namespace STORE {
   // a buffer's entry, and truncate) and of the catalogue (a Table or an Index
   // made or deleted): a cached statement is as old as the count it was
   // compiled at (Steps_SqlCompiler.cpp)
+  // The count moves only when it was read since it last moved: what was made at a value has to
+  // be told from what is made after the next change, and a change nobody looked between needs
+  // no new value. A load appends hundreds of millions of rows and nobody reads the count
+  // meanwhile; with one increment per row every loading thread wrote the same cache line.
+  // (Read: say so first, then read. Change: move only if somebody said so.)
   std::atomic<i8> g_iDataEpoch(0);
-  i8 iColCacheDataEpoch(void) { return g_iDataEpoch.load(std::memory_order_relaxed); }
+  std::atomic<bool> g_bDataEpochRead(true);
+  i8 iColCacheDataEpoch(void)
+  {
+    for (;;) {
+      if (! g_bDataEpochRead.load(std::memory_order_seq_cst))
+        g_bDataEpochRead.store(true, std::memory_order_seq_cst);
+      i8 iEpoch = g_iDataEpoch.load(std::memory_order_seq_cst);
+      // still said so after the read: the next change moves the count. (A change that took the
+      // mark between the two lines above has moved it or is about to, after this value or not:
+      // read again.)
+      if (g_bDataEpochRead.load(std::memory_order_seq_cst))
+        return iEpoch;
+    }
+  }
+  inline void vDataChanged(void)
+  {
+    if (g_bDataEpochRead.load(std::memory_order_seq_cst)) {
+      g_bDataEpochRead.store(false, std::memory_order_seq_cst);
+      g_iDataEpoch.fetch_add(1, std::memory_order_seq_cst);
+    }
+  }
   // a table or an index was made or dropped
-  void vColCacheCatalogueChanged(void) { g_iDataEpoch.fetch_add(1, std::memory_order_relaxed); }
+  void vColCacheCatalogueChanged(void) { vDataChanged(); }
 
-  bool bColCacheJoinEmptyNL(void);
   void vColCacheDrop(void* pCrwBuffer)
   {
-    g_iDataEpoch.fetch_add(1, std::memory_order_relaxed);
+    vDataChanged();
     if (! bMaybeCached(pCrwBuffer))
       return;                       // nothing was ever cached for this buffer
-    std::unique_lock<std::mutex> oGuard(g_oColCacheLock);
-    g_oColCacheBuildersCv.wait(oGuard, [] { return g_nColCacheBuilders == 0; });
+    std::lock_guard<std::mutex> oJoin(g_oColCacheLock);
     vColCacheJoinDropNL(pCrwBuffer);
-    auto it = g_oColCache.find(pCrwBuffer);
-    if (it != g_oColCache.end()) {
+    ColShard& rShard = rShardOf(pCrwBuffer);
+    std::unique_lock<std::mutex> oGuard(rShard.oLock);
+    // a build that is decoding this buffer ends first (it needs the shard lock only)
+    rShard.oCv.wait(oGuard, [&] { return ! rShard.oBuilding.count(pCrwBuffer); });
+    auto it = rShard.oMap.find(pCrwBuffer);
+    if (it != rShard.oMap.end()) {
       for (auto& a : it->second.vCols)
         if (a)
           g_nColCacheBytes -= a->nBytes();
       vFreeEntry(it->second);
-      g_oColCache.erase(it);
+      rShard.oMap.erase(it);
     }
-    if (g_oColCache.empty() && bColCacheJoinEmptyNL())
-      vMaybeClearAllNL();
   }
 
   // Drops the whole cache (truncate).
   void vColCacheBumpEpoch(void)
   {
-    g_iDataEpoch.fetch_add(1, std::memory_order_relaxed);
-    std::unique_lock<std::mutex> oGuard(g_oColCacheLock);
-    g_oColCacheBuildersCv.wait(oGuard, [] { return g_nColCacheBuilders == 0; });
-    g_iColCacheEpoch++;
+    vDataChanged();
+    std::lock_guard<std::mutex> oJoin(g_oColCacheLock);
+    g_iColCacheEpoch++;                         // builds in progress now discard what they decode
     vColCacheJoinDropAllNL();
-    for (auto& rItem : g_oColCache)
-      vFreeEntry(rItem.second);
-    g_oColCache.clear();
-    g_nColCacheBytes = 0;
-    vMaybeClearAllNL();
+    for (i8 i = 0; i < C_SHARDS; i++) {
+      ColShard& rShard = g_aShard[i];
+      std::unique_lock<std::mutex> oGuard(rShard.oLock);
+      rShard.oCv.wait(oGuard, [&] { return rShard.oBuilding.empty(); });
+      for (auto& rItem : rShard.oMap) {
+        for (auto& a : rItem.second.vCols)
+          if (a)
+            g_nColCacheBytes -= a->nBytes();
+        vFreeEntry(rItem.second);
+      }
+      rShard.oMap.clear();
+      vMaybeClearShardNL(i);                    // (join snapshots are registered under g_oColCacheLock)
+    }
   }
 }
 
@@ -265,9 +314,10 @@ namespace {
 
   // The columns in uColMask of the CRW buffer, built where missing; nullptr if
   // one of them cannot be cached (deleted heads, a type that is not 8 bytes
-  // wide, the budget). Called with g_oColCacheLock held.
+  // wide, the budget). Called with the lock of the buffer's shard held.
   ColCacheEntry* pBuildColsNL(CrwBuffer* pCrwBuffer, u8 uColMask)
   {
+    ColShard& rShard = rShardOf((void*)pCrwBuffer);
     RowNub* pNub = pCrwBuffer->pRowTray()->pNub();
     if (pNub->nHeadsDeleted() != 0)
       return nullptr;
@@ -288,7 +338,7 @@ namespace {
       return nullptr;
     void* aHead0 = pCrwBuffer->aGetHead(0);
 
-    ColCacheEntry& rEntry = g_oColCache[(void*)pCrwBuffer];
+    ColCacheEntry& rEntry = rShard.oMap[(void*)pCrwBuffer];
     vMaybeSetNL((void*)pCrwBuffer);
     if (rEntry.aHead0 != aHead0 || rEntry.nHeads != nHeads ||
         rEntry.iEpoch != g_iColCacheEpoch.load()) {
@@ -326,7 +376,7 @@ namespace {
 
 namespace {
   // The columns in uColMask the cache does not hold for this buffer as it is now; 0 also when
-  // they cannot be cached (pBuildColsNL then says so). Called with g_oColCacheLock held.
+  // they cannot be cached (pBuildColsNL then says so). Called with the shard lock held.
   u8 uMissingColsNL(CrwBuffer* pCrwBuffer, u8 uColMask, StreamDef** ppStreamDef, i8* pnHeads, void** paHead0)
   {
     RowNub* pNub = pCrwBuffer->pRowTray()->pNub();
@@ -350,8 +400,9 @@ namespace {
     *pnHeads = nHeads;
     *paHead0 = aHead0;
     u8 uMissing = uColMask;
-    auto it = g_oColCache.find((void*)pCrwBuffer);
-    if (it != g_oColCache.end() && it->second.aHead0 == aHead0 && it->second.nHeads == nHeads &&
+    ColShard& rShard = rShardOf((void*)pCrwBuffer);
+    auto it = rShard.oMap.find((void*)pCrwBuffer);
+    if (it != rShard.oMap.end() && it->second.aHead0 == aHead0 && it->second.nHeads == nHeads &&
         it->second.iEpoch == g_iColCacheEpoch.load()) {
       for (i8 i_Col = 0; i_Col < (i8)it->second.vCols.size() && i_Col < 64; i_Col++)
         if (it->second.vCols[i_Col])
@@ -362,56 +413,57 @@ namespace {
     return uMissing;
   }
 
-  // Decodes the missing columns in uColMask of a buffer WITHOUT the lock and puts them in the
-  // cache, so that pBuildColsNL, called next, finds them there. Under the lock the decoding of
+  // Decodes the missing columns in uColMask of a buffer WITHOUT a lock and puts them in the
+  // cache, so that pBuildColsNL, called next, finds them there. Under a lock the decoding of
   // every partition waited in one queue: the first statement that read lineitem after a load
   // took as long on 96 cores as on one (about a second per 1.5 million rows; more than the 120 s
   // the SF100 run allowed for its first count(*)).
-  // Called with the lock held, returns with it held; true when it was released in between, in
-  // which case anything the caller read under it is to be read again.
+  // rLock is the lock of the buffer's shard: held on entry and on return; true when it was
+  // released in between, in which case anything the caller read under it is to be read again.
+  // While a buffer is being decoded it is in oBuilding: a second build of it and a change of
+  // it (vColCacheDrop) wait for the first to end.
   bool bPrebuildCols(std::unique_lock<std::mutex>& rLock, CrwBuffer* pCrwBuffer, u8 uColMask)
   {
+    ColShard& rShard = rShardOf((void*)pCrwBuffer);
     StreamDef* pStreamDef = nullptr;
     i8 nHeads = 0;
     void* aHead0 = nullptr;
-    if (! uMissingColsNL(pCrwBuffer, uColMask, &pStreamDef, &nHeads, &aHead0))
-      return false;
-    // from here a change of the buffer waits (vColCacheDrop): its rows stay as they are
-    vMaybeSetNL((void*)pCrwBuffer);
-    g_nColCacheBuilders++;
-    rLock.unlock();
-    {
-      std::lock_guard<std::mutex> oStripe(g_aoBuildStripe[uMaybeHash((void*)pCrwBuffer) % C_BUILD_STRIPES]);
-      std::vector<std::shared_ptr<ColData>> vNew;
-      rLock.lock();
-      u8 uMissing = uMissingColsNL(pCrwBuffer, uColMask, &pStreamDef, &nHeads, &aHead0);   // built meanwhile?
-      i8 iEpoch = g_iColCacheEpoch.load();
-      rLock.unlock();
-      if (uMissing)
-        vDecodeCols(pCrwBuffer, pStreamDef, nHeads, uMissing, vNew);
-      rLock.lock();
-      if (uMissing && iEpoch == g_iColCacheEpoch.load()) {
-        ColCacheEntry& rEntry = g_oColCache[(void*)pCrwBuffer];
-        if (rEntry.aHead0 != aHead0 || rEntry.nHeads != nHeads || rEntry.iEpoch != iEpoch) {
-          for (auto& a : rEntry.vCols)
-            if (a)
-              g_nColCacheBytes -= a->nBytes();
-          vFreeEntry(rEntry);
-          rEntry.aHead0 = aHead0;
-          rEntry.nHeads = nHeads;
-          rEntry.iEpoch = iEpoch;
-        }
-        if (rEntry.vCols.size() < vNew.size())
-          rEntry.vCols.resize(vNew.size());
-        for (i8 i_Col = 0; i_Col < (i8)vNew.size() && i_Col < 64; i_Col++)
-          if (vNew[i_Col] && ! rEntry.vCols[i_Col]) {
-            g_nColCacheBytes += vNew[i_Col]->nBytes();
-            rEntry.vCols[i_Col] = vNew[i_Col];
-          }
-      }
-      g_nColCacheBuilders--;
+    bool bWaited = false;
+    while (rShard.oBuilding.count((void*)pCrwBuffer)) {     // another thread decodes it now
+      rShard.oCv.wait(rLock);
+      bWaited = true;
     }
-    g_oColCacheBuildersCv.notify_all();
+    u8 uMissing = uMissingColsNL(pCrwBuffer, uColMask, &pStreamDef, &nHeads, &aHead0);
+    if (! uMissing)
+      return bWaited;
+    i8 iEpoch = g_iColCacheEpoch.load();
+    vMaybeSetNL((void*)pCrwBuffer);             // from here a change of the buffer waits for this build
+    rShard.oBuilding.insert((void*)pCrwBuffer);
+    rLock.unlock();
+    std::vector<std::shared_ptr<ColData>> vNew;
+    vDecodeCols(pCrwBuffer, pStreamDef, nHeads, uMissing, vNew);
+    rLock.lock();
+    if (iEpoch == g_iColCacheEpoch.load()) {
+      ColCacheEntry& rEntry = rShard.oMap[(void*)pCrwBuffer];
+      if (rEntry.aHead0 != aHead0 || rEntry.nHeads != nHeads || rEntry.iEpoch != iEpoch) {
+        for (auto& a : rEntry.vCols)
+          if (a)
+            g_nColCacheBytes -= a->nBytes();
+        vFreeEntry(rEntry);
+        rEntry.aHead0 = aHead0;
+        rEntry.nHeads = nHeads;
+        rEntry.iEpoch = iEpoch;
+      }
+      if (rEntry.vCols.size() < vNew.size())
+        rEntry.vCols.resize(vNew.size());
+      for (i8 i_Col = 0; i_Col < (i8)vNew.size() && i_Col < 64; i_Col++)
+        if (vNew[i_Col] && ! rEntry.vCols[i_Col]) {
+          g_nColCacheBytes += vNew[i_Col]->nBytes();
+          rEntry.vCols[i_Col] = vNew[i_Col];
+        }
+    }
+    rShard.oBuilding.erase((void*)pCrwBuffer);
+    rShard.oCv.notify_all();
     return true;
   }
 }
@@ -428,20 +480,26 @@ extern "C" i8 iExtern_ColCache(void* aDynamic, u8 uColMask)
   if (! pCrwBuffer || ! uColMask)
     return 0;
 
-  std::unique_lock<std::mutex> oGuard(g_oColCacheLock);
-  bPrebuildCols(oGuard, pCrwBuffer, uColMask);
-
-  ColCacheEntry* pEntry = pBuildColsNL(pCrwBuffer, uColMask);
-  if (! pEntry)
-    return 0;
-
-  std::vector<std::shared_ptr<ColData>>& rPins = g_oColCachePins[aDynamic];
-  rPins.clear();
-  for (i8 i_Col = 0; i_Col < (i8)pEntry->vCols.size() && i_Col < 64; i_Col++)
-    if (uColMask & ((u8)1 << i_Col)) {
-      aDynamicT->m_aaColCache[i_Col] = pEntry->vCols[i_Col]->vCells.data();
-      rPins.push_back(pEntry->vCols[i_Col]);
-    }
+  // the columns, pinned while the lock of the buffer's shard is held ...
+  std::vector<std::shared_ptr<ColData>> vPins;
+  {
+    std::unique_lock<std::mutex> oGuard(rShardOf((void*)pCrwBuffer).oLock);
+    bPrebuildCols(oGuard, pCrwBuffer, uColMask);
+    ColCacheEntry* pEntry = pBuildColsNL(pCrwBuffer, uColMask);
+    if (! pEntry)
+      return 0;
+    for (i8 i_Col = 0; i_Col < (i8)pEntry->vCols.size() && i_Col < 64; i_Col++)
+      if (uColMask & ((u8)1 << i_Col)) {
+        aDynamicT->m_aaColCache[i_Col] = pEntry->vCols[i_Col]->vCells.data();
+        vPins.push_back(pEntry->vCols[i_Col]);
+      }
+  }
+  // ... and kept for this handler (by its Dynamic, in a shard of its own) until its next buffer
+  {
+    PinShard& rPinShard = g_aPinShard[((u8)aDynamic >> 6) * 0x9E3779B97F4A7C15ull >> 56];
+    std::lock_guard<std::mutex> oGuard(rPinShard.oLock);
+    rPinShard.oMap[aDynamic].swap(vPins);
+  }
 
   return 1;
 }
@@ -566,15 +624,24 @@ namespace {
 
     // build the columns asked for and those the snapshot holds: decoded without the lock
     // first, and then everything read under it is read again
+    // (g_oColCacheLock is not held while it decodes: the partitions that join into a table
+    // would wait for each other)
     if (! bPrebuilt) {
       bPrebuilt = true;
-      if (bPrebuildCols(oGuard, pCrwBuffer, uMask | pSnap->uMask))
-        goto L_Again;
+      u8 uBuild = uMask | pSnap->uMask;
+      oGuard.unlock();
+      {
+        std::unique_lock<std::mutex> oShard(rShardOf((void*)pCrwBuffer).oLock);
+        bPrebuildCols(oShard, pCrwBuffer, uBuild);
+      }
+      oGuard.lock();
+      goto L_Again;
     }
     JoinSnap* pNew = new JoinSnap;
     pNew->iEpoch = iEpoch;
     pNew->nHeads = nHeads;
     pNew->aHead0 = aHead0;
+    std::unique_lock<std::mutex> oShard(rShardOf((void*)pCrwBuffer).oLock);
     ColCacheEntry* pEntry = pBuildColsNL(pCrwBuffer, uMask | pSnap->uMask);
     if (! pEntry) {
       pNew->bNever = true;
@@ -591,6 +658,7 @@ namespace {
           pNew->vPins.push_back(pEntry->vCols[i_Col]);
         }
     }
+    oShard.unlock();
     g_oJoinBufferNo[(void*)pCrwBuffer] = uBuffer;
     vMaybeSetNL((void*)pCrwBuffer);
     vPublishNL(uBuffer, pNew);
@@ -612,8 +680,6 @@ namespace STORE {
     g_oJoinBufferNo.erase(it);
   }
 
-  bool bColCacheJoinEmptyNL(void) { return g_oJoinBufferNo.empty(); }
-
   void vColCacheJoinDropAllNL(void)
   {
     for (auto& rItem : g_oJoinBufferNo) {
@@ -633,7 +699,7 @@ namespace STORE {
   {
     if (iCol < 0 || iCol >= 64)
       return nullptr;
-    std::unique_lock<std::mutex> oGuard(g_oColCacheLock);
+    std::unique_lock<std::mutex> oGuard(rShardOf(pCrwBuffer).oLock);
     bPrebuildCols(oGuard, (CrwBuffer*) pCrwBuffer, (u8) 1 << iCol);
     ColCacheEntry* pEntry = pBuildColsNL((CrwBuffer*) pCrwBuffer, (u8) 1 << iCol);
     if (! pEntry || iCol >= (i8) pEntry->vCols.size() || ! pEntry->vCols[iCol])
