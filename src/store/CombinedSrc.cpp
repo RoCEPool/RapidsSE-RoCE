@@ -1217,6 +1217,9 @@ void CombinedSrc::vJoinHashAttach(OpSketch* pOpSketch, char* azInit)
     return;
   std::string sCall = "    vExtern_JoinHashAttach(" + std::string(azInfo, azComma - azInfo) + ");\n";
   vInsertText(azEol + 1, sCall.c_str());
+  // a deferred index is not built for the join: the attach makes its join hash
+  // from the table's rows (or builds the index when that cannot be done)
+  vHashJoinLazyFind(azInit);
 }
 
 // A hash join finds its index without building it when it is a deferred

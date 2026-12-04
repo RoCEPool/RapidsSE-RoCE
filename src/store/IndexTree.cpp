@@ -2314,6 +2314,9 @@ extern "C" void vExtern_HashJoinScanRange(void* aIndexInfo, i8 iCol, i8 iLo, i8 
 // here, on a worker thread): 1 /hash_join_walk, 2 /hash_join_replay,
 // 4 /optimiser_off_hash_join_bloom, 8 /hash_join_trace,
 // 16 /optimiser_off_hash_join_scan. Returns 3 (scan) where a walk would be.
+// the rows of a deferred index's table partition: those of its join hash
+static i8 nDeferredRows(IndexInfo* pIndexInfo);
+
 extern "C" i8 iExtern_HashJoinMode(void* aIndexInfo, i8 iFlags)
 {
   IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
@@ -2325,6 +2328,17 @@ extern "C" i8 iExtern_HashJoinMode(void* aIndexInfo, i8 iFlags)
   // (no walk or replay without the index); the index is built only when the
   // scan cannot be done, and the join goes on as with any index.
   if (pIndexTree->bDeferred()) {
+    // few rows stored (the replay rule below, against the table's rows):
+    // each is looked up in the join hash made from the table's rows
+    // (vExtern_JoinHashAttach), as an index join would look it up
+    i8 nTableRows = nDeferredRows(pIndexInfo);
+    if (pIndexInfo->m_aJoinHash && ! (iFlags & 1) &&
+        ((iFlags & 2) || (pHash->nRows + pIndexInfo->m_iHjSeen) * HJ_ENTRIES_PER_ROW < nTableRows)) {
+      if (iFlags & 8)
+        vTrace("hash join: %lld rows stored, deferred index (%lld rows): replay\n"_Stz,
+               (long long) pHash->nRows, (long long) nTableRows);
+      return 2;
+    }
     if (! (iFlags & 16) && bHashJoinScanPrepare(pIndexInfo, pHash)) {
       if (! pHash->bBuilt)
         pHash->vBuild();
@@ -2543,6 +2557,77 @@ namespace {
     pHash->bUse = true;
     return pHash;
   }
+
+  // The join hash of a deferred index, made from its table partition's rows
+  // in place of a walk of the index (which is not built): the key cells of
+  // every buffer from the column cache, each row's reference made from its
+  // buffer number and item (as the scanning hash join makes them), sorted by
+  // key and reference. Used whatever the rows per key: the alternative is to
+  // build the index. Not usable (bUse false) when a buffer's cells cannot be
+  // cached (deleted rows, budget) or it is too large.
+  std::shared_ptr<JoinHash> pJoinHashBuildScan(TablePtn* pTablePtn, IndexDef* pIndexDef, size_t nBudget)
+  {
+    std::shared_ptr<JoinHash> pHash = std::make_shared<JoinHash>();
+    pHash->iEpoch = STORE::iColCacheDataEpoch();
+    if (! pTablePtn || ! pIndexDef || pIndexDef->nColumns() != 1 || pIndexDef->eKeyKind() != KE_INT ||
+        ! pTablePtn->pCrwTablePtn())
+      return pHash;
+    Column* pKey = pTablePtn->pTable()->pStreamDef()->pFindColumn(pIndexDef->pGetColumn(0)->szColNm());
+    if (! pKey)
+      return pHash;
+    i8 iCol = pKey->iColumnNo();
+    std::vector<std::pair<i8, u8>> axRow;      // (key, row reference)
+    bool bOk = pTablePtn->pCrwTablePtn()->bForEachCrwBuffer([&](CrwBuffer* pCrwBuffer) {
+      i8 nHeads = pCrwBuffer->pRowTray()->pNub()->nHeads();
+      if (nHeads <= 0)
+        return true;
+      u8 uHead0 = (u8) pCrwBuffer->aGetHead(0) - (u8) 0x204800000000ull;
+      if ((uHead0 & ((1u << 20) - 1)) != 640)
+        return false;
+      void* pPin = nullptr;
+      const i8* aiKeys = aColCacheColumn(pCrwBuffer, iCol, &pPin);
+      if (! aiKeys)
+        return false;
+      for (i8 k = 0; k < nHeads; k++) {
+        if (aiKeys[k] == C_DATUM_NULL)        // (an index has no entry for a null key)
+          continue;
+        Ent_int xEnt;
+        memset(&xEnt, 0, sizeof xEnt);
+        xEnt.Rrf.m_uBuffer = uHead0 >> 20;
+        xEnt.Rrf.m_uItem = (u8) k;
+        u8 uRef = 0;
+        memcpy(&uRef, &xEnt.Rrf, 8);
+        axRow.push_back({aiKeys[k], uRef});
+      }
+      vColCacheUnpin(pPin);
+      return true;
+    });
+    if (! bOk || axRow.size() >= ((size_t) 1 << 31) || axRow.size() * 24 > nBudget)
+      return pHash;
+    std::sort(axRow.begin(), axRow.end());
+    std::vector<JoinHash::Slot> axKey;
+    pHash->auRef.reserve(axRow.size() + 1);
+    for (const auto& x : axRow) {
+      if (axKey.empty() || axKey.back().iKey != x.first)
+        axKey.push_back(JoinHash::Slot{x.first, (uint32_t) pHash->auRef.size(), 0});
+      axKey.back().nRows++;
+      pHash->auRef.push_back(x.second);
+    }
+    pHash->auRef.push_back(0);
+    u8 nSlots = 16;
+    while (nSlots < (u8) axKey.size() * 2)
+      nSlots <<= 1;
+    pHash->axSlot.assign(nSlots, JoinHash::Slot{0, 0, 0});
+    pHash->uMask = nSlots - 1;
+    for (const JoinHash::Slot& x : axKey) {
+      u8 u = JoinHash::uHash(x.iKey) & pHash->uMask;
+      while (pHash->axSlot[u].nRows)
+        u = (u + 1) & pHash->uMask;
+      pHash->axSlot[u] = x;
+    }
+    pHash->bUse = true;
+    return pHash;
+  }
 }
 
 // Called once by a stage for an index join on an integer key (generated code,
@@ -2554,8 +2639,12 @@ extern "C" void vExtern_JoinHashAttach(void* aIndexInfo)
   IndexTree* pIndexTree = (IndexTree*) pIndexInfo->m_aIndexTree;
   IndexDef* pIndexDef = (IndexDef*) pIndexInfo->m_aIndexDef;
   if (! pIndexTree || ! pIndexDef || pIndexDef->eKeyKind() != KE_INT || pIndexDef->nColumns() != 1 ||
-      pIndexInfo->m_aJoinHash || pIndexTree->bDeferred())
+      pIndexInfo->m_aJoinHash)
     return;
+  // A deferred index not built (found by vExtern_IndexFindLazy): its join hash
+  // is made from the table partition's rows, kept as any other; where that
+  // cannot be done, the index is built and the join goes on as before.
+  bool bDeferred = pIndexTree->bDeferred();
   std::shared_ptr<JoinHash> pHash;
   {
     std::lock_guard<std::mutex> oGuard(goJoinHashLock);
@@ -2584,15 +2673,36 @@ extern "C" void vExtern_JoinHashAttach(void* aIndexInfo)
           ++it;
         }
     }
-    pHash = pJoinHashBuild(pIndexTree, nUsed < C_JOINHASH_BUDGET ? C_JOINHASH_BUDGET - nUsed : 0);
+    size_t nLeft = nUsed < C_JOINHASH_BUDGET ? C_JOINHASH_BUDGET - nUsed : 0;
+    if (bDeferred) {
+      struct timespec t0, t1;
+      clock_gettime(CLOCK_MONOTONIC, &t0);
+      pHash = pJoinHashBuildScan((TablePtn*) pIndexInfo->m_aTable, pIndexDef, nLeft);
+      clock_gettime(CLOCK_MONOTONIC, &t1);
+      fprintf(stderr, "deferred index %s: join hash from the table's rows: %lld rows, %s, %.3f s\n",
+              (const char*) pIndexTree->pIndex()->szIndexNm()->azChar(),
+              (long long) (pHash->auRef.empty() ? 0 : pHash->auRef.size() - 1), pHash->bUse ? "used" : "not usable",
+              (double) (t1.tv_sec - t0.tv_sec) + (double) (t1.tv_nsec - t0.tv_nsec) / 1e9);
+    }
+    else
+      pHash = pJoinHashBuild(pIndexTree, nLeft);
     std::lock_guard<std::mutex> oGuard(goJoinHashLock);
     goJoinHash[pIndexTree] = pHash;
   }
-  if (! pHash->bUse)
+  if (! pHash->bUse) {
+    if (bDeferred)
+      ((TablePtn*) pIndexInfo->m_aTable)->vBuildDeferred(pIndexTree);
     return;
+  }
   pIndexInfo->m_aJoinHashPin = new std::shared_ptr<JoinHash>(pHash);
   pIndexInfo->m_aJoinHash = pHash.get();
   pIndexInfo->m_bJoinHashSmall = pHash->nBytes() <= C_JOINHASH_SMALL;
+}
+
+static i8 nDeferredRows(IndexInfo* pIndexInfo)
+{
+  JoinHash* pHash = (JoinHash*) pIndexInfo->m_aJoinHash;
+  return pHash && ! pHash->auRef.empty() ? (i8) pHash->auRef.size() - 1 : 0;
 }
 
 static void vJoinHashRange(IndexInfo* pIndexInfo)
