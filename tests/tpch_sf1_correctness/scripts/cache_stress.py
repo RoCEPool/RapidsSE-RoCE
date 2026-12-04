@@ -13,7 +13,7 @@ CACHE_STRESS_DURING_LOAD=1 also runs readers while the load runs (they must neit
 import os, sys, tempfile, threading
 # several statements at once need threads: with the two of the other scripts the node's jobs wait for
 # each other for ever (four clients, two threads: no statement ends)
-os.environ.setdefault('TPCH_SE_THREADS', '8')
+os.environ['TPCH_SE_THREADS'] = str(max(8, int(os.environ.get('TPCH_SE_THREADS', '8'))))
 import run_rapidsse as se
 
 N = 30000          # rows of t per round
