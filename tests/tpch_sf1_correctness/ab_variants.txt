@@ -1,8 +1,10 @@
 # Which part of the task-coordination change costs the short queries on 4 CPUs? (PR #95)
 # Remove this file before the merge.
-no_idle_spin      SE_IDLE_SPIN_USEC=0
-no_inline_run     SE_INLINE_RUN=0
-no_local_send     SE_LOCAL_JOB_SEND=0
-no_deferred_start SE_DEFERRED_OP_START=0
-no_tcp_nodelay    SE_TCP_NODELAY=0
+# Round 1: none of the five switches alone, and all off is no faster than head on the short
+# queries. Round 2: is it the place in the order (base ran first and last only), and how much
+# do two runs of one build differ?
+head_again
+base_again        tree=base
 all_off           SE_IDLE_SPIN_USEC=0 SE_INLINE_RUN=0 SE_LOCAL_JOB_SEND=0 SE_DEFERRED_OP_START=0 SE_TCP_NODELAY=0
+base_again2       tree=base
+head_again2

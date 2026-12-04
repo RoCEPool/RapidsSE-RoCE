@@ -20,6 +20,9 @@ a change costs or gains. One variant a line: a name, then NAME=VALUE settings, e
 
   no_idle_spin SE_IDLE_SPIN_USEC=0
 
+A name alone is head once more (how much two runs of one build differ); tree=base among the
+settings runs the base build (base away from the first and last place of the order).
+
 Each variant is a run of head like any other; the runs go base, head, the variants, then all of
 them again in reverse order, so a drift of the runner cancels out. The report gets a table of
 the variants against head (per query, and summed for the short, medium and long queries).
@@ -76,7 +79,7 @@ def main():
             w = line.split('#')[0].split()
             if w:
                 envs[w[0]] = dict(x.split('=', 1) for x in w[1:])
-                trees[w[0]] = trees['head']
+                trees[w[0]] = trees[envs[w[0]].pop('tree', 'head')]     # tree=base: the base build
         if envs:
             order = ['base', 'head'] + list(envs) + list(envs)[::-1] + ['head', 'base']
     best = dict((n, {}) for n in trees)
@@ -129,7 +132,8 @@ def main():
         md += ['', '## Head with one setting changed, against head', '',
                'Each column: head run with the settings below in the node\'s environment; change against '
                'head as it is. Short: under 30 ms in head; long: 60 ms and more.', '']
-        md += ['- `%s`: %s' % (n, ' '.join('%s=%s' % kv for kv in envs[n].items())) for n in names]
+        md += ['- `%s`: %s%s' % (n, 'base build ' if trees[n] == trees['base'] else '',
+                                  ' '.join('%s=%s' % kv for kv in envs[n].items()) or '(no settings)') for n in names]
         md += ['', '| Query | head ms | ' + ' | '.join(names) + ' |', '|---|---:|' + '---:|' * len(names)]
         hq = best['head']
         for q in c.QIDS:
@@ -143,6 +147,18 @@ def main():
             if h:
                 md.append('| %s (%d) | %d | ' % (label, len(qs), h) + ' | '.join(
                     '%+.1f%%' % (100.0 * (sum(best[n][q] for q in qs) - h) / h) for n in names) + ' |')
+        bq = best['base']
+        qs = [q for q in hq if q in bq and all(q in best[n] for n in names)]
+        if qs:
+            md += ['', 'Against base instead (same queries; short, medium, long as above):', '',
+                   '| Queries | base ms | head | ' + ' | '.join(names) + ' |', '|---|---:|---:|' + '---:|' * len(names)]
+            for label, sel in (('Short', lambda ms: ms < 30), ('Medium', lambda ms: 30 <= ms < 60),
+                               ('Long', lambda ms: ms >= 60), ('**Total**', lambda ms: True)):
+                g = [q for q in qs if sel(hq[q])]
+                b = sum(bq[q] for q in g)
+                if b:
+                    md.append('| %s (%d) | %d | ' % (label, len(g), b) + ' | '.join(
+                        '%+.1f%%' % (100.0 * (sum(best[n][q] for q in g) - b) / b) for n in ['head'] + names) + ' |')
         md += ['', 'Execute phase (best of each, summed over the queries), ms: head %d; ' % sum(d.get('execute', 0) for d in best_ph['head'].values())
                + '; '.join('%s %d' % (n, sum(d.get('execute', 0) for d in best_ph[n].values())) for n in names)]
     md.append('')
