@@ -7,6 +7,7 @@
 #              tests/tpch_sf1_correctness/aws/run_scale.sh of RapidsSE-RoCE on the first one (it
 #              drives the second by ssh), writes the status to the branch tpch-sf100-status of
 #              this repository every 150 s, collects the report and terminates the instances.
+# (us-east-2 by default: the account's projects run there.)
 # Cost guards: every instance shuts itself down (and is terminated) after max_hours; the job
 # terminates them in an always() step; the job itself stops after 345 minutes.
 name: tpch-sf100-aws
@@ -31,13 +32,16 @@ on:
         default: main
       max_hours:
         default: '5'
+      region:
+        description: "the account's projects may be limited to one region (us-east-2 for RoCEPool's)"
+        default: us-east-2
 permissions:
   contents: write
 concurrency: tpch-sf100-aws
 env:
   AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
   AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-  AWS_DEFAULT_REGION: us-east-1
+  AWS_DEFAULT_REGION: ${{ github.event.inputs.region }}
   ITYPE: ${{ github.event.inputs.instance_type }}
   NODES: ${{ github.event.inputs.nodes }}
 jobs:
@@ -59,9 +63,11 @@ jobs:
           echo "== availability zones that offer it"
           aws ec2 describe-instance-type-offerings --location-type availability-zone \
             --filters Name=instance-type,Values="$ITYPE" --query 'InstanceTypeOfferings[].Location' --output text
-          echo "== on-demand price USD/h per instance"
+          echo "== on-demand price USD/h per instance ($AWS_DEFAULT_REGION)"
+          case "$AWS_DEFAULT_REGION" in us-east-1) LOC="US East (N. Virginia)";; us-east-2) LOC="US East (Ohio)";;
+            us-west-2) LOC="US West (Oregon)";; *) LOC="$AWS_DEFAULT_REGION";; esac
           aws pricing get-products --region us-east-1 --service-code AmazonEC2 --filters \
-            Type=TERM_MATCH,Field=instanceType,Value="$ITYPE" "Type=TERM_MATCH,Field=location,Value=US East (N. Virginia)" \
+            Type=TERM_MATCH,Field=instanceType,Value="$ITYPE" "Type=TERM_MATCH,Field=location,Value=$LOC" \
             Type=TERM_MATCH,Field=operatingSystem,Value=Linux Type=TERM_MATCH,Field=tenancy,Value=Shared \
             Type=TERM_MATCH,Field=preInstalledSw,Value=NA Type=TERM_MATCH,Field=capacitystatus,Value=Used \
             --query 'PriceList[0]' --output text > p.json && python3 -c "import json;od=json.load(open('p.json'))['terms']['OnDemand'];print(list(list(od.values())[0]['priceDimensions'].values())[0]['pricePerUnit']['USD'])"
@@ -112,17 +118,19 @@ jobs:
           echo "PRIV2=$(sed -n 2p ips.txt | cut -f2)" >> "$GITHUB_ENV"
       - name: Start the run on node 1
         run: |
-          S="ssh -i key -o StrictHostKeyChecking=no -o ConnectTimeout=15 ubuntu@$HOST"
-          for i in $(seq 1 40); do $S true 2>/dev/null && break; sleep 10; done
-          # node 1 reaches node 2 with the key of this run
-          scp -i key -o StrictHostKeyChecking=no key "ubuntu@$HOST:.ssh/id_ed25519"
-          $S 'chmod 600 ~/.ssh/id_ed25519; sudo mkdir -p /data/tpch; sudo chown ubuntu /data /data/tpch'
+          S="ssh -i $PWD/key -o StrictHostKeyChecking=no -o ConnectTimeout=15 -o BatchMode=yes ubuntu@$HOST"
+          for i in $(seq 1 60); do $S true 2>/dev/null && break; echo "waiting for ssh ($i)"; sleep 10; done
+          $S true || { echo "node 1 does not answer ssh"; exit 1; }
+          # node 1 reaches node 2 with the key of this run (tar over ssh: no scp/SFTP needed)
+          $S 'umask 077; cat > ~/.ssh/id_ed25519' < key
+          $S 'chmod 600 ~/.ssh/id_ed25519; sudo mkdir -p /data/tpch; sudo chown ubuntu /data /data/tpch' || exit 1
           CL=
           if [ "$NODES" = 2 ]; then
-            for i in $(seq 1 40); do $S "ssh -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=10 ubuntu@$PRIV2 true" 2>/dev/null && break; sleep 10; done
+            for i in $(seq 1 60); do $S "ssh -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=10 ubuntu@$PRIV2 true" 2>/dev/null && break; echo "waiting for node 2 ($i)"; sleep 10; done
+            $S "ssh -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=10 ubuntu@$PRIV2 true" || { echo "node 1 does not reach node 2 by ssh"; exit 1; }
             CL="NODE2_HOST=ubuntu@$PRIV2 NODE_ADDRS=$PRIV1,$PRIV2 NODE2_DIR=/data/node2"
           fi
-          $S "curl -fsSL https://raw.githubusercontent.com/RoCEPool/RapidsSE-RoCE/$REF/tests/tpch_sf1_correctness/aws/run_scale.sh -o /data/run_scale.sh"
+          $S "curl -fsSL https://raw.githubusercontent.com/RoCEPool/RapidsSE-RoCE/$REF/tests/tpch_sf1_correctness/aws/run_scale.sh -o /data/run_scale.sh" || { echo "run_scale.sh of $REF not fetched"; exit 1; }
           $S "SF=$SF REPO_REF=$REF ${BASE_REF:+BASE_REF=$BASE_REF} WORK=/data/tpch $CL nohup bash /data/run_scale.sh > /data/tpch/console.log 2>&1 < /dev/null &"
           echo "started at $(date -u +%H:%M:%S) UTC"
       - uses: actions/checkout@v4
@@ -130,7 +138,9 @@ jobs:
           path: status
       - name: Follow the run (status to branch tpch-sf100-status every 150 s)
         run: |
-          S="ssh -i key -o StrictHostKeyChecking=no -o ConnectTimeout=15 ubuntu@$HOST"
+          # no -e: an ssh that fails (a dropped connection) must not end the follow loop
+          set +e
+          S="ssh -i $PWD/key -o StrictHostKeyChecking=no -o ConnectTimeout=15 -o BatchMode=yes ubuntu@$HOST"   # absolute: the loop runs in status/
           cd status
           git config user.name "tpch-sf100-aws"; git config user.email "actions@users.noreply.github.com"
           git checkout -q --orphan tpch-sf100-status; git rm -rq . 2>/dev/null || true
@@ -155,7 +165,11 @@ jobs:
         if: always()
         run: |
           mkdir -p out
-          scp -r -i key -o StrictHostKeyChecking=no "ubuntu@$HOST:/data/tpch/{status.txt,res.log,run.log,ab.log,matrix.md,report,ab,build.log,base_build.log,deps.log,console.log}" out/ 2>/dev/null || true
+          # one tar over ssh: scp (SFTP) does not expand {a,b} on the remote side
+          ssh -i key -o StrictHostKeyChecking=no -o BatchMode=yes "ubuntu@$HOST" \
+            'cd /data/tpch && tar czf - --ignore-failed-read status.txt res.log run.log ab.log matrix.md report ab build.log base_build.log deps.log console.log 2>/dev/null' \
+            | tar xzf - -C out || true
+          ls -la out
           cat out/matrix.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
       - uses: actions/upload-artifact@v4
         if: always()

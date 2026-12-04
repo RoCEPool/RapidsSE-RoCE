@@ -21,7 +21,7 @@ A query that fails or times out on `main` is a result, not a failure of the run.
 
 ## Machines and cost
 
-- 2 x r6a.12xlarge (48 vCPU, 384 GiB each), on demand, one cluster placement group, us-east-1.
+- 2 x r6a.12xlarge (48 vCPU, 384 GiB each), on demand, one cluster placement group, us-east-2 (the region the account uses).
   About 2.72 USD/h each (5.44 USD/h together; the survey prints the current price).
 - SF100 needs about 460 GiB in RapidsSE (4.6 GiB per scale factor, measured at SF1 and SF2), half
   on each node. DuckDB runs on node 1 alone.
