@@ -121,7 +121,8 @@ sub-queries), eq_closure (SQL compiler: a = b and b = c add a = c to the filter)
 behind the filter of a scan stays in the stage of the scan), sll_parse (SQL parsed with
 SLL prediction first, full LL only when that fails), hash_gbyagg (a GROUP BY keeps
 its groups in a hash table, not in the payload tree), scan_prune (a table scan steps
-over the columns its filters and project never read instead of inflating them) and
+over the columns its filters and project never read instead of inflating them), scan_prune_agg (the same when an
+aggregation without GROUP BY follows the scan: a count(*) decodes no column) and
 scan_gbyagg (a GROUP BY behind the project of a scan runs in the stage of the scan),
 join_project (a projection behind an inner index join stays in the stage of the join) and
 join_gbyagg (a GROUP BY behind that projection runs in the stage of the join) and

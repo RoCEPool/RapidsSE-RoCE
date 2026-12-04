@@ -2,6 +2,9 @@
 /* IndexTree.cpp -- Index Partition                                            */
 /*============================================================================*/
 
+#include <algorithm>
+#include <vector>
+#include <cstdlib>
 #include "BASE.h"
 
 #include "IndexDef.hpp"
@@ -1125,7 +1128,31 @@ void IndexTree::vInsertEntries(CrwBuffer* pCrwBuffer)
   // iterate thru each crw in buffer
   
   i8 nRows = pCrwBuffer->nRows();
-  for (i8 i_Row = 0; i_Row < nRows; i_Row++) {
+
+  // Integer keys go in in key order, not in row order: the rows of a buffer that follow each
+  // other in key order end in the same leaf or the next one, so a leaf and the path to it are
+  // read once for a run of rows and not once per row from cold memory. (The load of lineitem
+  // spent four tenths of its time looking for the place of an entry, with five indexes of keys
+  // in no order; that share grows with the tree.) Rows with the same key keep their order.
+  // Environment variable SE_INDEX_INSERT_SORT=0 inserts in row order as before.
+  static const bool bSortInsert = ! (getenv("SE_INDEX_INSERT_SORT") && atoi(getenv("SE_INDEX_INSERT_SORT")) == 0);
+  std::vector<std::pair<i8, i8>> vOrder;
+  if (bSortInsert && KE_INT == m_pIndexDef->eKeyKind() && nRows > 1) {
+    vOrder.resize(nRows);
+    for (i8 i_Row = 0; i_Row < nRows; i_Row++) {
+      xEntWrk.vReset();
+      aiDstk = ((i8*)xEntWrk.aKey()) - 1;
+      aHeadLine = pCrwBuffer->aGetHead(i_Row);
+      RowInflator::vInflate_Key_into_ElementArray(&aiDstk,aHeadLine,aiaColSet,
+                               pStreamDef,m_pIndexDef,SI_KEY);
+      xEntWrk.aEnt()->vKind(KE_INT);
+      vOrder[i_Row] = { xEntWrk.aEnt()->iIntElm0(), i_Row };
+    }
+    std::sort(vOrder.begin(), vOrder.end());
+  }
+
+  for (i8 i_Next = 0; i_Next < nRows; i_Next++) {
+    i8 i_Row = vOrder.empty() ? i_Next : vOrder[i_Next].second;
 
     xEntWrk.vReset();
     

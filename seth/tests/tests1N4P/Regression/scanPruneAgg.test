@@ -1,0 +1,53 @@
+/*----------------------------------------------------------------------------*/
+/* scanPruneAgg.test -- an aggregation right behind a scan reads only the     */
+/*                      columns it names                                      */
+/*----------------------------------------------------------------------------*/
+
+// count(*) of a table asked the column cache for every column of the table (the scan was not
+// pruned when an aggregation without GROUP BY followed it: CombinedSrc.cpp, SK_INFLATE_CRW).
+// Now the columns the aggregation and the filters do not name are skipped. The rows are the same
+// with the job tag /optimiser_off_scan_prune_agg (the scan as it was). Expected values counted
+// from the data files with a script.
+
+create table ${testName2}_c (ck integer not null, nk integer not null, seg integer);
+success
+create table ${testName2}_o (ok integer not null, ck integer not null);
+success
+load ${testName2}_c "../DATA/ReplCast/c.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_o "../DATA/ReplCast/o.tbl" <field_delimiter> = "|";
+success
+
+select count(*) from ${testName2}_c;
+rows: (1000)
+
+select count(*), sum(seg) from ${testName2}_c where nk = 3;
+rows: (200, 602)
+
+select min(ck), max(ck) from ${testName2}_c where seg >= 2;
+rows: (2, 1000)
+
+select count(*) from ${testName2}_o;
+rows: (3000)
+
+select count(*) from ${testName2}_c where seg = 1 and ck < 500;
+rows: (72)
+
+/optimiser_off_scan_prune_agg
+select count(*) from ${testName2}_c;
+rows: (1000)
+
+/optimiser_off_scan_prune_agg
+select count(*), sum(seg) from ${testName2}_c where nk = 3;
+rows: (200, 602)
+
+CLEANUP {
+  drop table ${testName2}_c;
+  mute
+  drop table ${testName2}_o;
+  mute
+}
+
+/*----------------------------------------------------------------------------*/
+/* end                                                                        */
+/*----------------------------------------------------------------------------*/
