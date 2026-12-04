@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Two builds of RapidsSE on the same machine(s), at any scale: load, first touch, queries.
+
+  ab_scale.py --base DIR --head DIR --data-dir DIR --out DIR [--base-node2 DIR --head-node2 DIR]
+
+DIR is a tree with a built node (DIR/bin/rapidsse, commands, src: aws/node_copy.sh makes one).
+The harness of THIS checkout drives both (client, cluster start by TPCH_SE_NODES and the other
+TPCH_SE_* variables); on a cluster --base-node2 / --head-node2 are the trees of node 2 on its host.
+For each tree, one after the other: start, load, the first count(*) of every table, then every
+query once (the first run after the load: it also decodes columns into the cache and compiles the
+code) and TPCH_TIMED_RUNS timed runs with their phases. No result is compared here: run_all.py
+checks the results of the head against the reference.
+Writes <out>/ab_scale.json and <out>/ab_scale.md (base, head, change for the load, the first
+statements and each query).
+"""
+import argparse, json, os, sys, time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, '..', 'scripts'))
+import common as c
+import run_rapidsse as se
+
+
+def run_tree(name, tree, tree2, data_dir, out, timeout):
+    os.environ['TPCH_SE_NODE_DIR_1'] = tree
+    if tree2:
+        os.environ['TPCH_SE_NODE_DIR_2'] = tree2
+    se.ENGINE_LOG = os.path.join(tree, 'se.log')
+    res = {'tree': tree, 'queries': {}}
+    t0 = time.time()
+    counts = se.start(data_dir, os.path.join(out, 'ab_%s_node.log' % name))
+    res['rows'] = counts
+    res['load_seconds'] = se.LOAD_SECONDS[-1]
+    res['count_seconds'] = dict(se.COUNT_SECONDS)
+    print('%s: load %.1f s, first count(*) %s' % (name, res['load_seconds'], res['count_seconds']), flush=True)
+    for q in c.QIDS:
+        stmt = open(os.path.join(c.QUERIES, 'q%s.sql' % q)).read().strip().rstrip(';')
+        rc, text, dt = se.shell(stmt + ';', timeout)
+        d = {'first_wall_ms': int(dt * 1000), 'first_ok': rc == 0 and 'rror' not in text[:200]}
+        if d['first_ok'] and se.alive():
+            ph = {}
+            d['best_ms'] = se.engine_time(stmt, timeout, ph)
+            d['runs_ms'] = ph.pop('runs', [])
+            d['phases_ms'] = {k: round(v, 1) for k, v in ph.items()}
+        else:
+            d['error'] = text[:200].replace('\n', ' ')
+        res['queries'][q] = d
+        print('%s Q%s: first %d ms, best %s ms %s' % (name, q, d['first_wall_ms'], d.get('best_ms'), d.get('error', '')), flush=True)
+        json.dump(res, open(os.path.join(out, 'ab_scale_%s.partial.json' % name), 'w'), indent=1)
+        if not se.alive():
+            res['died_on'] = q
+            print('%s: a node died on Q%s' % (name, q), flush=True)
+            break
+    se.stop()
+    res['seconds'] = round(time.time() - t0)
+    return res
+
+
+def pct(a, b):
+    return '%+.0f%%' % ((b / a - 1) * 100) if a and b else ''
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--base', required=True)
+    ap.add_argument('--head', required=True)
+    ap.add_argument('--base-node2', default='')
+    ap.add_argument('--head-node2', default='')
+    ap.add_argument('--data-dir', required=True)
+    ap.add_argument('--out', required=True)
+    ap.add_argument('--timeout', type=int, default=3600)
+    ap.add_argument('--labels', default='base,head')
+    a = ap.parse_args()
+    os.makedirs(a.out, exist_ok=True)
+    lb, lh = a.labels.split(',')
+    r = {}
+    r['base'] = run_tree('base', os.path.abspath(a.base), a.base_node2, a.data_dir, a.out, a.timeout)
+    r['head'] = run_tree('head', os.path.abspath(a.head), a.head_node2, a.data_dir, a.out, a.timeout)
+    json.dump(r, open(os.path.join(a.out, 'ab_scale.json'), 'w'), indent=1)
+    b, h = r['base'], r['head']
+    md = ['## RapidsSE: %s against %s on the same machine(s)' % (lb, lh), '',
+          '%s. Scale factor %g. Each build loaded the data and ran the queries itself, one build after the other.'
+          % (se.NODES == 1 and 'One node' or '%d nodes' % se.NODES, c.SCALE), '',
+          '| | %s | %s | change |' % (lb, lh), '|---|---:|---:|---:|',
+          '| Load, s | %.1f | %.1f | %s |' % (b['load_seconds'], h['load_seconds'], pct(b['load_seconds'], h['load_seconds']))]
+    for t in b['count_seconds']:
+        x, y = b['count_seconds'].get(t), h['count_seconds'].get(t)
+        if x is not None and y is not None:
+            md.append('| First count(*) of %s after the load, s | %.1f | %.1f | %s |' % (t, x, y, pct(x, y)))
+    md += ['', '| Query | %s first, ms | %s first, ms | change | %s best, ms | %s best, ms | change |' % (lb, lh, lb, lh),
+           '|---|---:|---:|---:|---:|---:|---:|']
+    tot = [0, 0, 0, 0]
+    for q in c.QIDS:
+        x, y = b['queries'].get(q, {}), h['queries'].get(q, {})
+        fx, fy, bx, by = x.get('first_wall_ms'), y.get('first_wall_ms'), x.get('best_ms'), y.get('best_ms')
+        if None not in (fx, fy, bx, by):
+            for i, v in enumerate((fx, fy, bx, by)):
+                tot[i] += v
+        md.append('| Q%s | %s | %s | %s | %s | %s | %s |' % (q, fx if fx is not None else x.get('error', '-')[:30], fy if fy is not None else '-',
+                                                          pct(fx, fy), bx if bx is not None else '-', by if by is not None else '-', pct(bx, by)))
+    md.append('| **Total** (queries timed on both) | **%d** | **%d** | **%s** | **%d** | **%d** | **%s** |'
+              % (tot[0], tot[1], pct(tot[0], tot[1]), tot[2], tot[3], pct(tot[2], tot[3])))
+    md += ['', 'First: the first run of the query after the load as the client sees it (it includes the client, about half '
+           'a second, the decoding of the columns it reads into the cache and the compile of its code). Best: the '
+           'best of the timed runs, time in the engine.', '']
+    open(os.path.join(a.out, 'ab_scale.md'), 'w').write('\n'.join(md))
+    print('\n'.join(md))
+
+
+if __name__ == '__main__':
+    main()

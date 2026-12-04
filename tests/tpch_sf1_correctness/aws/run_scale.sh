@@ -15,6 +15,8 @@
 #   THREADS     RapidsSE threads                     (default nproc)
 #   SE_SIZE     RapidsSE memory size                 (default 75% of RAM, in GB)
 #   QTIMEOUT    per-query timeout in seconds         (default 3600)
+#   BASE_REF    also build this branch or commit and compare it with REPO_REF on the same
+#               machine(s): load, first statement on each table, every query (aws/ab_scale.py)
 #
 # A cluster of two nodes (node 1 is this machine and runs this script, DuckDB and the client):
 #   NODE2_HOST    ssh target of the second machine, e.g. ubuntu@10.0.1.12 (key-based, no prompt)
@@ -121,8 +123,8 @@ if [ "$NODES" = 2 ]; then
     # node 2 compiles the generated query code itself and runs the same client-less binary
     on2 "export DEBIAN_FRONTEND=noninteractive; sudo apt-get update -qq && sudo apt-get install -y -qq build-essential clang util-linux procps iputils-ping" \
       >> "$WORK/deps.log" 2>&1 || fail "packages of node 2 (see deps.log)"
-    # node 2 writes its node log under the same report path as node 1, on its own disk
-    on2 "sudo mkdir -p $NODE2_DIR $REPO_DIR/tests/tpch_sf1_correctness/reports && sudo chown -R \$(id -u):\$(id -g) $NODE2_DIR $REPO_DIR/tests/tpch_sf1_correctness/reports" || fail "directories of node 2"
+    # node 2 writes its node logs under the same paths as node 1 ($WORK/...), on its own disk
+    on2 "sudo mkdir -p $WORK $NODE2_DIR $REPO_DIR/tests/tpch_sf1_correctness/reports && sudo chown \$(id -u):\$(id -g) $WORK $NODE2_DIR && sudo chown -R \$(id -u):\$(id -g) $REPO_DIR/tests/tpch_sf1_correctness/reports" || fail "directories of node 2"
     bash "$REPO_DIR/tests/tpch_sf1_correctness/aws/node_copy.sh" "$NODE2_DIR" "$NODE2_HOST" >> "$WORK/deps.log" 2>&1 || fail "copy to node 2"
   else
     bash "$REPO_DIR/tests/tpch_sf1_correctness/aws/node_copy.sh" "$NODE2_DIR" >> "$WORK/deps.log" 2>&1 || fail "copy for node 2"
@@ -166,5 +168,40 @@ REPORT=$(ls -td "$REPO_DIR"/tests/tpch_sf1_correctness/reports/*/ 2>/dev/null | 
   on2 "tail -c 2000000 $f" > "$WORK/report/node2_$(basename "$f")" 2>/dev/null; done
 done_ "run_all exit $RC"
 [ -f "$WORK/matrix.md" ] || fail "no report"
+
+if [ -n "${BASE_REF:-}" ]; then
+  phase base "build $BASE_REF to compare with"
+  BASE_DIR=$WORK/base
+  if [ ! -x "$BASE_DIR/bin/rapidsse" ]; then
+    git -C "$REPO_DIR" fetch -q origin "$BASE_REF" 2>/dev/null || true
+    BASE_SHA=$(git -C "$REPO_DIR" rev-parse -q --verify "origin/$BASE_REF^{commit}" || git -C "$REPO_DIR" rev-parse -q --verify "$BASE_REF^{commit}") \
+      || fail "unknown BASE_REF $BASE_REF"
+    GIT_LFS_SKIP_SMUDGE=1 git -C "$REPO_DIR" worktree add -f --detach "$BASE_DIR" "$BASE_SHA" > "$WORK/base_build.log" 2>&1 || fail "worktree of $BASE_REF"
+    # the third-party libraries are the same: taken built from the first tree
+    for d in antlr/lib antlr/include thrift/lib thrift/include thrift/bin thrift/boost_1_80_0; do
+      [ -e "$REPO_DIR/thirdparty/$d" ] && { mkdir -p "$BASE_DIR/thirdparty/$(dirname $d)"; cp -a "$REPO_DIR/thirdparty/$d" "$BASE_DIR/thirdparty/$(dirname $d)/"; }
+    done
+    ( cd "$BASE_DIR/src" && make -j "$NCPU" \
+        CMAKE_ARGS="-DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DANTLR_BUILD_CPP_TESTS=OFF" \
+        CPPFLAGS="-std=c++17 -w -O2 -D__LINUX__" CFLAGS="-w -O2" ) >> "$WORK/base_build.log" 2>&1 \
+      || { grep -n -E '\*\*\*|error:|fatal error|No rule' "$WORK/base_build.log" | tail -20 >> "$STATUS"; fail "build of $BASE_REF (see base_build.log)"; }
+  fi
+  BASE2=; HEAD2=
+  if [ "$NODES" = 2 ]; then
+    BASE2=${NODE2_DIR}_base; HEAD2=$NODE2_DIR
+    [ -n "$NODE2_HOST" ] && { on2 "sudo mkdir -p $BASE2 && sudo chown \$(id -u):\$(id -g) $BASE2" || fail "directory of node 2 for $BASE_REF"; }
+    NODE_COPY_SRC=$BASE_DIR bash "$REPO_DIR/tests/tpch_sf1_correctness/aws/node_copy.sh" "$BASE2" $NODE2_HOST >> "$WORK/deps.log" 2>&1 || fail "copy of $BASE_REF to node 2"
+  fi
+  done_ "commit $(git -C "$BASE_DIR" rev-parse --short=10 HEAD)"
+
+  phase ab "$BASE_REF, then $REPO_REF: load, first statements, 22 queries each"
+  TPCH_SCALE=$SF TPCH_SE_PARTITIONS=$PARTS TPCH_SE_THREADS=$THREADS TPCH_SE_SIZE=$SE_SIZE TPCH_SE_LOAD_TIMEOUT=14400 \
+    python3 -u "$REPO_DIR/tests/tpch_sf1_correctness/aws/ab_scale.py" --base "$BASE_DIR" --head "$REPO_DIR" \
+      ${BASE2:+--base-node2 "$BASE2" --head-node2 "$HEAD2"} --data-dir "$DATA" --out "$WORK/ab" --timeout "$QTIMEOUT" \
+      --labels "$BASE_REF,$REPO_REF" 2>&1 \
+    | while IFS= read -r l; do echo "$l" >> "$WORK/ab.log"; case "$l" in base*|head*|*"did not come up"*|*rror*) status "$l";; esac; done
+  [ -f "$WORK/ab/ab_scale.md" ] && { echo >> "$WORK/matrix.md"; cat "$WORK/ab/ab_scale.md" >> "$WORK/matrix.md"; done_ "comparison added to the report"; } \
+    || status "the comparison did not finish (see ab.log; the partial numbers are in ab/)"
+fi
 echo "DONE rc=$RC" > "$WORK/result"
 status "DONE (run_all exit $RC; exit 1 means not every query passed)"

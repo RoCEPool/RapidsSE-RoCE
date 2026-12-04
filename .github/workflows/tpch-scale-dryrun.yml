@@ -71,6 +71,9 @@ jobs:
       QTIMEOUT: '900'
       NODE_ADDRS: '10.77.0.1,10.77.0.2'
       NODE2_DIR: /mnt/node2
+      BASE_REF: main          # the comparison of two builds the AWS run makes, here too
+      REPO_REF: pr            # (only the name in the report: the checkout is used as it is)
+      TPCH_TIMED_RUNS: '2'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -100,7 +103,7 @@ jobs:
           sudo mkdir -p /run/sshd
           sudo ip netns exec ns2 /usr/sbin/sshd -o ListenAddress=10.77.0.2 -o PidFile=/run/sshd2.pid
           ssh -o StrictHostKeyChecking=no -o BatchMode=yes "$USER@10.77.0.2" 'ip -4 addr show veth2 | grep inet'
-          sudo mkdir -p /mnt/tpch /mnt/node2 && sudo chown "$USER" /mnt/tpch /mnt/node2
+          sudo mkdir -p /mnt/tpch /mnt/node2 /mnt/node2_base && sudo chown "$USER" /mnt/tpch /mnt/node2 /mnt/node2_base
           echo "NODE2_HOST=$USER@10.77.0.2" >> "$GITHUB_ENV"
           free -g | sed -n 2p; df -h /mnt | tail -1
       - name: run_scale.sh on two nodes
@@ -123,4 +126,5 @@ jobs:
             /mnt/tpch/*.log
             /mnt/tpch/matrix.md
             /mnt/tpch/report
+            /mnt/tpch/ab
 

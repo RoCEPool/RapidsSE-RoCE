@@ -7,7 +7,7 @@
 #
 # The binary is copied, not rebuilt: every node of a cluster has to run the same build.
 set -euo pipefail
-SRC=$(cd "$(dirname "$0")/../../.." && pwd)
+SRC=${NODE_COPY_SRC:-$(cd "$(dirname "$0")/../../.." && pwd)}   # NODE_COPY_SRC: copy another tree than this one
 DST=$1
 HOST=${2:-}
 # bin: the node and its libraries; commands: the command dictionary; src: the code fragments and
