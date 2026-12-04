@@ -36,6 +36,7 @@ extern i8 g_nFindCalls;
 /*----------------------------------------------------------------------------*/
 Ent* IndexTree::aFindEntry(IndexTree* pIndexTree, Key* aKey)
 {
+  if (pIndexTree) pIndexTree->vReady("find");
   EntBuffer* pEntBuffer = nullptr;
   eKC eCmp;
 
@@ -79,6 +80,7 @@ Ent* IndexTree::aFindEntry(IndexTree* pIndexTree, Key* aKey)
 /*----------------------------------------------------------------------------*/
 Ent* IndexTree::aFindEntryAsc(IndexTree* pIndexTree, Key* aKey)
 {
+  if (pIndexTree) pIndexTree->vReady("find");
   EntBuffer* pEntBuffer = nullptr;
   eKC eCmp;
 
@@ -120,6 +122,7 @@ Ent* IndexTree::aFindEntryAsc(IndexTree* pIndexTree, Key* aKey)
 /*----------------------------------------------------------------------------*/
 Ent* IndexTree::aFindEntryAscDsc(IndexTree* pIndexTree, Key* aKey)
 {
+  if (pIndexTree) pIndexTree->vReady("find");
   EntBuffer* pEntBuffer = nullptr;
   eKC eCmp;
 
@@ -163,6 +166,7 @@ Ent* IndexTree::aFindEntryAscDsc(IndexTree* pIndexTree, Key* aKey)
 /*----------------------------------------------------------------------------*/
 Ent* IndexTree::aFindEntry_hint(IndexTree* pIndexTree, Key* aKey, Ent* aEnt_recent)
 {
+  if (pIndexTree) pIndexTree->vReady("find");
   UNUSED(aEnt_recent);
 
 //  i8 iStart;

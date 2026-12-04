@@ -19,6 +19,8 @@ namespace STORE { void vColCacheCatalogueChanged(void); }
 
 Index*  gpReadApiIndex;
 
+namespace STORE { class IndexTree; i8 nDeferredFanOut(IndexTree* pIndexTree, i8 nSample); }
+
 /*----------------------------------------------------------------------------*/
 /*-- Externs -----------------------------------------------------------------*/
 /*----------------------------------------------------------------------------*/
@@ -242,6 +244,12 @@ i8 Index::nEstKeyFanOut(void)
   eKE eKind = pIndexTree->eKeyKind();
   if (eKind != KE_INT && eKind != KE_GENERAL)
     return 1;
+  if (pIndexTree->bDeferred()) {
+    // a lazy index: from the key column (the same rows per key as the walk below gives)
+    i8 nFanOut = STORE::nDeferredFanOut(pIndexTree, C_FANOUT_SAMPLE);
+    if (nFanOut > 0)
+      return nFanOut;
+  }
 
   EntBuffer* pEntBuffer = nullptr;
   Ent* aEnt = IndexTree::aIndexBegin(pIndexTree, &pEntBuffer);

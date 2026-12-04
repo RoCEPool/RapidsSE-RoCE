@@ -20,6 +20,8 @@
 #include "Table.hpp"
 #include "CrwTablePtn.hpp"
 
+namespace STORE { bool bIndexDeferAppend(IndexTree* pIndexTree, i8 nRows); }
+
 /*----------------------------------------------------------------------------*/
 /*-- LifeCycle ---------------------------------------------------------------*/
 /*----------------------------------------------------------------------------*/
@@ -344,8 +346,9 @@ void TablePtn::vInsertIndexEntries(CrwBuffer *pCrwBuffer)
     // get index
     IndexTree* pIndexTree = m_pIndexTreeVec->pGet(i_Index);
 
-    // insert entries from EntBuffer into the index
-    pIndexTree->vInsertEntries(pCrwBuffer);
+    // insert entries from EntBuffer into the index (a lazy index only counts them)
+    if (! STORE::bIndexDeferAppend(pIndexTree, pCrwBuffer->nRows()))
+      pIndexTree->vInsertEntries(pCrwBuffer);
   }
 }
 
@@ -357,6 +360,20 @@ bool TablePtn::bPopulateIndex(i8 iIndexNo)
   _precondition_(_ADDRESS_, _MAGIC_, CN_TABLEPTN, _FOOTER_);
 
   IndexTree* pIndexTree = this->pIndexTree(iIndexNo);
+
+  // a lazy index of a table that has rows: count them, fill the tree when it is needed
+  if (IndexTree::bLazy() && m_eKind == CN_CRWTABLEPTN && pIndexTree->nEntriesNow() == 0 &&
+      ! pIndexTree->bDeferred()) {
+    i8 nRows = 0;
+    m_pCrwTablePtn->bForEachCrwBuffer([&](CrwBuffer* pCrwBuffer) {
+      nRows += pCrwBuffer->nRows();
+      return true;
+    });
+    if (nRows > 0)
+      STORE::bIndexDeferAppend(pIndexTree, nRows);
+    return true;
+  }
+
   bool b;
 
   switch (m_eKind) {

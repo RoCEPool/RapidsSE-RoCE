@@ -129,6 +129,7 @@ IndexTree::IndexTree(Index* pIndex, IndexDef* pIndexDef, i8 i_TablePtn)
   m_nTreeInsertCnt = 0;
 
   m_bTreeDebug = false;
+  m_nDeferred = -1;
 
   _checkInitialised_(CN_INDEXTREE);
   
@@ -405,6 +406,7 @@ extern "C" void vExtern_IndexTreePositionGE_int(void* aIndexInfo) {
 	//		return;
 	//	}
 
+	pIndexTree->vReady("position");
 	EntBuffer* pRootBuffer = pIndexTree->pRootBuffer();
 	if ( !  pRootBuffer) {
 		pIndexInfo->m_aEntInt = nullptr;
@@ -565,6 +567,7 @@ extern "C" void vExtern_IndexTreePositionLE_int(void* aIndexInfo) {
 	//		return;
 	//	}
 
+	pIndexTree->vReady("position");
 	EntBuffer* pRootBuffer = pIndexTree->pRootBuffer();
 	if ( !  pRootBuffer) {
 		return;
@@ -684,6 +687,9 @@ Ent* IndexTree::aIndexBegin(IndexTree* pIndexTree, EntBuffer** ppEntBuffer)
   // indextree ?
   if ( ! pIndexTree )
     return nullptr;
+
+  if (! *ppEntBuffer)
+    pIndexTree->vReady("walk");
 
   //pIndexTree->vDump(false);
 
@@ -1404,6 +1410,8 @@ EntBuffer* IndexTree::pPositionH0Buffer_gen(Key* aFindKey)
 {
 	_precondition_(_ADDRESS_,_MAGIC_,CN_INDEXTREE,_FOOTER_);
 
+	vReady("position");
+
 	if (m_pRootEntBuffer) {
 		return m_pRootEntBuffer->pFindLeafBuffer_gen(aFindKey);
 	}
@@ -1417,6 +1425,8 @@ EntBuffer* IndexTree::pPositionH0Buffer_gen(Key* aFindKey)
 EntBuffer* IndexTree::pPositionH0Buffer_int(Key* aFindKey)
 {
 	_precondition_(_ADDRESS_,_MAGIC_,CN_INDEXTREE,_FOOTER_);
+
+	vReady("position");
 
 	if (m_pRootEntBuffer) {
 		return m_pRootEntBuffer->pFindLeafBuffer_int(aFindKey);
@@ -2350,6 +2360,148 @@ extern "C" void* aExtern_HashJoinFirst(void* aIndexInfo, i8 iKey)
 }
 
 /*----------------------------------------------------------------------------*/
+/* lazy indexes: an index a load leaves empty until something needs its tree  */
+/*----------------------------------------------------------------------------*/
+// With SE_INDEX_LAZY=1 an append does not put the rows of a buffer into the
+// indexes of the table: it counts them (m_nDeferred). The joins that do not
+// need the tree never fill it: the join hash of an integer-key index is made
+// from a scan of the key column (pJoinHashBuildScan), the scanning hash join
+// reads the key column, and the optimiser's statistics come from the column.
+// Whatever does need the tree (a range position, an ordered walk, a string
+// key, a delete) fills it first, once, from the buffers of the partition
+// (vMaterialise), and the index is an ordinary one from then on.
+// Measured on TPC-H SF1 the indexes were four fifths of the load time and
+// half of the memory (doc/design/lazy-index.md).
+namespace {
+  std::mutex gaoDeferLatch[64];
+  inline std::mutex& rDeferLatch(void* p) { return gaoDeferLatch[((u8) p >> 6) * 0x9E3779B97F4A7C15ull >> 58]; }
+  thread_local IndexTree* t_pMaterialising = nullptr;
+  std::atomic<i8> g_nMaterialised(0);
+}
+
+bool IndexTree::bLazy(void)
+{
+  static const bool b = getenv("SE_INDEX_LAZY") && atoi(getenv("SE_INDEX_LAZY")) != 0;
+  return b;
+}
+
+void IndexTree::vMaterialise(const char* azWhy)
+{
+  if (m_nDeferred < 0 || t_pMaterialising == this)
+    return;
+  std::lock_guard<std::mutex> oGuard(rDeferLatch(this));
+  if (m_nDeferred < 0)
+    return;
+  Table* pTable = m_pIndex ? m_pIndex->pTable() : nullptr;
+  TablePtn* pTablePtn = pTable ? pTable->pTablePtn(m_i_TablePtn) : nullptr;
+  if (! pTablePtn || ! pTablePtn->pCrwTablePtn()) {
+    m_nDeferred = -1;
+    return;
+  }
+  i8 nRows = m_nDeferred;
+  t_pMaterialising = this;
+  pTablePtn->pCrwTablePtn()->bPopulateIndexTree(this);
+  t_pMaterialising = nullptr;
+  m_nDeferred = -1;
+  g_nMaterialised++;
+  if (getenv("SE_INDEX_LAZY_TRACE"))
+    fprintf(stderr, "lazy index: filled %s.%s partition %lld (%lld rows) for: %s\n",
+            (const char*) pTable->szTableNm()->azChar(), (const char*) m_pIndex->szIndexNm()->azChar(),
+            (long long) m_i_TablePtn, (long long) nRows, azWhy);
+}
+
+namespace STORE {
+  // An append of pCrwBuffer to a table partition, for one of its indexes: true when the rows
+  // were only counted (lazy), false when the caller has to insert them.
+  bool bIndexDeferAppend(IndexTree* pIndexTree, i8 nRows)
+  {
+    if (! IndexTree::bLazy())
+      return false;
+    std::lock_guard<std::mutex> oGuard(rDeferLatch(pIndexTree));
+    if (! pIndexTree->bDeferred() && pIndexTree->nEntriesNow() != 0)
+      return false;               // already an ordinary index with rows
+    pIndexTree->vDeferRows(nRows);
+    return true;
+  }
+
+  // The keys of the one integer column of a deferred index with the references of their rows
+  // (the 8 bytes of an Ent_int Rrf), from a scan of the key column of the partition's buffers.
+  // False when it cannot be had that way (the caller then fills the tree).
+  bool bDeferredKeys(IndexTree* pIndexTree, std::vector<std::pair<i8, u8>>& vKeyRef)
+  {
+    Index* pIndex = pIndexTree->pIndex();
+    IndexDef* pIndexDef = pIndex ? pIndex->pIndexDef() : nullptr;
+    Table* pTable = pIndex ? pIndex->pTable() : nullptr;
+    TablePtn* pTablePtn = pTable ? pTable->pTablePtn(pIndexTree->iTablePtnOfTree()) : nullptr;
+    if (! pIndexDef || ! pTablePtn || ! pTablePtn->pCrwTablePtn() ||
+        pIndexDef->nColumns() != 1 || pIndexDef->eKeyKind() != KE_INT)
+      return false;
+    Column* pKey = pTable->pStreamDef()->pFindColumn(pIndexDef->pGetColumn(0)->szColNm());
+    if (! pKey)
+      return false;
+    i8 iCol = pKey->iColumnNo();
+    vKeyRef.clear();
+    vKeyRef.reserve((size_t) pIndexTree->nEntriesNow());
+    bool bOk = pTablePtn->pCrwTablePtn()->bForEachCrwBuffer([&](CrwBuffer* pCrwBuffer) {
+      i8 nHeads = pCrwBuffer->pRowTray()->pNub()->nHeads();
+      if (nHeads <= 0)
+        return true;
+      void* pPin = nullptr;
+      const i8* aiKeys = aColCacheColumn(pCrwBuffer, iCol, &pPin);
+      if (! aiKeys)
+        return false;
+      Rrf xRowRef;
+      xRowRef.vBuffer(pCrwBuffer->iBufferNo());
+      for (i8 i_Row = 0; i_Row < nHeads; i_Row++) {
+        xRowRef.vItem(i_Row);
+        u8 uRef = 0;
+        memcpy(&uRef, &xRowRef, 8);
+        vKeyRef.push_back({aiKeys[i_Row], uRef});
+      }
+      vColCacheUnpin(pPin);
+      return true;
+    });
+    return bOk && (i8) vKeyRef.size() == pIndexTree->nEntriesNow();
+  }
+
+  // Index::nEstKeyFanOut for a deferred index: the rows per key among the nSample smallest
+  // keys, as the walk of the first nSample entries of the tree gives it. -1: fill the tree.
+  i8 nDeferredFanOut(IndexTree* pIndexTree, i8 nSample)
+  {
+    struct FanOut { IndexTree* pTree; i8 iEpoch; i8 nFanOut; };
+    static std::mutex oLock;
+    static std::vector<FanOut> vKept;
+    i8 iEpoch = STORE::iColCacheDataEpoch();
+    {
+      std::lock_guard<std::mutex> oGuard(oLock);
+      for (FanOut& x : vKept)
+        if (x.pTree == pIndexTree && x.iEpoch == iEpoch)
+          return x.nFanOut;
+    }
+    std::vector<std::pair<i8, u8>> vKeyRef;
+    if (! bDeferredKeys(pIndexTree, vKeyRef))
+      return -1;
+    std::vector<i8> aiKeys;
+    aiKeys.reserve(vKeyRef.size());
+    for (auto& x : vKeyRef)
+      aiKeys.push_back(x.first);
+    if ((i8) aiKeys.size() > nSample) {
+      std::nth_element(aiKeys.begin(), aiKeys.begin() + nSample, aiKeys.end());
+      aiKeys.resize(nSample);
+    }
+    std::sort(aiKeys.begin(), aiKeys.end());
+    i8 nKeys = (i8) (std::unique(aiKeys.begin(), aiKeys.end()) - aiKeys.begin());
+    i8 nEntries = (i8) std::min<size_t>(vKeyRef.size(), (size_t) nSample);
+    i8 nFanOut = nKeys > 0 ? (nEntries + nKeys - 1) / nKeys : 1;
+    std::lock_guard<std::mutex> oGuard(oLock);
+    if (vKept.size() > 256)
+      vKept.clear();
+    vKept.push_back({pIndexTree, iEpoch, nFanOut});
+    return nFanOut;
+  }
+}
+
+/*----------------------------------------------------------------------------*/
 /* join hash: the row references of an integer-key index by key                */
 /*----------------------------------------------------------------------------*/
 // An index join descends the index for every arriving row, a hash join scans
@@ -2398,7 +2550,7 @@ namespace {
     pHash->iEpoch = STORE::iColCacheDataEpoch();
     pHash->nInsert = pIndexTree->nTreeInsertCnt();
     pHash->nDelete = pIndexTree->nTreeDeleteCnt();
-    pHash->pRoot = pIndexTree->pRootBuffer();
+    pHash->pRoot = pIndexTree->pRootBufferAsIs();
     i8 nEntries = pIndexTree->nEntriesNow();
     if (nEntries <= 0 || nEntries >= ((i8) 1 << 31) || (size_t) nEntries * 8 > nBudget)
       return pHash;
@@ -2457,6 +2609,53 @@ namespace {
   }
 }
 
+namespace {
+  // The join hash of a deferred index: from the key column, not from a walk of the tree. The
+  // rows of a key are in storage order. Always used when it fits the budget: there is no tree
+  // to fall back to without filling it.
+  std::shared_ptr<JoinHash> pJoinHashBuildScan(IndexTree* pIndexTree, size_t nBudget)
+  {
+    std::shared_ptr<JoinHash> pHash = std::make_shared<JoinHash>();
+    pHash->iEpoch = STORE::iColCacheDataEpoch();
+    pHash->nInsert = pIndexTree->nTreeInsertCnt();
+    pHash->nDelete = pIndexTree->nTreeDeleteCnt();
+    pHash->pRoot = pIndexTree->pRootBufferAsIs();
+    i8 nEntries = pIndexTree->nEntriesNow();
+    if (nEntries <= 0 || nEntries >= ((i8) 1 << 31) || (size_t) nEntries * 24 > nBudget)
+      return pHash;
+    std::vector<std::pair<i8, u8>> vKeyRef;
+    if (! STORE::bDeferredKeys(pIndexTree, vKeyRef))
+      return pHash;
+    std::stable_sort(vKeyRef.begin(), vKeyRef.end(),
+                     [](const std::pair<i8, u8>& a, const std::pair<i8, u8>& b) { return a.first < b.first; });
+    pHash->auRef.reserve(vKeyRef.size() + 1);
+    i8 nKeys = 0;
+    for (size_t i = 0; i < vKeyRef.size(); i++)
+      if (i == 0 || vKeyRef[i].first != vKeyRef[i - 1].first)
+        nKeys++;
+    u8 nSlots = 16;
+    while (nSlots < (u8) nKeys * 2)
+      nSlots <<= 1;
+    pHash->axSlot.assign(nSlots, JoinHash::Slot{0, 0, 0});
+    pHash->uMask = nSlots - 1;
+    for (size_t i = 0; i < vKeyRef.size(); ) {
+      size_t j = i;
+      while (j < vKeyRef.size() && vKeyRef[j].first == vKeyRef[i].first) {
+        pHash->auRef.push_back(vKeyRef[j].second);
+        j++;
+      }
+      u8 u = JoinHash::uHash(vKeyRef[i].first) & pHash->uMask;
+      while (pHash->axSlot[u].nRows)
+        u = (u + 1) & pHash->uMask;
+      pHash->axSlot[u] = JoinHash::Slot{vKeyRef[i].first, (uint32_t) i, (uint32_t) (j - i)};
+      i = j;
+    }
+    pHash->auRef.push_back(0);
+    pHash->bUse = true;
+    return pHash;
+  }
+}
+
 // Called once by a stage for an index join on an integer key (generated code,
 // after vExtern_IndexFind): attach the join hash of the index, made now if
 // there is none or the index has changed.
@@ -2475,7 +2674,7 @@ extern "C" void vExtern_JoinHashAttach(void* aIndexInfo)
     if (it != goJoinHash.end()) {
       JoinHash* p = it->second.get();
       if (p->iEpoch == STORE::iColCacheDataEpoch() && p->nInsert == pIndexTree->nTreeInsertCnt() &&
-          p->nDelete == pIndexTree->nTreeDeleteCnt() && p->pRoot == (void*) pIndexTree->pRootBuffer())
+          p->nDelete == pIndexTree->nTreeDeleteCnt() && p->pRoot == (void*) pIndexTree->pRootBufferAsIs())
         pHash = it->second;
       else
         goJoinHash.erase(it);
@@ -2496,7 +2695,16 @@ extern "C" void vExtern_JoinHashAttach(void* aIndexInfo)
           ++it;
         }
     }
-    pHash = pJoinHashBuild(pIndexTree, nUsed < C_JOINHASH_BUDGET ? C_JOINHASH_BUDGET - nUsed : 0);
+    size_t nBudget = nUsed < C_JOINHASH_BUDGET ? C_JOINHASH_BUDGET - nUsed : 0;
+    if (pIndexTree->bDeferred()) {
+      pHash = pJoinHashBuildScan(pIndexTree, nBudget);
+      if (! pHash->bUse) {        // not from the column: an ordinary index from now on
+        pIndexTree->vReady("join hash");
+        pHash = pJoinHashBuild(pIndexTree, nBudget);
+      }
+    }
+    else
+      pHash = pJoinHashBuild(pIndexTree, nBudget);
     std::lock_guard<std::mutex> oGuard(goJoinHashLock);
     goJoinHash[pIndexTree] = pHash;
   }
@@ -2746,6 +2954,27 @@ static void* aGbyHashFindGen(void* aIndexInfo, void* pEntWrk, void* aKey, i8 nPa
 // epoch (STORE::iColCacheDataEpoch) and index; dense keys take a byte each,
 // others a hash map.
 namespace {
+  // every key of an integer-key index of a table partition: from the key column when the
+  // index is a lazy one that was not filled (no order then), else from a walk of the tree
+  template <class F> void vForEachIndexKey(IndexTree* pTree, F fKey)
+  {
+    if (pTree->bDeferred()) {
+      std::vector<std::pair<i8, u8>> vKeyRef;
+      if (STORE::bDeferredKeys(pTree, vKeyRef)) {
+        for (auto& x : vKeyRef)
+          if (! fKey(x.first))
+            return;
+        return;
+      }
+    }
+    void* aBuf = nullptr;
+    for (void* aEnt = aExtern_IndexTreeBegin(pTree, &aBuf); aEnt; aEnt = aExtern_EntBufferNextEntry(&aBuf, aEnt))
+      if (! fKey(((Ent_int*) aEnt)->m_iIntElm0))
+        return;
+  }
+}
+
+namespace {
   struct PtnDir {
     Table* pTable = nullptr;
     i8 iIndexNo = 0;
@@ -2781,36 +3010,35 @@ namespace {
     }
     // the range of the keys
     i8 iMin = 0, iMax = 0, nKeys = 0;
-    for (IndexTree* pTree : apTree) {
-      void* aBuf = nullptr;
-      for (void* aEnt = aExtern_IndexTreeBegin(pTree, &aBuf); aEnt; aEnt = aExtern_EntBufferNextEntry(&aBuf, aEnt)) {
-        i8 iKey = ((Ent_int*) aEnt)->m_iIntElm0;
+    for (IndexTree* pTree : apTree)
+      vForEachIndexKey(pTree, [&](i8 iKey) {
         if (nKeys == 0 || iKey < iMin) iMin = iKey;
         if (nKeys == 0 || iKey > iMax) iMax = iKey;
         nKeys++;
-      }
-    }
+        return true;
+      });
     if (nKeys == 0)
       return p;
     bool bDense = (u8) (iMax - iMin) < (u8) 256 << 20 && (u8) (iMax - iMin) <= (u8) nKeys * 8;
     if (bDense)
       p->aiDense.assign((size_t) (iMax - iMin + 1), 0);
     p->iMin = iMin;
-    for (i8 t = 0; t < nPtns; t++) {
-      void* aBuf = nullptr;
-      for (void* aEnt = aExtern_IndexTreeBegin(apTree[t], &aBuf); aEnt; aEnt = aExtern_EntBufferNextEntry(&aBuf, aEnt)) {
-        i8 iKey = ((Ent_int*) aEnt)->m_iIntElm0;
+    bool bApart = true;
+    for (i8 t = 0; t < nPtns && bApart; t++)
+      vForEachIndexKey(apTree[t], [&](i8 iKey) {
         if (iKey == C_DATUM_NULL)
-          continue;
+          return true;
         signed char& c = bDense ? p->aiDense[(size_t) (iKey - iMin)] : p->mSparse[iKey];
         if (c == 0)
           c = (signed char) (t + 1);
-        else if (c != (signed char) (t + 1)) {
-          p->aiDense.clear();                  // a key in two partitions: no directory
-          p->mSparse.clear();
-          return p;
-        }
-      }
+        else if (c != (signed char) (t + 1))
+          bApart = false;
+        return bApart;
+      });
+    if (! bApart) {
+      p->aiDense.clear();                      // a key in two partitions: no directory
+      p->mSparse.clear();
+      return p;
     }
     p->bUsable = true;
     return p;
@@ -2959,12 +3187,11 @@ namespace STORE {
         TablePtn* pTablePtn = pTable->pTablePtn(pTable->iPtnNoToTablePtn(tLglPtn));
         IndexTree* pTree = pTablePtn ? pTablePtn->pIndexTree(pIndex->iIndexNo()) : nullptr;
         if (! pTree) { bAll = false; break; }
-        void* aBuf = nullptr;
-        for (void* aEnt = aExtern_IndexTreeBegin(pTree, &aBuf); aEnt; aEnt = aExtern_EntBufferNextEntry(&aBuf, aEnt)) {
-          i8 iKey = ((Ent_int*) aEnt)->m_iIntElm0;
+        vForEachIndexKey(pTree, [&](i8 iKey) {
           if (iKey != C_DATUM_NULL)
             aiKeys.push_back(iKey);
-        }
+          return true;
+        });
       }
       if (bAll) {
         std::sort(aiKeys.begin(), aiKeys.end());
