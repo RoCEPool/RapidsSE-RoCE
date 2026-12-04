@@ -251,6 +251,8 @@ i8 Index::nEstKeyFanOut(void)
       return nFanOut;
   }
 
+  pIndexTree->vReady("fan-out");            // before the read lock: filling takes the write lock
+  IndexTree::ReadGuard oRead(pIndexTree);     // a load may be inserting into the tree now
   EntBuffer* pEntBuffer = nullptr;
   Ent* aEnt = IndexTree::aIndexBegin(pIndexTree, &pEntBuffer);
   Ent* aEnt_prev = nullptr;
