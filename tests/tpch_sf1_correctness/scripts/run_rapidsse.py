@@ -24,7 +24,7 @@ THREADS = int(os.environ.get('TPCH_SE_THREADS', '2'))
 ENGINE_LOG = os.path.join(c.REPO, 'se.log')
 # the JVM options of shell/seshell.sh (a short-lived client: serial collector,
 # first JIT compiler only)
-JVM_OPTIONS = os.environ.get('TPCH_SE_JVM_OPTIONS', '-XX:+UseSerialGC -XX:TieredStopAtLevel=1').split()
+JVM_OPTIONS = os.environ.get('TPCH_SE_JVM_OPTIONS', '-XX:+UseSerialGC -XX:TieredStopAtLevel=1 -XX:-UsePerfData').split()
 
 
 def shell(sql, timeout, node=0):
@@ -34,7 +34,10 @@ def shell(sql, timeout, node=0):
                         'com.rapidsdata.shell.RapidsShell', '--continueBatchOnError', '-s',
                         '-h', NODE_ADDRS[node], '-p', str(int(PORT) + (node if SAME_HOST else 0))],
                        input=sql, capture_output=True, text=True, env=ENV)
-    out = '\n'.join(l for l in p.stdout.splitlines() if not l.startswith('Picked up'))
+    # not rows: the JVM's own lines ("Picked up ...", and its log lines "[0.001s][warning]..."; several
+    # clients started at once warned about the shared hsperfdata file, and the warning was read as a row)
+    out = '\n'.join(l for l in p.stdout.splitlines()
+                    if not l.startswith('Picked up') and not re.match(r'\[\d+\.\d+s\]\[', l))
     return p.returncode, out, time.time() - t0
 
 

@@ -755,6 +755,19 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
             azPruneStart = m_azCodeCrs;
             iPruneEnd = j;
           }
+          // An aggregation without GROUP BY right behind the scan (count(*) of a
+          // table): it reads the cells it names and nothing else, so the columns
+          // it does not name are skipped as well. Without this a count(*) asked
+          // the column cache for every column of the table (16 for lineitem:
+          // 0.9 GB per scale factor decoded to count rows). Job tag
+          // /optimiser_off_scan_prune_agg keeps the scan as it was.
+          else if (j < pStencil->nItems() &&
+                   pStencil->pGet(j)->eSketchKind() == SK_AGGREG &&
+                   pStencil->pGet(j)->m_eHandlerKind == eCurrentHandler &&
+                   ! AM::JOB::bHasTag("<optimiser_off_scan_prune_agg>"_Stz)) {
+            azPruneStart = m_azCodeCrs;
+            iPruneEnd = j;
+          }
         }
         {
           char* azInflateStart = m_azCodeCrs;
