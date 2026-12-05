@@ -1,0 +1,87 @@
+/*----------------------------------------------------------------------------*/
+/* joinProjectDup.test -- a project in the stage of a join that emits a       */
+/* column of the arriving row twice                                           */
+/*----------------------------------------------------------------------------*/
+
+// A project behind an index join stays in the stage of the join
+// (fusedProjectJoin.test). It did not when it read one table column twice;
+// now it does when that column arrives at the join (it is not a column of the
+// joined table): the arriving cell is copied to both emitted columns, and two
+// arriving columns that are the same table column each set one of them
+// (XF_Synthesise_Craft_pipelineDef, the propagated columns). TPC-H Q7 carries
+// the name of a nation in two columns through four joins this way. Each query
+// also runs with /optimiser_off_join_project_dup (the project in a stage of
+// its own, as before). Expected rows: SQLite on the same files.
+
+create table ${testName2}_d (k integer not null, name varchar(20));
+success
+create index ${testName2}_d_Ix on ${testName2}_d (k);
+affected: 0
+create table ${testName2}_f (id integer not null, k integer, v integer);
+success
+create index ${testName2}_f_Ix on ${testName2}_f (k);
+affected: 0
+create table ${testName2}_e (k integer not null, name varchar(20));
+success
+create index ${testName2}_e_Ix on ${testName2}_e (k);
+affected: 0
+load ${testName2}_d "../DATA/JoinHash/d1.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_f "../DATA/JoinHash/f1.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_e "../DATA/JoinHash/d2.tbl" <field_delimiter> = "|";
+success
+
+select d.name, d.name, f.id from ${testName2}_d d, ${testName2}_f f where d.k = f.k order by f.id;
+rows: ('one', 'one', 10)
+      ('one', 'one', 11)
+      ('two', 'two', 12)
+      ('five', 'five', 15)
+
+/optimiser_off_join_project_dup
+select d.name, d.name, f.id from ${testName2}_d d, ${testName2}_f f where d.k = f.k order by f.id;
+rows: ('one', 'one', 10)
+      ('one', 'one', 11)
+      ('two', 'two', 12)
+      ('five', 'five', 15)
+
+select d.name, f.id, d.name, e.name from ${testName2}_d d, ${testName2}_f f, ${testName2}_e e where d.k = f.k and e.k = f.k order by f.id;
+rows: ('two', 12, 'two', 'deux')
+
+/optimiser_off_join_project_dup
+select d.name, f.id, d.name, e.name from ${testName2}_d d, ${testName2}_f f, ${testName2}_e e where d.k = f.k and e.k = f.k order by f.id;
+rows: ('two', 12, 'two', 'deux')
+
+select d.name, f.v, d.name, f.id, e.name, d.k from ${testName2}_d d, ${testName2}_f f, ${testName2}_e e where d.k = f.k and e.k = f.k and f.v > 100 order by f.id;
+rows: ('two', 120, 'two', 12, 'deux', 2)
+
+/optimiser_off_join_project_dup
+select d.name, f.v, d.name, f.id, e.name, d.k from ${testName2}_d d, ${testName2}_f f, ${testName2}_e e where d.k = f.k and e.k = f.k and f.v > 100 order by f.id;
+rows: ('two', 120, 'two', 12, 'deux', 2)
+
+select d1.name, d2.name, d1.name, f.id from ${testName2}_d d1, ${testName2}_f f, ${testName2}_d d2 where d1.k = f.k and d2.k = f.k and d2.name <> 'one' order by f.id;
+rows: ('two', 'two', 'two', 12)
+      ('five', 'five', 'five', 15)
+
+/optimiser_off_join_project_dup
+select d1.name, d2.name, d1.name, f.id from ${testName2}_d d1, ${testName2}_f f, ${testName2}_d d2 where d1.k = f.k and d2.k = f.k and d2.name <> 'one' order by f.id;
+rows: ('two', 'two', 'two', 12)
+      ('five', 'five', 'five', 15)
+
+select d.k, d.name, d.k, d.name, f.id from ${testName2}_d d, ${testName2}_f f where d.k = f.k and f.id <> 11 order by f.id;
+rows: (1, 'one', 1, 'one', 10)
+      (2, 'two', 2, 'two', 12)
+      (5, 'five', 5, 'five', 15)
+
+/optimiser_off_join_project_dup
+select d.k, d.name, d.k, d.name, f.id from ${testName2}_d d, ${testName2}_f f where d.k = f.k and f.id <> 11 order by f.id;
+rows: (1, 'one', 1, 'one', 10)
+      (2, 'two', 2, 'two', 12)
+      (5, 'five', 5, 'five', 15)
+
+drop table ${testName2}_d;
+success
+drop table ${testName2}_f;
+success
+drop table ${testName2}_e;
+success

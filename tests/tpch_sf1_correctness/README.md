@@ -124,7 +124,8 @@ its groups in a hash table, not in the payload tree), scan_prune (a table scan s
 over the columns its filters and project never read instead of inflating them), scan_prune_agg (the same when an
 aggregation without GROUP BY follows the scan: a count(*) decodes no column) and
 scan_gbyagg (a GROUP BY behind the project of a scan runs in the stage of the scan),
-join_project (a projection behind an inner index join stays in the stage of the join) and
+join_project (a projection behind an inner index join stays in the stage of the join),
+join_project_dup (also when it emits a column of the arriving row twice, as the nation name in Q7) and
 join_gbyagg (a GROUP BY behind that projection runs in the stage of the join) and
 join_prune (an index or cross join skips the columns of the joined table that no operator
 of its stage reads) and le_shortcut (an index join finds the upper end of its range from
