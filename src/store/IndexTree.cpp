@@ -2369,9 +2369,13 @@ extern "C" i8 iExtern_HashJoinMode(void* aIndexInfo, i8 iFlags)
     return 0;
   IndexTree* pIndexTree = (IndexTree*) pIndexInfo->m_aIndexTree;
   i8 nEntries = pIndexTree->nEntriesNow();
+  // (a lazy index without tree and without join hash: a replay would look every stored row up
+  // in the tree and so fill it; the scan of the key column needs neither)
+  bool bNoTree = pIndexTree->bDeferred() && ! pIndexInfo->m_aJoinHash;
   bool bWalk = (iFlags & 1) ||
                (! (iFlags & 2) &&
-                (pHash->nRows + pIndexInfo->m_iHjSeen) * HJ_ENTRIES_PER_ROW >= nEntries);
+                (bNoTree ||
+                 (pHash->nRows + pIndexInfo->m_iHjSeen) * HJ_ENTRIES_PER_ROW >= nEntries));
   if (iFlags & 8)
     vTrace("hash join: %lld rows stored, %lld index entries: %s\n"_Stz,
            (long long) pHash->nRows, (long long) nEntries, bWalk ? "walk" : "replay");
@@ -2412,6 +2416,10 @@ extern "C" i8 iExtern_HashJoinEntries(void* aIndexInfo)
 {
   IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
   IndexTree* pIndexTree = (IndexTree*) pIndexInfo->m_aIndexTree;
+  // a lazy index without tree and without join hash: no row goes straight to the index (it
+  // would fill the tree); they are all stored and the key column is scanned
+  if (pIndexTree && pIndexTree->bDeferred() && ! pIndexInfo->m_aJoinHash)
+    return -1;
   i8 n = pIndexTree ? pIndexTree->nEntriesNow() : 0;
   return n > 0 ? n : 1;
 }
@@ -2722,10 +2730,10 @@ namespace {
 }
 
 namespace {
-  // The join hash of a deferred index: from the key column, not from a walk of the tree. The
-  // rows of a key are in storage order. Always used when it fits the budget: there is no tree
-  // to fall back to without filling it.
-  std::shared_ptr<JoinHash> pJoinHashBuildScan(IndexTree* pIndexTree, size_t nBudget)
+  // The join hash of a lazy index: from the key column, not from a walk of the tree. Two passes
+  // over the keys, no sort: count the rows of each key, then put the row references in, the rows
+  // of a key in storage order. It lives as long as a stage holds it (vExtern_JoinHashAttachHj).
+  std::shared_ptr<JoinHash> pJoinHashBuildScan(IndexTree* pIndexTree)
   {
     std::shared_ptr<JoinHash> pHash = std::make_shared<JoinHash>();
     pHash->iEpoch = STORE::iColCacheDataEpoch();
@@ -2733,45 +2741,68 @@ namespace {
     pHash->nDelete = pIndexTree->nTreeDeleteCnt();
     pHash->pRoot = pIndexTree->pRootBufferAsIs();
     i8 nEntries = pIndexTree->nEntriesNow();
-    if (nEntries <= 0 || nEntries >= ((i8) 1 << 31) || (size_t) nEntries * 24 > nBudget)
+    if (nEntries <= 0 || nEntries >= ((i8) 1 << 31))
       return pHash;
     std::vector<std::pair<i8, u8>> vKeyRef;
     if (! STORE::bDeferredKeys(pIndexTree, vKeyRef))
       return pHash;
-    std::stable_sort(vKeyRef.begin(), vKeyRef.end(),
-                     [](const std::pair<i8, u8>& a, const std::pair<i8, u8>& b) { return a.first < b.first; });
-    pHash->auRef.reserve(vKeyRef.size() + 1);
-    i8 nKeys = 0;
-    for (size_t i = 0; i < vKeyRef.size(); i++)
-      if (i == 0 || vKeyRef[i].first != vKeyRef[i - 1].first)
-        nKeys++;
     u8 nSlots = 16;
-    while (nSlots < (u8) nKeys * 2)
+    while (nSlots < (u8) vKeyRef.size() * 2)
       nSlots <<= 1;
     pHash->axSlot.assign(nSlots, JoinHash::Slot{0, 0, 0});
     pHash->uMask = nSlots - 1;
-    for (size_t i = 0; i < vKeyRef.size(); ) {
-      size_t j = i;
-      while (j < vKeyRef.size() && vKeyRef[j].first == vKeyRef[i].first) {
-        pHash->auRef.push_back(vKeyRef[j].second);
-        j++;
-      }
-      u8 u = JoinHash::uHash(vKeyRef[i].first) & pHash->uMask;
-      while (pHash->axSlot[u].nRows)
+    std::vector<uint32_t> auSlotOf(vKeyRef.size());
+    for (size_t i = 0; i < vKeyRef.size(); i++) {
+      i8 iKey = vKeyRef[i].first;
+      u8 u = JoinHash::uHash(iKey) & pHash->uMask;
+      while (pHash->axSlot[u].nRows && pHash->axSlot[u].iKey != iKey)
         u = (u + 1) & pHash->uMask;
-      pHash->axSlot[u] = JoinHash::Slot{vKeyRef[i].first, (uint32_t) i, (uint32_t) (j - i)};
-      i = j;
+      pHash->axSlot[u].iKey = iKey;
+      pHash->axSlot[u].nRows++;
+      auSlotOf[i] = (uint32_t) u;
     }
-    pHash->auRef.push_back(0);
+    uint32_t iNext = 0;
+    for (JoinHash::Slot& x : pHash->axSlot)
+      if (x.nRows) {
+        x.uOff = iNext;
+        iNext += x.nRows;
+        x.nRows = 0;              // counts up again as the references go in
+      }
+    pHash->auRef.assign(vKeyRef.size() + 1, 0);
+    for (size_t i = 0; i < vKeyRef.size(); i++) {
+      JoinHash::Slot& x = pHash->axSlot[auSlotOf[i]];
+      pHash->auRef[x.uOff + x.nRows++] = vKeyRef[i].second;
+    }
     pHash->bUse = true;
     return pHash;
   }
+
+  // the join hashes of lazy indexes that some stage holds now, by tree
+  std::map<IndexTree*, std::weak_ptr<JoinHash>> goJoinHashTemp;
+}
+
+extern "C" void vExtern_JoinHashAttachHj(void* aIndexInfo, i8 bHashJoin);
+extern "C" void vExtern_JoinHashAttach(void* aIndexInfo)
+{
+  vExtern_JoinHashAttachHj(aIndexInfo, 0);
 }
 
 // Called once by a stage for an index join on an integer key (generated code,
-// after vExtern_IndexFind): attach the join hash of the index, made now if
-// there is none or the index has changed.
-extern "C" void vExtern_JoinHashAttach(void* aIndexInfo)
+// after vExtern_IndexFind): attach the join hash of the index.
+//
+// An index that has its tree (SE_INDEX_LAZY=0, or a lazy one that was filled): the join hash is
+// made from a walk of the tree and kept until the table changes, within a budget, as before.
+//
+// A lazy index without a tree: the join hash is made from the key column when a stage asks, and
+// there is no budget for it to run into as the data grows. It is made only where it is the right
+// side to hash:
+//   - the partition of the joined table is small (its hash fits the cache): the arriving rows
+//     probe it as they come, none is stored;
+//   - or the stage cannot run the scanning hash join (bHashJoin false: an outer, semi or anti
+//     join, a join behind another in its handler).
+// A large joined table in a stage that can run the scanning hash join gets none: the arriving
+// rows are hashed and the key column of the joined table is scanned (iExtern_HashJoinMode).
+extern "C" void vExtern_JoinHashAttachHj(void* aIndexInfo, i8 bHashJoin)
 {
   IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
   IndexTree* pIndexTree = (IndexTree*) pIndexInfo->m_aIndexTree;
@@ -2780,44 +2811,76 @@ extern "C" void vExtern_JoinHashAttach(void* aIndexInfo)
       pIndexInfo->m_aJoinHash)
     return;
   std::shared_ptr<JoinHash> pHash;
-  {
-    std::lock_guard<std::mutex> oGuard(goJoinHashLock);
-    auto it = goJoinHash.find(pIndexTree);
-    if (it != goJoinHash.end()) {
-      JoinHash* p = it->second.get();
-      if (p->iEpoch == STORE::iColCacheDataEpoch() && p->nInsert == pIndexTree->nTreeInsertCnt() &&
-          p->nDelete == pIndexTree->nTreeDeleteCnt() && p->pRoot == (void*) pIndexTree->pRootBufferAsIs())
-        pHash = it->second;
-      else
-        goJoinHash.erase(it);
-    }
-  }
-  if (! pHash) {
-    // (made outside the lock: the partitions of a table make theirs at the
-    // same time; two stages on one partition may both make it, one is kept)
-    size_t nUsed = 0;
+  if (pIndexTree->bDeferred()) {
+    // SE_JOINHASH_KEEP: 2 (default) a join hash that is made is kept until the table changes;
+    // 1 only the large ones are kept, the small ones are made for every query; 0 none is kept.
+    // Measured on SF1 (22 queries, warm): one node 1741 ms kept, 1682 ms with 1, 2575 ms with 0
+    // (Q04, Q21, Q22, Q13 make the hash of lineitem or orders again); two nodes 2797 ms kept,
+    // 3629 ms with 1 (a small hash made again costs 30 to 40 ms a query and index).
+    // What is kept: the small ones, at most 16 MB each, and the large ones of joins that cannot
+    // scan. The large ones of joins that can scan are not made at all (above).
+    static const int iKeep = getenv("SE_JOINHASH_KEEP") ? atoi(getenv("SE_JOINHASH_KEEP")) : 2;
+    bool bLarge = (size_t) pIndexTree->nEntriesNow() * 24 > C_JOINHASH_SMALL;
+    if (bHashJoin && bLarge)
+      return;
+    bool bKeep = iKeep == 2 || (iKeep == 1 && bLarge);
+    // one build a tree at a time: a second stage of the partition waits and takes the first's
+    std::lock_guard<std::mutex> oBuild(rDeferLatch(pIndexTree));
     {
       std::lock_guard<std::mutex> oGuard(goJoinHashLock);
-      i8 iEpoch = STORE::iColCacheDataEpoch();
-      for (auto it = goJoinHash.begin(); it != goJoinHash.end(); )
-        if (it->second->iEpoch != iEpoch)
-          it = goJoinHash.erase(it);           // of a dropped or changed table
-        else {
-          nUsed += it->second->nBytes();
-          ++it;
-        }
+      auto it = goJoinHashTemp.find(pIndexTree);
+      if (it != goJoinHashTemp.end()) {
+        pHash = it->second.lock();
+        if (pHash && ! (pHash->iEpoch == STORE::iColCacheDataEpoch() && pHash->bUse))
+          pHash.reset();
+      }
     }
-    size_t nBudget = nUsed < C_JOINHASH_BUDGET ? C_JOINHASH_BUDGET - nUsed : 0;
-    if (pIndexTree->bDeferred()) {
-      // Not usable (the budget, a buffer that cannot be cached): no join hash, and the tree
-      // stays as it is. The join may still not need it (the scanning hash join reads the key
-      // column); if it positions the index, that fills the tree (vReady).
-      pHash = pJoinHashBuildScan(pIndexTree, nBudget);
+    if (! pHash && pIndexTree->bDeferred()) {
+      pHash = pJoinHashBuildScan(pIndexTree);
+      if (! pHash->bUse)
+        return;                   // (a buffer that cannot be cached: the join fills the tree)
+      std::lock_guard<std::mutex> oGuard(goJoinHashLock);
+      goJoinHashTemp[pIndexTree] = pHash;
+      if (bKeep) {
+        static std::map<IndexTree*, std::shared_ptr<JoinHash>> mKept;
+        mKept[pIndexTree] = pHash;          // (the one of the table before it changed goes)
+      }
     }
-    else
-      pHash = pJoinHashBuild(pIndexTree, nBudget);
-    std::lock_guard<std::mutex> oGuard(goJoinHashLock);
-    goJoinHash[pIndexTree] = pHash;
+    if (! pHash)
+      return;
+  }
+  else {
+    {
+      std::lock_guard<std::mutex> oGuard(goJoinHashLock);
+      auto it = goJoinHash.find(pIndexTree);
+      if (it != goJoinHash.end()) {
+        JoinHash* p = it->second.get();
+        if (p->iEpoch == STORE::iColCacheDataEpoch() && p->nInsert == pIndexTree->nTreeInsertCnt() &&
+            p->nDelete == pIndexTree->nTreeDeleteCnt() && p->pRoot == (void*) pIndexTree->pRootBufferAsIs())
+          pHash = it->second;
+        else
+          goJoinHash.erase(it);
+      }
+    }
+    if (! pHash) {
+      // (made outside the lock: the partitions of a table make theirs at the
+      // same time; two stages on one partition may both make it, one is kept)
+      size_t nUsed = 0;
+      {
+        std::lock_guard<std::mutex> oGuard(goJoinHashLock);
+        i8 iEpoch = STORE::iColCacheDataEpoch();
+        for (auto it = goJoinHash.begin(); it != goJoinHash.end(); )
+          if (it->second->iEpoch != iEpoch)
+            it = goJoinHash.erase(it);           // of a dropped or changed table
+          else {
+            nUsed += it->second->nBytes();
+            ++it;
+          }
+      }
+      pHash = pJoinHashBuild(pIndexTree, nUsed < C_JOINHASH_BUDGET ? C_JOINHASH_BUDGET - nUsed : 0);
+      std::lock_guard<std::mutex> oGuard(goJoinHashLock);
+      goJoinHash[pIndexTree] = pHash;
+    }
   }
   if (! pHash->bUse)
     return;

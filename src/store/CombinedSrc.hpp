@@ -42,7 +42,7 @@ namespace STORE {
   public:
     // between two consecutive stages (Stencil::eSynthesise)
     static bool bPruneTub(std::string& rsStageA, const std::string& rsStageB);
-    void vJoinHashAttach(OpSketch* pOpSketch, char* azInit);
+    void vJoinHashAttach(OpSketch* pOpSketch, char* azInit, bool bHashJoin = false);
     void vScanOnce(char* azHandler);
     void vJoinPred(void);
     void vAggLocals(void);
