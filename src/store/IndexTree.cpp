@@ -2,6 +2,7 @@
 /* IndexTree.cpp -- Index Partition                                            */
 /*============================================================================*/
 
+#include <unistd.h>
 #include <algorithm>
 #include <vector>
 #include <cstdlib>
@@ -2631,7 +2632,22 @@ namespace {
   };
   std::mutex goJoinHashLock;
   std::map<IndexTree*, std::shared_ptr<JoinHash>> goJoinHash;
-  static const size_t C_JOINHASH_BUDGET = (size_t) 2 << 30;
+  // Bytes all join hashes of the node may take: environment variable SE_JOINHASH_MB, by default
+  // an eighth of the physical memory and at least 2 GB. (It was 2 GB flat: at SF100 the join hash
+  // of one partition of lineitem is 0.3 GB and a node has 24 of them per index, so every join
+  // hash was refused there and a lazy index was filled after all.)
+  static size_t nJoinHashBudget(void)
+  {
+    static const size_t n = [] {
+      const char* az = getenv("SE_JOINHASH_MB");
+      if (az && atoll(az) > 0)
+        return (size_t) atoll(az) << 20;
+      size_t nPhys = (size_t) sysconf(_SC_PHYS_PAGES) * (size_t) sysconf(_SC_PAGE_SIZE);
+      return std::max((size_t) 2 << 30, nPhys / 8);
+    }();
+    return n;
+  }
+  #define C_JOINHASH_BUDGET nJoinHashBudget()
   // A probe of a join hash of this size stays in the cache (TPC-H SF1: part,
   // partsupp, customer, supplier; not orders or lineitem, where a probe is a
   // cache miss or two and the scan of the stored keys wins once the join has
@@ -2793,11 +2809,10 @@ extern "C" void vExtern_JoinHashAttach(void* aIndexInfo)
     }
     size_t nBudget = nUsed < C_JOINHASH_BUDGET ? C_JOINHASH_BUDGET - nUsed : 0;
     if (pIndexTree->bDeferred()) {
+      // Not usable (the budget, a buffer that cannot be cached): no join hash, and the tree
+      // stays as it is. The join may still not need it (the scanning hash join reads the key
+      // column); if it positions the index, that fills the tree (vReady).
       pHash = pJoinHashBuildScan(pIndexTree, nBudget);
-      if (! pHash->bUse) {        // not from the column: an ordinary index from now on
-        pIndexTree->vReady("join hash");
-        pHash = pJoinHashBuild(pIndexTree, nBudget);
-      }
     }
     else
       pHash = pJoinHashBuild(pIndexTree, nBudget);
