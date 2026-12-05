@@ -825,6 +825,37 @@ void XF_Synthesise_Craft_pipelineDef::vCraftColPpg(ColPpg* pColPpg, Card *pSubCa
       i_CellIn  = p_expr_a->pSymbol()->iTo_ordinal(SF_EXP_COL) - 1;
       i_CellOut = p_expr_e->pSymbol()->iTo_ordinal(SF_EXP_COL) - 1;
 
+      // The emitted column found is already set from an arriving column
+      // before this one (two arriving columns that are the same table column,
+      // emitted twice): this one sets the next emitted column of that table
+      // column that is not set yet, or nothing.
+      {
+        auto bSet = [pColPpg](i8 i_Cell) {
+          for (i8 i = 0; i < pColPpg->m_nPropagated; i++)
+            if (pColPpg->m_axCol[i].m_i_StructCell == i_Cell)
+              return true;
+          return false;
+        };
+        if (bSet(i_CellOut)) {
+          Symbol* pSym_e = p_expr_e->bIsScalarCol() ? p_expr_e->pGet_term0()->pSymbol() : nullptr;
+          Card_Expr* p_expr_next = nullptr;
+          if (pSym_e && pSym_e->bHasFacet(SF_TBL_COL))
+            for (Kid xEmit(p_emit); xEmit.bEach(CK_EXPR) && ! p_expr_next; /**/) {
+              Card_Expr* p_expr_x = xEmit.p_expr();
+              if (! p_expr_x->bIsScalarCol() || ! p_expr_x->pSymbol()->bHasFacet(SF_EXP_COL))
+                continue;
+              Symbol* pSym_x = p_expr_x->pGet_term0()->pSymbol();
+              if (pSym_x->bHasFacet(SF_TBL_COL) && pSym_x->szFacet(SF_TBL_COL)->bSame(pSym_e->szFacet(SF_TBL_COL)) &&
+                  ! bSet(p_expr_x->pSymbol()->iTo_ordinal(SF_EXP_COL) - 1))
+                p_expr_next = p_expr_x;
+            }
+          if (! p_expr_next)
+            return C_CONTINUE_RECURSION;
+          p_expr_e = p_expr_next;
+          i_CellOut = p_expr_e->pSymbol()->iTo_ordinal(SF_EXP_COL) - 1;
+        }
+      }
+
       pSym_Out_e = p_expr_e->pGet_term0()->pSymbol();
 
       pColPpg->vAdd(i_CellIn,
@@ -866,6 +897,43 @@ void XF_Synthesise_Craft_pipelineDef::vCraftColPpg(ColPpg* pColPpg, Card *pSubCa
   // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
   p_arriving->bLambdaWalk(CK_EXPR, bfAddPropagatedArriving);
+
+  // An arriving column emitted twice (two emitted columns that are the same
+  // table column): the walk above found the first of them for it, the others
+  // are copies of the same arriving cell. Without this they were never set
+  // (a project in the stage of a join, Card_Stage.cpp).
+  for (Kid xEmit(p_emit); xEmit.bEach(CK_EXPR); /**/) {
+    Card_Expr* p_expr_x = xEmit.p_expr();
+    if (! p_expr_x->bIsScalarCol() || ! p_expr_x->pSymbol()->bHasFacet(SF_EXP_COL))
+      continue;
+    Symbol* pSym_x = p_expr_x->pGet_term0()->pSymbol();
+    if (! pSym_x->bHasFacet(SF_TBL_COL))
+      continue;
+    i8 i_CellOut_x = p_expr_x->pSymbol()->iTo_ordinal(SF_EXP_COL) - 1;
+    bool bSet = false;
+    for (i8 i = 0; i < pColPpg->m_nPropagated; i++)
+      bSet = bSet || pColPpg->m_axCol[i].m_i_StructCell == i_CellOut_x;
+    if (bSet)
+      continue;
+    for (Kid xOther(p_emit); xOther.bEach(CK_EXPR); /**/) {
+      Card_Expr* p_expr_o = xOther.p_expr();
+      if (p_expr_o == p_expr_x || ! p_expr_o->bIsScalarCol() || ! p_expr_o->pSymbol()->bHasFacet(SF_EXP_COL))
+        continue;
+      Symbol* pSym_o = p_expr_o->pGet_term0()->pSymbol();
+      if (! pSym_o->bHasFacet(SF_TBL_COL) || ! pSym_o->szFacet(SF_TBL_COL)->bSame(pSym_x->szFacet(SF_TBL_COL)))
+        continue;
+      i8 i_CellOut_o = p_expr_o->pSymbol()->iTo_ordinal(SF_EXP_COL) - 1;
+      i8 i_CellIn = C_UNKNOWN;
+      for (i8 i = 0; i < pColPpg->m_nPropagated && i_CellIn == C_UNKNOWN; i++)
+        if (pColPpg->m_axCol[i].m_i_StructCell == i_CellOut_o)
+          i_CellIn = pColPpg->m_axCol[i].m_i_CellIn;
+      if (i_CellIn == C_UNKNOWN)
+        continue;
+      pColPpg->vAdd(i_CellIn, i_CellOut_x, p_expr_x->szFacet(SF_EXP_COL),
+                    p_expr_o->szFacet(SF_EXP_COL), pSym_x->szFacet(SF_TBL_COL));
+      break;
+    }
+  }
 }
 
 /*----------------------------------------------------------------------------*/

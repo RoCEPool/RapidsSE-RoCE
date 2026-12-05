@@ -97,6 +97,7 @@ void Card_Stage::vReinstate_stages_v0(CardIter* pCI)
   Card* p_main = p_stage;
   eCK   e_main = p_main->eCard();
 
+  std::string sJoinTable;               // how the columns of the table joined in the running stage begin
   for (i8 i_Main = 1; i_Main < pCI->E.p_deck->nChildCards(); i_Main++) {
 
 
@@ -145,6 +146,13 @@ void Card_Stage::vReinstate_stages_v0(CardIter* pCI)
       // (an outer join too: the project stays a card of its own, see
       // XF_Epilog_Fuse_project, and also runs on the NULL-extended rows)
       bJoinStage = CK_o_INDEXJOIN == e_main;
+      // ("$$<its synonym>." begins the columns of the joined table)
+      sJoinTable.clear();
+      if (bJoinStage && p_main->pSub_table() && p_main->pSub_table()->pSymbol()->cTblSyn()) {
+        sJoinTable = "$$";
+        sJoinTable += p_main->pSub_table()->pSymbol()->cTblSyn();
+        sJoinTable += ".";
+      }
       continue;
     }
 
@@ -178,15 +186,24 @@ void Card_Stage::vReinstate_stages_v0(CardIter* pCI)
     bool bProjectInJoin = bJoinStage && ! bSawAggOp && ! bSawProjectOp && ! bSawSortOp &&
                           ! AM::JOB::bHasTag("<optimiser_off_join_project>"_Stz) &&
                           ! AM::JOB::bHasTag("<optimiser_off_all>"_Stz);
-    // Not when the project reads one table column twice (two aliases of one
-    // table, as nation in TPC-H Q7): inside one stage both name the same cell.
+    // Not when the project reads one column of the joined table twice: inside
+    // one stage both name the same cell. Only a column of that table: a column of the
+    // arriving row read twice is one arriving cell copied to two (see
+    // XF_Synthesise_Craft_pipelineDef, the propagated columns). In Q7 the name
+    // of the customer's nation is carried in two columns through the joins of
+    // customer, orders, lineitem and supplier, whose projects were four stages
+    // that only copied rows. Job tag /optimiser_off_join_project_dup: any
+    // column twice splits, as before.
     if (bProjectInJoin && CK_o_PROJECT == e_main && p_main->pSub_emit()) {
       std::vector<std::string> vSeen;
-      p_main->pSub_emit()->bLambdaWalk_term([&vSeen, &bProjectInJoin](Card_Term* p_term) {
+      bool bAnyTable = sJoinTable.empty() || AM::JOB::bHasTag("<optimiser_off_join_project_dup>"_Stz);
+      p_main->pSub_emit()->bLambdaWalk_term([&vSeen, &bProjectInJoin, &sJoinTable, bAnyTable](Card_Term* p_term) {
         Symbol* pSym = p_term->pSymbol();
         if (! pSym || ! pSym->bHasFacet(SF_TBL_COL))
           return true;
         std::string sCol = pSym->szFacet(SF_TBL_COL)->azChar();
+        if (! bAnyTable && sCol.compare(0, sJoinTable.size(), sJoinTable) != 0)
+          return true;
         for (const std::string& s : vSeen)
           if (s == sCol) {
             bProjectInJoin = false;

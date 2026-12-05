@@ -20,3 +20,4 @@ localGbyAgg.test
 eqClosure.test
 constFold.test
 hashGbyAgg.test
+joinProjectDup.test
