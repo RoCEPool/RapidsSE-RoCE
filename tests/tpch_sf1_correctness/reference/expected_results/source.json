@@ -6,11 +6,11 @@
     "region": 0.004,
     "nation": 0.002,
     "supplier": 0.019,
-    "customer": 0.088,
-    "part": 0.104,
-    "partsupp": 0.194,
-    "orders": 0.388,
-    "lineitem": 2.051
+    "customer": 0.084,
+    "part": 0.106,
+    "partsupp": 0.198,
+    "orders": 0.45,
+    "lineitem": 1.995
   },
   "queries": "tests/tpch_sf1_correctness/queries (TPC-H validation parameters)"
 }
