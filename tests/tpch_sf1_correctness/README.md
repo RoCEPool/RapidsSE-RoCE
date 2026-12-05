@@ -138,7 +138,8 @@ same document), hash_join (an inner index join on one
 integer key stores the arriving rows by key and, at the end of its input, walks the
 joined index once or looks the stored rows up in it; see doc/design/hash-join.md) and
 hash_join_bloom (the walk skips index entries whose key has no stored row with a Bloom
-filter).
+filter), hash_join_scan_batch (a scanned buffer is joined a test at a time over all its rows:
+the ranges, the Bloom filter, then the lookups, instead of row by row).
 
     python3 tests/tpch_sf1_correctness/scripts/run_optimiser_equivalence.py
 

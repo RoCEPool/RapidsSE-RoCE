@@ -1983,6 +1983,9 @@ namespace {
     std::vector<Range> vRange;
     std::vector<void*> vRangePin;
     std::vector<i8> aiScanHit;           // the hits of the buffer being joined (iExtern_HashJoinScanHits)
+    std::vector<unsigned int> aiScanSel;           // its rows in the ranges, then those in the Bloom filter too
+    std::vector<unsigned char> abScanIn; // a row of it is in the ranges
+    bool bScanBatch = true;              // the buffer is joined a test at a time (iExtern_HashJoinScanHits)
     bool bBuilt = true;                  // axSlot holds every stored row
 
     static u8 uHash(i8 iKey) { u8 u = (u8) iKey * 0x9E3779B97F4A7C15ull; return u ^ (u >> 29); }
@@ -2200,6 +2203,92 @@ extern "C" i8 iExtern_HashJoinScanHits(void* aIndexInfo, i8 i, i8* piBuffer, voi
   const HashJoin::Range* axRange = pHash->vRange.data();
   const i8* const* aaiRange = rBufW.vaiRange.data();
   const i8 nRange = (i8) rBufW.vaiRange.size();
+  // A test at a time over the whole buffer, each a loop without jumps that
+  // depend on the data: the ranges into a byte per row (the compiler makes
+  // vector compares of it), the rows that are in to a list, the Bloom filter
+  // over that list to a shorter one, and only its rows are looked up, the slot
+  // of the row eight ahead fetched meanwhile. Row by row each of these tests
+  // was a jump the processor could not predict (job tag
+  // /optimiser_off_hash_join_scan_batch: row by row).
+  if (pHash->bScanBatch && rBuf.nHeads > 0) {
+    const i8 nHeads = rBuf.nHeads;
+    if ((i8) pHash->aiScanSel.size() < nHeads + 16) {
+      pHash->aiScanSel.resize(nHeads + 16);
+      pHash->abScanIn.resize(nHeads + 16);
+    }
+    unsigned int* __restrict aiSel = pHash->aiScanSel.data();
+    i8 nSel = nHeads;
+    bool bAll = true;                   // no range was tested: every row is in
+    unsigned char* __restrict abIn = pHash->abScanIn.data();
+    for (i8 r = 0; r < nRange; r++)
+      if (aaiRange[r]) {
+        const i8* __restrict aiV = aaiRange[r];
+        const i8 iLo = axRange[r].iLo, iHi = axRange[r].iHi;
+        if (bAll)
+          for (i8 k = 0; k < nHeads; k++)
+            abIn[k] = (unsigned char) ((aiV[k] != C_DATUM_NULL) & (aiV[k] >= iLo) & (aiV[k] <= iHi));
+        else
+          for (i8 k = 0; k < nHeads; k++)
+            abIn[k] &= (unsigned char) ((aiV[k] != C_DATUM_NULL) & (aiV[k] >= iLo) & (aiV[k] <= iHi));
+        bAll = false;
+      }
+    if (! bAll) {
+      nSel = 0;
+      for (i8 k = 0; k < nHeads; k++) {
+        aiSel[nSel] = (unsigned int) k;
+        nSel += abIn[k];
+      }
+    }
+    if (auBloom) {
+      i8 nIn = 0;
+      if (bAll)
+        for (i8 k = 0; k < nHeads; k++) {
+          u8 u = HashJoin::uHash(aiKeys[k]);
+          u8 v = u >> 32;
+          aiSel[nIn] = (unsigned int) k;
+          nIn += (i8) ((auBloom[(u & uBloomMask) >> 6] >> (u & 63)) & (auBloom[(v & uBloomMask) >> 6] >> (v & 63)) & 1);
+        }
+      else
+        for (i8 j = 0; j < nSel; j++) {
+          unsigned int k = aiSel[j];
+          u8 u = HashJoin::uHash(aiKeys[k]);
+          u8 v = u >> 32;
+          aiSel[nIn] = k;
+          nIn += (i8) ((auBloom[(u & uBloomMask) >> 6] >> (u & 63)) & (auBloom[(v & uBloomMask) >> 6] >> (v & 63)) & 1);
+        }
+      nSel = nIn;
+      bAll = false;
+    }
+    for (i8 j = 0; j < nSel; j++) {
+      i8 k = bAll ? j : (i8) aiSel[j];
+      if (j + 8 < nSel)
+        __builtin_prefetch(&axSlot[HashJoin::uHash(aiKeys[bAll ? j + 8 : (i8) aiSel[j + 8]]) & uMask]);
+      i8 iKey = aiKeys[k];
+      char* aFirst;
+      if (bPrev && iKey == iPrevKey)
+        aFirst = aPrev;
+      else {
+        aFirst = nullptr;
+        u8 s = HashJoin::uHash(iKey) & uMask;
+        while (axSlot[s].aFirst) {
+          if (axSlot[s].iKey == iKey) {
+            aFirst = axSlot[s].aFirst;
+            break;
+          }
+          s = (s + 1) & uMask;
+        }
+        iPrevKey = iKey;
+        aPrev = aFirst;
+        bPrev = true;
+      }
+      if (aFirst) {
+        aiOut[2 * nHits] = k;
+        aiOut[2 * nHits + 1] = (i8) aFirst;
+        nHits++;
+      }
+    }
+  }
+  else
   for (i8 k = 0; k < rBuf.nHeads; k++) {
     if (nRange) {
       bool bOut = false;
@@ -2269,7 +2358,8 @@ extern "C" void vExtern_HashJoinScanRange(void* aIndexInfo, i8 iCol, i8 iLo, i8 
 // iFlags (job tags, read when the code was made: the tag set is not read
 // here, on a worker thread): 1 /hash_join_walk, 2 /hash_join_replay,
 // 4 /optimiser_off_hash_join_bloom, 8 /hash_join_trace,
-// 16 /optimiser_off_hash_join_scan. Returns 3 (scan) where a walk would be.
+// 16 /optimiser_off_hash_join_scan, 32 /optimiser_off_hash_join_scan_batch.
+// Returns 3 (scan) where a walk would be.
 extern "C" i8 iExtern_HashJoinMode(void* aIndexInfo, i8 iFlags)
 {
   IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
@@ -2307,6 +2397,7 @@ extern "C" i8 iExtern_HashJoinMode(void* aIndexInfo, i8 iFlags)
   pIndexInfo->m_uHjBloomMask = nBits - 1;
   // scan the key column of the joined table instead of walking its index
   // (job tag /optimiser_off_hash_join_scan: walk)
+  pHash->bScanBatch = ! (iFlags & 32);
   if (! (iFlags & 16) && bHashJoinScanPrepare(pIndexInfo, pHash)) {
     if (iFlags & 8)
       vTrace("hash join: scan of %lld buffers\n"_Stz, (long long) pHash->vScan.size());

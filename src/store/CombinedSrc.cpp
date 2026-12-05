@@ -258,7 +258,8 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
                           (AM::JOB::bHasTag("<hash_join_replay>"_Stz) ? 2 : 0) |
                           (AM::JOB::bHasTag("<optimiser_off_hash_join_bloom>"_Stz) ? 4 : 0) |
                           (AM::JOB::bHasTag("<hash_join_trace>"_Stz) ? 8 : 0) |
-                          (AM::JOB::bHasTag("<optimiser_off_hash_join_scan>"_Stz) ? 16 : 0);
+                          (AM::JOB::bHasTag("<optimiser_off_hash_join_scan>"_Stz) ? 16 : 0) |
+                          (AM::JOB::bHasTag("<optimiser_off_hash_join_scan_batch>"_Stz) ? 32 : 0);
             std::string sProbe =
                 "  if (aDynamicT->m_xIndexInfoJ[0].m_aHashJoin &&\n"
                 "      (aDynamicT->m_bHashProbe = iExtern_HashJoinMode(&aDynamicT->m_xIndexInfoJ[0], " +
