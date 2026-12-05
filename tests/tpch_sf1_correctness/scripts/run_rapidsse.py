@@ -80,9 +80,15 @@ def alive():
     return all(on_node(i, 'pgrep -x rapidsse >/dev/null').returncode == 0 for i in range(NODES))
 
 
+# seconds a cluster may take to form (TPCH_SE_START_TIMEOUT)
+START_TIMEOUT = int(os.environ.get('TPCH_SE_START_TIMEOUT', '180'))
+
 def stop():
     for i in ([0] if SAME_HOST else range(NODES)):
-        on_node(i, 'pkill -9 -x rapidsse; sleep 1; rm -f /dev/shm/SE_*; true')
+        # (a node that held a hundred gigabytes takes a while to be gone; a new one started before
+        # that did not come up in time at SF100)
+        on_node(i, 'pkill -9 -x rapidsse; for k in $(seq 300); do pgrep -x rapidsse > /dev/null || break; sleep 1; done; '
+                   'sleep 1; rm -f /dev/shm/SE_*; true')
 
 
 def node_command(i):
@@ -197,14 +203,14 @@ def start_nodes(node_log):
         script = '(cd %s && exec env %s nohup %s) >> %s 2>&1 < /dev/null &' % (
             shlex.quote(os.path.join(node_dir(i), 'bin')), env, ' '.join(shlex.quote(x) for x in node_command(i)), shlex.quote(log))
         on_node(i, 'mkdir -p %s; %s' % (shlex.quote(os.path.dirname(log)), script))
-    for _ in range(90):
+    for _ in range(START_TIMEOUT):
         time.sleep(1)
         # every node is listed twice by "nodes" once the cluster has formed
         out = shell('select * from nodes;', 20)[1]
         if '"NodeId"' in out and len(set(l.split(',')[0] for l in out.splitlines()[1:] if l.strip())) >= NODES:
             break
     else:
-        print('  the %d node(s) did not come up within 90 s' % NODES, flush=True)
+        print('  the %d node(s) did not come up within %d s' % (NODES, START_TIMEOUT), flush=True)
 
 
 def start(data_dir, node_log):

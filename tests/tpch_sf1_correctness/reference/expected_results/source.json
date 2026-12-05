@@ -1,16 +1,16 @@
 {
   "engine": "DuckDB 2.0.1",
   "numeric_tolerance": "0.01",
-  "load_seconds": 3.2,
+  "load_seconds": 2.8,
   "load_by_table_s": {
     "region": 0.004,
     "nation": 0.002,
-    "supplier": 0.019,
-    "customer": 0.093,
-    "part": 0.107,
-    "partsupp": 0.207,
-    "orders": 0.472,
-    "lineitem": 2.322
+    "supplier": 0.018,
+    "customer": 0.084,
+    "part": 0.101,
+    "partsupp": 0.191,
+    "orders": 0.432,
+    "lineitem": 1.995
   },
   "queries": "tests/tpch_sf1_correctness/queries (TPC-H validation parameters)"
 }

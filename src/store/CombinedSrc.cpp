@@ -587,7 +587,7 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
         if (pOpSketch->m_pIndexDef->eKeyKind() == KE_INT) {
           char* azInit = m_azCodeCrs;
           vAppendCodeFragment(pOpSketch, "vIndexJoinIntKey"_Stz, pOperatorFile);
-          vJoinHashAttach(pOpSketch, azInit);
+          vJoinHashAttach(pOpSketch, azInit, bHashJoinEligible(pStencil, iOpSketch, eCurrentHandler));
         }
         else
           vAppendCodeFragment(pOpSketch, "vIndexJoinGenKey"_Stz, pOperatorFile);
@@ -1210,7 +1210,7 @@ bool CombinedSrc::bHashJoinEligible(Stencil* pStencil, i8 iOpSketch, eHK eHandle
 // stage asks for it once, behind the lookup of the index in the join's
 // initialisation (from azInit). Not a cross join, which reads every entry.
 // Job tag /optimiser_off_join_hash: the index, or the scanning hash join.
-void CombinedSrc::vJoinHashAttach(OpSketch* pOpSketch, char* azInit)
+void CombinedSrc::vJoinHashAttach(OpSketch* pOpSketch, char* azInit, bool bHashJoin)
 {
   _precondition_(_ADDRESS_,_MAGIC_,CN_COMBINEDSRC,_FOOTER_);
 
@@ -1225,7 +1225,8 @@ void CombinedSrc::vJoinHashAttach(OpSketch* pOpSketch, char* azInit)
   char* azEol = strchr(azFind, '\n');
   if (! azComma || ! azEol || azComma > azEol)
     return;
-  std::string sCall = "    vExtern_JoinHashAttach(" + std::string(azInfo, azComma - azInfo) + ");\n";
+  std::string sCall = "    vExtern_JoinHashAttachHj(" + std::string(azInfo, azComma - azInfo) +
+                      (bHashJoin ? ", 1);\n" : ", 0);\n");
   vInsertText(azEol + 1, sCall.c_str());
 }
 
