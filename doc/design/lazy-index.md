@@ -1,6 +1,15 @@
 # Lazy indexes: joins without building the index
 
-Status: first step, behind `SE_INDEX_LAZY=1` (environment of the node; off by default).
+Status: on by default since 5 December 2026; `SE_INDEX_LAZY=0` in the environment of
+the node fills every index at the append, as before. CI job `eager` runs the 22 queries
+that way.
+
+Measured before the switch (SF1, two cores, two partitions, three runs of each,
+interleaved, `tests/tpch_sf1_correctness` with the load timed statement by
+statement): load 18.7 s eager, 5.4 s lazy (lineitem 14.3 s, 3.2 s); 22/22 in every
+run; 22-query engine time 1623 ms (1560-1814) eager, 1665 ms (1657-1776) lazy, the
+ranges overlapping; one index filled (`customer.IxC_CUSTKEY`, an ordered walk).
+Two nodes on one host, one partition each: 22/22, load 23.6 s eager, 8.1 s lazy.
 
 ## Why
 
