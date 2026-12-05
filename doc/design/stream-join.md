@@ -103,3 +103,16 @@ transform that uses them.
 Not explained yet, to be looked at after step 3 with stage times from an
 SF100 run: Q09 chooses another join order at SF100 than at SF1 (it starts
 from all of orders); Q02 (25 times DuckDB) and Q11 (17 times).
+
+## Where things are
+
+- Branch `lazy-cluster` (pull request 100, not merged): join hash without a
+  budget, the decimal division fix, the scale-run fixes and this note.
+- `tests/tpch_sf1_correctness/scripts/stage_times.py`: the stage times above.
+- Partitioning orders on `o_orderkey`: remove `partition by (O_CUSTKEY)` from
+  `schema.sql`. Not done in the suite, because Q13 and Q22 then fail.
+- The attempt at Q10 (hash cast of a column the stream made, in
+  `Card_Deck::eAddStageCast_toPrev_cast`) passed the optimiser and crashed in
+  the generated code of the origin stage. It is not in the tree.
+- The SF100 run: rocepool-fs, workflow `tpch-sf100-aws.yml` on branch
+  `tpch-sf100-lazy`, results on branch `tpch-sf100-status` (`final/`).
