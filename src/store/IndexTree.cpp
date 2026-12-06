@@ -51,6 +51,7 @@ extern "C" void* aExtern_EntBufferNextEntry(void** ppEntBuffer, void* aPrevEntry
 extern "C" void vExtern_GbyHashFree(void* aIndexInfo);
 namespace STORE {
   const i8* aColCacheColumn(void* pCrwBuffer, i8 iCol, void** ppPin);
+  void vColCacheBuild(void* pCrwBuffer, u8 uMask);
   void vColCacheUnpin(void* pPin);
 }
 static void* aGbyHashFindGen(void* aIndexInfo, void* pEntWrk, void* aKey, i8 nPayloadBytes, bool* pbNew);
@@ -2558,8 +2559,25 @@ namespace STORE {
     return bOk && (i8) vKeyRef.size() == pIndexTree->nEntriesNow();
   }
 
+  // The key column of a deferred index with one integer column, -1 if it has none.
+  i8 iDeferredKeyColumn(IndexTree* pIndexTree)
+  {
+    Index* pIndex = pIndexTree ? pIndexTree->pIndex() : nullptr;
+    IndexDef* pIndexDef = pIndex ? pIndex->pIndexDef() : nullptr;
+    Table* pTable = pIndex ? pIndex->pTable() : nullptr;
+    if (! pIndexTree->bDeferred() || ! pIndexDef || ! pTable ||
+        pIndexDef->nColumns() != 1 || pIndexDef->eKeyKind() != KE_INT)
+      return -1;
+    Column* pKey = pTable->pStreamDef()->pFindColumn(pIndexDef->pGetColumn(0)->szColNm());
+    return pKey && pKey->iColumnNo() < 64 ? pKey->iColumnNo() : -1;
+  }
+
   // Index::nEstKeyFanOut for a deferred index: the rows per key among the nSample smallest
   // keys, as the walk of the first nSample entries of the tree gives it. -1: fill the tree.
+  // The optimiser asks it for every index of a table the statement reads, the first statement
+  // after a load for all of them at once: the key columns of all the deferred indexes of the
+  // partition are decoded in one pass over its rows, not a pass per index (a pass decodes
+  // whole rows; lineitem has three such indexes). SE_INDEX_LAZY_ONEPASS=0: a pass per index.
   i8 nDeferredFanOut(IndexTree* pIndexTree, i8 nSample)
   {
     struct FanOut { IndexTree* pTree; i8 iEpoch; i8 nFanOut; };
@@ -2572,20 +2590,54 @@ namespace STORE {
         if (x.pTree == pIndexTree && x.iEpoch == iEpoch)
           return x.nFanOut;
     }
-    std::vector<std::pair<i8, u8>> vKeyRef;
-    if (! bDeferredKeys(pIndexTree, vKeyRef))
-      return -1;
+    static const bool bOnePass = ! getenv("SE_INDEX_LAZY_ONEPASS") || atoi(getenv("SE_INDEX_LAZY_ONEPASS")) != 0;
+    Index* pIndex = pIndexTree->pIndex();
+    Table* pTable = pIndex ? pIndex->pTable() : nullptr;
+    TablePtn* pTablePtn = pTable ? pTable->pTablePtn(pIndexTree->iTablePtnOfTree()) : nullptr;
+    i8 iCol = iDeferredKeyColumn(pIndexTree);
+    if (bOnePass && iCol >= 0 && pTablePtn && pTablePtn->pCrwTablePtn()) {
+      u8 uMask = 0;
+      IndexTreeVec* pVec = pTablePtn->pIndexTreeVec();
+      for (i8 i = 0; pVec && i < pVec->nItems(); i++) {
+        i8 j = pVec->pGet(i) ? iDeferredKeyColumn(pVec->pGet(i)) : -1;
+        if (j >= 0)
+          uMask |= (u8) 1 << j;
+      }
+      if (__builtin_popcountll(uMask) > 1)
+        pTablePtn->pCrwTablePtn()->bForEachCrwBuffer([&](CrwBuffer* pCrwBuffer) {
+          vColCacheBuild(pCrwBuffer, uMask);
+          return true;
+        });
+    }
+    // the keys alone, straight from the cached column (bDeferredKeys pairs each with the
+    // reference of its row, which the join hash needs and this does not)
     std::vector<i8> aiKeys;
-    aiKeys.reserve(vKeyRef.size());
-    for (auto& x : vKeyRef)
-      aiKeys.push_back(x.first);
+    bool bOk = iCol >= 0 && pTablePtn && pTablePtn->pCrwTablePtn();
+    if (bOk) {
+      aiKeys.reserve((size_t) pIndexTree->nEntriesNow());
+      bOk = pTablePtn->pCrwTablePtn()->bForEachCrwBuffer([&](CrwBuffer* pCrwBuffer) {
+        i8 nHeads = pCrwBuffer->pRowTray()->pNub()->nHeads();
+        if (nHeads <= 0)
+          return true;
+        void* pPin = nullptr;
+        const i8* ai = aColCacheColumn(pCrwBuffer, iCol, &pPin);
+        if (! ai)
+          return false;
+        aiKeys.insert(aiKeys.end(), ai, ai + nHeads);
+        vColCacheUnpin(pPin);
+        return true;
+      });
+    }
+    if (! bOk || (i8) aiKeys.size() != pIndexTree->nEntriesNow())
+      return -1;
+    const i8 nAll = (i8) aiKeys.size();
     if ((i8) aiKeys.size() > nSample) {
       std::nth_element(aiKeys.begin(), aiKeys.begin() + nSample, aiKeys.end());
       aiKeys.resize(nSample);
     }
     std::sort(aiKeys.begin(), aiKeys.end());
     i8 nKeys = (i8) (std::unique(aiKeys.begin(), aiKeys.end()) - aiKeys.begin());
-    i8 nEntries = (i8) std::min<size_t>(vKeyRef.size(), (size_t) nSample);
+    i8 nEntries = std::min<i8>(nAll, nSample);
     i8 nFanOut = nKeys > 0 ? (nEntries + nKeys - 1) / nKeys : 1;
     std::lock_guard<std::mutex> oGuard(oLock);
     if (vKept.size() > 256)

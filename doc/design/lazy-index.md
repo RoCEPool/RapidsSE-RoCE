@@ -70,6 +70,40 @@ filled by the load:
 Of the 16 indexes, 15 were never filled. `customer.IxC_CUSTKEY` was filled by
 one query for an ordered walk.
 
+## The first statement on a table after the load
+
+The optimiser asks `Index::nEstKeyFanOut` for every index of every table a
+statement reads, even `select count(*)`. With a tree that is a walk of the
+first entries; for a lazy index it is a read of the whole key column of the
+partition (the smallest keys need all of them). The first statement after the
+load paid that for each index in turn: a pass over all the rows that decoded
+every column of every row, for one column, then pairs of key and row reference
+for every row. On the MacBook VM (SF5, one node) the first `count(*)` of
+lineitem took 17.6 s against 5.0 s with the indexes built at the load.
+
+Now (SF1, two cores, two partitions, first `count(*)` after the load):
+
+| | eager | lazy before | lazy now |
+|---|---:|---:|---:|
+| Load | 19.4 s | 4.5 s | 4.0-4.3 s |
+| lineitem: wall (client 0.5 s) | 0.57 s | 2.4 s | 1.0 s |
+| lineitem: optimise | 4 ms | 1760-1856 ms | 273-337 ms |
+| orders: optimise | 3 ms | 403-424 ms | 76-80 ms |
+
+- The key columns of all the lazy integer indexes of the partition are decoded
+  in one pass (`nDeferredFanOut`; `SE_INDEX_LAZY_ONEPASS=0`: a pass per index).
+- A row is decoded column after column; the column cache stops after the last
+  column it wants (`vDecodeCols`, `RowInflator::vInflate_FirstColumns_into_RowSingle`;
+  `SE_COLCACHE_FIRSTCOLS=0`: every column). lineitem's three keys are its
+  first three columns. This holds for every column the cache builds, not only
+  keys.
+- The fan-out takes the keys alone from the cached column, without the row
+  references the join hash needs.
+
+The estimate is the same number as before (the same smallest keys). What is
+left is the decoding of the key columns once, which the first join on them
+needs anyway.
+
 ## Not done yet
 
 - The join hash of a partition is made by one thread, the first stage that

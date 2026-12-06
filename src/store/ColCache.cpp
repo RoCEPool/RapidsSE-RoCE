@@ -237,10 +237,18 @@ namespace {
         vNew[i_Col] = std::make_shared<ColData>();
         vNew[i_Col]->vCells.resize(nHeads);
       }
+    // A row is decoded column after column: the columns after the last one wanted are not
+    // decoded (in lineitem the three keys are the first three of sixteen columns, the comment
+    // the last). SE_COLCACHE_FIRSTCOLS=0: every column of every row, as before.
+    static const bool bFirstCols = ! getenv("SE_COLCACHE_FIRSTCOLS") || atoi(getenv("SE_COLCACHE_FIRSTCOLS")) != 0;
+    i8 nColsWanted = bFirstCols && uMissing ? 64 - __builtin_clzll(uMissing) : nColumns;
     HV_RowSingle hvRowSingle(pStreamDef);
     for (i8 i_Crw = 0; i_Crw < nHeads; i_Crw++) {
       Crw* aCrw = (Crw*)pCrwBuffer->aGetHead(i_Crw);
-      RowInflator::vInflate_AllColumns_into_RowSingle(hvRowSingle, aCrw);
+      if (nColsWanted < nColumns)
+        RowInflator::vInflate_FirstColumns_into_RowSingle(hvRowSingle, aCrw, nColsWanted);
+      else
+        RowInflator::vInflate_AllColumns_into_RowSingle(hvRowSingle, aCrw);
       Row* pRow = hvRowSingle->pRowCurrent();
       for (i8 i_Col = 0; i_Col < nColumns && i_Col < 64; i_Col++) {
         if (! (uMissing & ((u8)1 << i_Col)))
@@ -492,6 +500,21 @@ namespace STORE {
   void vColCacheUnpin(void* pPin)
   {
     delete (std::shared_ptr<ColData>*) pPin;
+  }
+
+  // Puts the columns of uMask of a CRW buffer into the cache in one pass over its rows (a
+  // pass decodes whole rows: one pass for several columns costs what one for a column does).
+  void vColCacheBuild(void* pCrwBuffer, u8 uMask)
+  {
+    u8 uBuffer;
+    if (! uMask || ! bBufferNoOf(pCrwBuffer, &uBuffer) || pCrwBufferOf(uBuffer) != (CrwBuffer*)pCrwBuffer)
+      return;
+    Slot* pSlot = pSlotOf(uBuffer, true);
+    if (! pSlot)
+      return;
+    vColCacheJoinReaderEnter();
+    pBuild(pSlot, (CrwBuffer*)pCrwBuffer, uMask, false);
+    vColCacheJoinReaderLeave();
   }
 }
 

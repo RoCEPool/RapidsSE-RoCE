@@ -21,3 +21,4 @@ eqClosure.test
 constFold.test
 hashGbyAgg.test
 joinProjectDup.test
+colCacheFirstCols.test
