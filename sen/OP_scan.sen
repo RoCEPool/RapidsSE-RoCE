@@ -41,58 +41,160 @@
 
   debug::flag@ if "(Revised) scan_DataMarker handler" . then
 
-  // pipe out the pulse marker
-  PipeIn[].pipeOut
-
-  // grab table ptn read lock
-  TablePtn[].grabRead_yieldLoop
-
-  // set counter0 to true to indicate lock held
-  true to counter0[]
-
-  // get the root BufferId pds cursor from this TablePtn
-
-  Table[].isMetaData if
-    MetaDataTable[].select
-
-    // Finished sending all bufferIds to the next op
-    // drop table ptn lock
-    TablePtn[].dropRead
-
-    // set counter0 to 0 to indicate lock released
-    false to counter0[]
+  "<afterStage>" [op].tagSet@ tagSet.hasName if
+    // "after the rows of": the scan starts when the rows of the stage before
+    // it have ended (scan_EosMarker), not with the pulse
+    PipeIn[].delete
   else
-    TablePtn[].rootPdsCursor to PdsCursor[]
-    begin
-      PdsCursor[].currIsNotNull
-    while
-      PdsCursor[].getItemAddr TablePtn[].extractBufferId to BufferId[]
+    // pipe out the pulse marker
+    PipeIn[].pipeOut
 
-      BufferId[].pipeOut
+    // grab table ptn read lock
+    TablePtn[].grabRead_yieldLoop
 
-      PdsCursor[].next
-    repeat
+    // set counter0 to true to indicate lock held
+    true to counter0[]
 
-    PdsCursor[].delete
-    nullptr to PdsCursor[]
+    // get the root BufferId pds cursor from this TablePtn
+
+    Table[].isMetaData if
+      MetaDataTable[].select
+
+      // Finished sending all bufferIds to the next op
+      // drop table ptn lock
+      TablePtn[].dropRead
+
+      // set counter0 to 0 to indicate lock released
+      false to counter0[]
+    else
+      TablePtn[].rootPdsCursor to PdsCursor[]
+      begin
+        PdsCursor[].currIsNotNull
+      while
+        PdsCursor[].getItemAddr TablePtn[].extractBufferId to BufferId[]
+
+        BufferId[].pipeOut
+
+        PdsCursor[].next
+      repeat
+
+      PdsCursor[].delete
+      nullptr to PdsCursor[]
 
 
-    // Finished sending all bufferIds to the next op
-    // drop table ptn lock
-    TablePtn[].dropRead
+      // Finished sending all bufferIds to the next op
+      // drop table ptn lock
+      TablePtn[].dropRead
 
-    // set counter0 to 0 to indicate lock released
-    false to counter0[]
+      // set counter0 to 0 to indicate lock released
+      false to counter0[]
+    then
+
+    // send an eos marker (there was no data)
+    Marker[].newEosMarker
+    Marker[].pipeOut
+
+    Marker[].newEndMarker
+    Marker[].pipeOut
   then
 
-  // send an eos marker (there was no data)
-  Marker[].newEosMarker
-  Marker[].pipeOut
-
-  Marker[].newEndMarker
-  Marker[].pipeOut
-
   true
+;
+
+/*----------------------------------------------------------------------------*/
+/* scan <tableNm> after the rows of <afterStage>                              */
+/*----------------------------------------------------------------------------*/
+// The stages that redistribute the inner table of a join (Steps_Optimiser.cpp)
+// stand in front of the first scan of the query and end in one row: the scan
+// must not read before every partition has stored its rows. A scan written
+// with "after the rows of" drops the pulse, the stream definition and the
+// rows of the stage before it, and starts at the EOS marker of that stage as
+// a pulse would start it. Any other scan hands them on.
+: scan_StreamDef \handler
+
+  "<afterStage>" [op].tagSet@ tagSet.hasName if
+    PipeIn[].delete
+    true
+  else
+    STANDARD_PIPEOUT
+  then
+;
+
+: scan_PdsRowBuffer \handler
+
+  "<afterStage>" [op].tagSet@ tagSet.hasName if
+    PipeIn[].delete
+    true
+  else
+    STANDARD_PIPEOUT
+  then
+;
+
+: scan_EosMarker \handler
+
+  "<afterStage>" [op].tagSet@ tagSet.hasName if
+    PipeIn[].delete
+
+    counter2[] 1 == if
+    else
+      1 to counter2[]
+
+      Marker[].newDataPulse
+      Marker[].pipeOut
+
+      // grab table ptn read lock
+      TablePtn[].grabRead_yieldLoop
+
+      // set counter0 to true to indicate lock held
+      true to counter0[]
+
+      // get the root BufferId pds cursor from this TablePtn
+
+      Table[].isMetaData if
+        MetaDataTable[].select
+
+        // Finished sending all bufferIds to the next op
+        // drop table ptn lock
+        TablePtn[].dropRead
+
+        // set counter0 to 0 to indicate lock released
+        false to counter0[]
+      else
+        TablePtn[].rootPdsCursor to PdsCursor[]
+        begin
+          PdsCursor[].currIsNotNull
+        while
+          PdsCursor[].getItemAddr TablePtn[].extractBufferId to BufferId[]
+
+          BufferId[].pipeOut
+
+          PdsCursor[].next
+        repeat
+
+        PdsCursor[].delete
+        nullptr to PdsCursor[]
+
+
+        // Finished sending all bufferIds to the next op
+        // drop table ptn lock
+        TablePtn[].dropRead
+
+        // set counter0 to 0 to indicate lock released
+        false to counter0[]
+      then
+
+      // send an eos marker (there was no data)
+      Marker[].newEosMarker
+      Marker[].pipeOut
+
+      Marker[].newEndMarker
+      Marker[].pipeOut
+    then
+
+    true
+  else
+    STANDARD_PIPEOUT
+  then
 ;
 
 /*----------------------------------------------------------------------------*/
@@ -145,6 +247,8 @@
     str.toStrVec Path[].set
   then
 
+  0 to counter2[]
+
   op__topology
 
   find: scan_CancellingMarker  EV_M_CANCELLING [op].handler!
@@ -152,6 +256,9 @@
   find: scan_DataPulse         EV_M_DATAPULSE  [op].handler!
   find: scan_StartMarker       EV_M_START      [op].handler!
   find: scan_EndMarker         EV_M_END        [op].handler!
+  find: scan_StreamDef         EV_D_STREAMDEF    [op].handler!
+  find: scan_PdsRowBuffer      EV_D_PDSROWBUFFER [op].handler!
+  find: scan_EosMarker         EV_M_EOS          [op].handler!
 
   op__loop
 
@@ -166,6 +273,7 @@
 /*                                                                            */
 /*----------------------------------------------------------------------------*/
 cmdSyntax: scan :: scan <tableNm> ;
+cmdSyntax: scan :: scan <tableNm> after the rows of <afterStage> ;
 cmdSyntax: scan :: scan <catalogNm> <schemaNm> <tableNm> ;
 cmdSyntax: scan :: scan <tableNm> <rateSecs> ;
 cmdSyntax: scan :: scan <catalogNm> <schemaNm> <tableNm> <rateSecs> ;

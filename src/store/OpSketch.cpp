@@ -138,6 +138,7 @@ OpSketch::OpSketch(StageDef* pStageDef, Stz* sExprStr, eHK eHandlerKind, eSK eSk
   }
 
   m_bLeftOuter = false;
+  m_iRedistProbe = -1;
   m_bScanOnce = false;
   m_bNullPasses = false;
   m_bCrossJoin = false;
@@ -462,6 +463,9 @@ void OpSketch::vGenerateExprStacks(Stz* sExpr, bool bConstraint)
   i8 iGkyCols = 0;
   eDM eCastType = DM_NONE;
 
+  if (bConstraint)
+    m_sConstraintExpr = sExpr;
+
   // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
   // tokenize the expression
   TokenVec* pTokenVec = AM::TOKENISE::pTokeniseSen((Stz *) sExpr);
@@ -638,6 +642,17 @@ void OpSketch::vGenerateExprStacks(Stz* sExpr, bool bConstraint)
     if (pTkn->bSame("left_outer"_Stz)) {
       m_bLeftOuter = true;
       continue;
+    }
+
+    // redist_a .. redist_h: the join reads the redistributed rows of its inner
+    // table (Card_Deck::eAddStageCast_toPrev_cast, IndexTree.cpp vExtern_RedistAttach)
+    if (strncasecmp((const char*) pTkn->azChars(), "redist_", 7) == 0 && strlen((const char*) pTkn->azChars()) == 8) {
+      char c = ((const char*) pTkn->azChars())[7];
+      c = c >= 'a' ? c - 'a' : c - 'A';
+      if (c >= 0 && c < 8) {
+        m_iRedistProbe = c;
+        continue;
+      }
     }
 
     // null_passes (NOT EXISTS: a NULL key has no match, the row passes)

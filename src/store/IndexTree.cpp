@@ -36,6 +36,9 @@
 #include "Table.hpp"
 
 #include "ClangDynamic.h"
+#include "MY.hpp"
+#include "Job.hpp"
+#include "StatementCache.hpp"
 #include <algorithm>
 #include <vector>
 #include <map>
@@ -2927,6 +2930,175 @@ extern "C" void vExtern_HashJoinFree(void* aIndexInfo)
   pIndexInfo->m_aHashJoin = nullptr;
   pIndexInfo->m_auHjBloom = nullptr;
   pIndexInfo->m_uHjBloomMask = 0;
+}
+
+/*----------------------------------------------------------------------------*/
+/* redistributed inner side of a join (doc/design/stream-join.md)              */
+/*----------------------------------------------------------------------------*/
+// An outer join, EXISTS or NOT EXISTS whose inner table is not partitioned on
+// the joined column cannot be answered partition by partition: the rows of a
+// key are in every partition. The optimiser then puts stages in front of the
+// query that scan the inner table, send each row (the columns the join reads,
+// and the key) to the partition of the hash of its key and store it there
+// (the hash join's store of arriving rows, HashJoin, with m_iRedist set). At
+// the end of that input the stage gives the stored rows of its partition to
+// this registry (vExtern_RedistDonate), by job, number of the join and
+// partition. The join itself then runs in the partition of the hash of its
+// key: it takes the rows from here as a join hash (vExtern_RedistAttach)
+// whose row references are the addresses of the stored rows, and its code
+// reads the cells from them instead of a row of the table
+// (CombinedSrc::vRedistInflate). Freed with the job (STORE::vRedistFreeJob).
+namespace {
+  struct RedistPart {
+    HashJoin* pRows = nullptr;
+    std::shared_ptr<JoinHash> pHash;
+    std::mutex oLock;
+    ~RedistPart() { delete pRows; }
+  };
+  struct RedistKey {
+    i8 iJob, iNo, iPtn;
+    bool operator<(const RedistKey& r) const
+    { return iJob != r.iJob ? iJob < r.iJob : iNo != r.iNo ? iNo < r.iNo : iPtn < r.iPtn; }
+  };
+  std::mutex goRedistLock;
+  std::map<RedistKey, std::shared_ptr<RedistPart>> goRedist;
+
+  std::shared_ptr<RedistPart> pRedistPart(i8 iNo, i8 iPtn, bool bMake)
+  {
+    Job* pJob = MY::pJob();
+    RedistKey xKey{pJob ? pJob->tJobId().iAsI8() : 0, iNo, iPtn};
+    std::lock_guard<std::mutex> oGuard(goRedistLock);
+    auto it = goRedist.find(xKey);
+    if (it != goRedist.end())
+      return it->second;
+    if (! bMake)
+      return nullptr;
+    std::shared_ptr<RedistPart> pPart = std::make_shared<RedistPart>();
+    goRedist[xKey] = pPart;
+    return pPart;
+  }
+}
+
+namespace {
+  std::mutex goRedistPlanLock;
+  std::map<i8, std::vector<STORE::RedistPlan>> goRedistPlan;     // by job
+}
+
+std::vector<STORE::RedistPlan>* STORE::pRedistPlans(bool bMake)
+{
+  Job* pJob = MY::pJob();
+  i8 iJob = pJob ? pJob->tJobId().iAsI8() : 0;
+  std::lock_guard<std::mutex> oGuard(goRedistPlanLock);
+  auto it = goRedistPlan.find(iJob);
+  if (it != goRedistPlan.end())
+    return &it->second;
+  return bMake ? &goRedistPlan[iJob] : nullptr;
+}
+
+bool& STORE::rbRedistNested(void)
+{
+  static thread_local bool bNested = false;
+  return bNested;
+}
+
+void STORE::vRedistFreeJob(i8 iJob)
+{
+  {
+    std::lock_guard<std::mutex> oGuard(goRedistPlanLock);
+    goRedistPlan.erase(iJob);
+  }
+  std::vector<std::shared_ptr<RedistPart>> vGone;      // freed outside the lock
+  {
+    std::lock_guard<std::mutex> oGuard(goRedistLock);
+    for (auto it = goRedist.lower_bound(RedistKey{iJob, INT64_MIN, INT64_MIN}); it != goRedist.end() && it->first.iJob == iJob; ) {
+      vGone.push_back(it->second);
+      it = goRedist.erase(it);
+    }
+  }
+}
+
+// the end of the input of a storing stage: its rows to the registry
+extern "C" void vExtern_RedistDonate(void* aIndexInfo, i8 iNo, i8 iPtn)
+{
+  IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
+  HashJoin* pRows = (HashJoin*) pIndexInfo->m_aHashJoin;
+  if (! pRows)
+    return;
+  pIndexInfo->m_aHashJoin = nullptr;
+  std::shared_ptr<RedistPart> pPart = pRedistPart(iNo, iPtn, true);
+  std::lock_guard<std::mutex> oGuard(pPart->oLock);
+  if (pPart->pRows) {                // (a second task of the partition: both are kept)
+    HashJoin* pOld = pPart->pRows;
+    for (char* aRow = pRows->aAllFirst; aRow; ) {
+      char* aNext = *(char**) (aRow + 8);
+      *(char**) (aRow + 8) = nullptr;
+      if (pOld->aAllLast)
+        *(char**) (pOld->aAllLast + 8) = aRow;
+      else
+        pOld->aAllFirst = aRow;
+      pOld->aAllLast = aRow;
+      pOld->nRows++;
+      aRow = aNext;
+    }
+    for (char* a : pRows->aaBlock)
+      pOld->aaBlock.push_back(a);
+    pRows->aaBlock.clear();
+    delete pRows;
+  }
+  else
+    pPart->pRows = pRows;
+  pPart->pHash.reset();
+}
+
+// the join in partition iPtn: the stored rows of its key's partition as a join hash
+extern "C" void vExtern_RedistAttach(void* aIndexInfo, i8 iNo, i8 iPtn)
+{
+  IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
+  if (pIndexInfo->m_aJoinHashPin)
+    delete (std::shared_ptr<JoinHash>*) pIndexInfo->m_aJoinHashPin;
+  pIndexInfo->m_aJoinHashPin = nullptr;
+  std::shared_ptr<RedistPart> pPart = pRedistPart(iNo, iPtn, true);
+  std::lock_guard<std::mutex> oGuard(pPart->oLock);
+  if (! pPart->pHash) {
+    std::shared_ptr<JoinHash> pHash = std::make_shared<JoinHash>();
+    i8 nRows = pPart->pRows ? pPart->pRows->nRows : 0;
+    RASSERT(nRows < ((i8) 1 << 31));
+    u8 nSlots = 16;
+    while (nSlots < (u8) nRows * 2)
+      nSlots <<= 1;
+    pHash->axSlot.assign(nSlots, JoinHash::Slot{0, 0, 0});
+    pHash->uMask = nSlots - 1;
+    std::vector<uint32_t> auSlotOf((size_t) nRows);
+    size_t i = 0;
+    for (char* aRow = nRows ? pPart->pRows->aAllFirst : nullptr; aRow; aRow = *(char**) (aRow + 8), i++) {
+      i8 iKey = *(i8*) (aRow + 16);
+      u8 u = JoinHash::uHash(iKey) & pHash->uMask;
+      while (pHash->axSlot[u].nRows && pHash->axSlot[u].iKey != iKey)
+        u = (u + 1) & pHash->uMask;
+      pHash->axSlot[u].iKey = iKey;
+      pHash->axSlot[u].nRows++;
+      auSlotOf[i] = (uint32_t) u;
+    }
+    uint32_t iNext = 0;
+    for (JoinHash::Slot& x : pHash->axSlot)
+      if (x.nRows) {
+        x.uOff = iNext;
+        iNext += x.nRows;
+        x.nRows = 0;
+      }
+    pHash->auRef.assign((size_t) nRows + 1, 0);
+    i = 0;
+    for (char* aRow = nRows ? pPart->pRows->aAllFirst : nullptr; aRow; aRow = *(char**) (aRow + 8), i++) {
+      JoinHash::Slot& x = pHash->axSlot[auSlotOf[i]];
+      pHash->auRef[x.uOff + x.nRows++] = (u8) (aRow + 24);       // the cells of the stored row
+    }
+    pHash->bUse = true;
+    pPart->pHash = pHash;
+  }
+  // (the rows live as long as the registry entry: until the job ends)
+  pIndexInfo->m_aJoinHashPin = new std::shared_ptr<JoinHash>(pPart->pHash);
+  pIndexInfo->m_aJoinHash = pPart->pHash.get();
+  pIndexInfo->m_bJoinHashSmall = 0;
 }
 
 // m_aGbyHash: the groups are in the tree (job tag /optimiser_off_hash_gbyagg)

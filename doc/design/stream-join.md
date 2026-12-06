@@ -84,6 +84,63 @@ join of two streams:
 Two operators (store, probe), their generated code, and the optimiser
 transform that uses them.
 
+## What was built (steps 1 and 2)
+
+The redistribution of the inner side of an outer join, EXISTS or NOT EXISTS
+whose table is not partitioned on the joined column (one integer key, at most
+eight such joins a statement; job tag `/optimiser_off_redist` refuses the
+query as before).
+
+- `Card_Deck::eAddStageCast_toPrev_cast`: where the query was refused, the
+  arriving rows are hash cast on the join key instead, and the join is noted
+  (`STORE::RedistPlan`). The operator carries `REDIST_<letter>`.
+- `CombinedSrc.cpp`: the join's generated code reads the cells of a stored row
+  in place of a row of the table (`vRedistInflate`); a constraint that reads
+  the inner table only is left to the stages that send the rows
+  (`vRedistConstraint`).
+- `Steps_Optimiser.cpp` (`vRedistStages`): after the code of the join is
+  made, five stages per join are written in front of the first stage: scan the
+  table, filter, project the columns the join reads and the key `RD_KEY_<x>`,
+  hash cast; store (a hash join that only stores, `m_iRedist`); count to the
+  origin and broadcast one row. They go through the optimiser as written.
+- `OP_scan.sen`: `scan <table> after the rows of <stage>`. The first scan of
+  the query waits for that row, so it never reads before every partition has
+  stored its rows.
+- `IndexTree.cpp`: the stored rows of a partition are kept by job, join and
+  partition (`vExtern_RedistDonate`), made into a join hash whose references
+  are the stored rows (`vExtern_RedistAttach`), and freed with the job.
+- Tests: `Regression/redistJoin.test` (NOT EXISTS, EXISTS, outer join, with
+  and without a constraint on the inner table, the shapes of Q13 and Q22);
+  `Regression/ptnDirectory.test` now expects the rows of the outer join.
+
+orders is now partitioned on `o_orderkey` in `schema.sql`.
+
+## Measured (SF1, two nodes, 4 partitions each, warm, best of 2 repeats, two runs)
+
+| Query | orders on o_custkey | orders on o_orderkey + redistribution | change |
+|---|---|---|---|
+| Q04 | 178 | 120 | -33% |
+| Q09 | 449 | 346 | -23% |
+| Q10 | 419 | 341 | -19% |
+| Q12 | 130 | 90 | -31% |
+| Q21 | 298 | 256 | -14% |
+| Q13 | 163 | 377 | +131% |
+| Q22 | 156 | 302 | +94% |
+| 22 queries | 4800 | 4905 | +2% |
+
+Same rows in all 22 queries (Q01 differs in the fifth decimal of an average,
+the known summation order). Stage time of the first executions: 90.7 s and
+90.1 s. Q13 and Q22 now scan and send all of orders each time (stage R01:
+0.6 s and 0.3 s of stage time for 1.5 million rows) and build the hash in the
+probe stage; the joins that were broadcast into orders are now local.
+
+What changes with scale: a broadcast row is looked up in every partition, so
+its cost grows with the partitions (8 here, 96 at SF100); a redistributed row
+goes to one. At SF100 Q13 and Q22 took 1.4 s and 0.5 s, Q09 52 s with 96% of
+it in two broadcast-fed stages, Q12 1.9 s, Q21 2.4 s, Q04 0.8 s. More than 8
+partitions could not be measured here (12 per node runs out of memory at
+SF1 in 7 GB).
+
 ## Order of work
 
 1. The two operators and their code, with regression tests that use them
@@ -109,8 +166,7 @@ from all of orders); Q02 (25 times DuckDB) and Q11 (17 times).
 - Branch `lazy-cluster` (pull request 100, not merged): join hash without a
   budget, the decimal division fix, the scale-run fixes and this note.
 - `tests/tpch_sf1_correctness/scripts/stage_times.py`: the stage times above.
-- Partitioning orders on `o_orderkey`: remove `partition by (O_CUSTKEY)` from
-  `schema.sql`. Not done in the suite, because Q13 and Q22 then fail.
+- Partitioning orders on `o_orderkey`: done in `schema.sql` (steps 1 and 2 above).
 - The attempt at Q10 (hash cast of a column the stream made, in
   `Card_Deck::eAddStageCast_toPrev_cast`) passed the optimiser and crashed in
   the generated code of the origin stage. It is not in the tree.

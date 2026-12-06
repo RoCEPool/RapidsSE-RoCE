@@ -62,6 +62,7 @@ struct IndexInfo {
   void* m_aJoinHash;
   void* m_aJoinHashPin;
   i8    m_bJoinHashSmall; // it fits the cache: a hash join stores no rows, each is joined as it arrives
+  i8    m_iRedist;        // the stage only stores its rows, for a join of a later stage (vExtern_RedistDonate)
 };
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

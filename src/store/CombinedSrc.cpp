@@ -23,6 +23,7 @@
 #include "SN_Bcd.hpp"
 #include "CodeSynthUtils.hpp"
 #include "AM.hpp"
+#include "StatementCache.hpp"
 
 /*----------------------------------------------------------------------------*/
 /*-- LifeCycle ---------------------------------------------------------------*/
@@ -120,13 +121,19 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
   const bool bColCacheJoin = bJoinPrune &&
                              ! AM::JOB::bHasTag("<optimiser_off_col_cache>"_Stz) &&
                              ! AM::JOB::bHasTag("<optimiser_off_col_cache_join>"_Stz);
-  auto vJoinPruneFlush = [this, &vJoinPrune, bColCacheJoin]() {
+  std::vector<i8> vJoinRedist;    // for each of them: the number of the redistributed rows it reads, or -1
+  i8 iStageRedistStore = -1;      // the stage stores redistributed rows of this number (iRedistStore)
+  auto vJoinPruneFlush = [this, &vJoinPrune, &vJoinRedist, bColCacheJoin]() {
     for (char* azStart : vJoinPrune)
       vPruneInflate(azStart, m_azCodeCrs);
-    if (bColCacheJoin)
-      for (auto it = vJoinPrune.rbegin(); it != vJoinPrune.rend(); ++it)
-        vColCacheJoin(*it, m_azCodeCrs);
+    for (size_t i = vJoinPrune.size(); i-- > 0; ) {
+      if (vJoinRedist[i] >= 0)
+        vRedistInflate(vJoinPrune[i], m_azCodeCrs, vJoinRedist[i]);
+      else if (bColCacheJoin)
+        vColCacheJoin(vJoinPrune[i], m_azCodeCrs);
+    }
     vJoinPrune.clear();
+    vJoinRedist.clear();
   };
 	s32 sLabel_ordAgg;
 
@@ -161,8 +168,11 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
         bHasIndexInflate = true;
         // (the joined row is read by the join's constraint only: the columns
         // it does not name are skipped, the others come from the column cache)
-        if (bJoinPrune && ! AM::JOB::bHasTag("<optimiser_off_semi_join_prune>"_Stz))
+        if ((bJoinPrune && ! AM::JOB::bHasTag("<optimiser_off_semi_join_prune>"_Stz)) ||
+            iRedistProbe(pOpSketch) >= 0) {
           vJoinPrune.push_back(m_azCodeCrs);
+          vJoinRedist.push_back(iRedistProbe(pOpSketch));
+        }
 
         // - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
         // open the index, indexJoin, inflate  and filter code fragments file
@@ -182,7 +192,8 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
         if (pOpSketch->m_pIndexDef->eKeyKind() == KE_INT) {
           char* azInit = m_azCodeCrs;
           vAppendCodeFragment(pOpSketch, "vIndexJoinIntKey"_Stz, pOperatorFile);
-          vJoinHashAttach(pOpSketch, azInit);
+          if (! bRedistInit(pStencil, pOpSketch, azInit))
+            vJoinHashAttach(pOpSketch, azInit);
         }
         else
           vAppendCodeFragment(pOpSketch, "vIndexJoinGenKey"_Stz, pOperatorFile);
@@ -228,10 +239,15 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
         // generate code for the constraint
         RASSERT(pOpSketch->m_pConstraintStack->nValues());
 
-        if (pOpSketch->eSketchKind() == SK_ANTIJOIN)
-          vAppendCodeFragment(pOpSketch, "iIndexAntiJoinConstraint"_Stz, pOperatorFile);
-        else
-          vAppendCodeFragment(pOpSketch, "iIndexSemiJoinConstraint"_Stz, pOperatorFile);
+        {
+          char* azConstraint = m_azCodeCrs;
+          if (pOpSketch->eSketchKind() == SK_ANTIJOIN)
+            vAppendCodeFragment(pOpSketch, "iIndexAntiJoinConstraint"_Stz, pOperatorFile);
+          else
+            vAppendCodeFragment(pOpSketch, "iIndexSemiJoinConstraint"_Stz, pOperatorFile);
+          if (iRedistProbe(pOpSketch) >= 0)
+            vRedistConstraint(pOpSketch, azConstraint, iRedistProbe(pOpSketch));
+        }
 
         // - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
         // close the indexJoin code fragments file
@@ -253,7 +269,12 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
 
         // a hash join probes now, through the row handler of the stage
         for (const std::string& sStage : vsHashJoinStages)
-          if (sStage == pStencil->szStageNm()->azChar()) {
+          if (sStage == pStencil->szStageNm()->azChar() && iStageRedistStore >= 0) {
+            // (the stage stores for a join of a later stage: its rows to the registry)
+            vAppendText(("  vExtern_RedistDonate(&aDynamicT->m_xIndexInfoJ[0], " +
+                         std::to_string((long long) iStageRedistStore) + ", aDynamicT->m_iOpLglPtn);\n").c_str());
+          }
+          else if (sStage == pStencil->szStageNm()->azChar()) {
             i8 iHjFlags = (AM::JOB::bHasTag("<hash_join_walk>"_Stz) ? 1 : 0) |
                           (AM::JOB::bHasTag("<hash_join_replay>"_Stz) ? 2 : 0) |
                           (AM::JOB::bHasTag("<optimiser_off_hash_join_bloom>"_Stz) ? 4 : 0) |
@@ -566,8 +587,12 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
       case SK_INDEXJOIN:
 
         bHasIndexInflate = true;
-        if (bJoinPrune)
+        if (iRedistStore(pOpSketch) >= 0)
+          iStageRedistStore = iRedistStore(pOpSketch);
+        if (bJoinPrune || iRedistProbe(pOpSketch) >= 0) {
           vJoinPrune.push_back(m_azCodeCrs);
+          vJoinRedist.push_back(iRedistProbe(pOpSketch));
+        }
 
         // - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
         // open the indexJoin code fragments file
@@ -587,7 +612,8 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
         if (pOpSketch->m_pIndexDef->eKeyKind() == KE_INT) {
           char* azInit = m_azCodeCrs;
           vAppendCodeFragment(pOpSketch, "vIndexJoinIntKey"_Stz, pOperatorFile);
-          vJoinHashAttach(pOpSketch, azInit, bHashJoinEligible(pStencil, iOpSketch, eCurrentHandler));
+          if (! bRedistInit(pStencil, pOpSketch, azInit))
+            vJoinHashAttach(pOpSketch, azInit, bHashJoinEligible(pStencil, iOpSketch, eCurrentHandler));
         }
         else
           vAppendCodeFragment(pOpSketch, "vIndexJoinGenKey"_Stz, pOperatorFile);
@@ -617,7 +643,10 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
           vAppendCodeInflateCols(pOpSketch, "L_RetT_ColIJ"_Stz, pInflateFile);
 
           if (pOpSketch->m_pConstraintStack->nValues()) {
+            char* azConstraint = m_azCodeCrs;
             vAppendCodeFragment(pOpSketch, "iIndexJoinConstraint"_Stz, pOperatorFile);
+            if (iRedistProbe(pOpSketch) >= 0 && ! pOpSketch->m_bCrossJoin)
+              vRedistConstraint(pOpSketch, azConstraint, iRedistProbe(pOpSketch));
           }
           else {
             vAppendCodeFragment(pOpSketch, "vIndexJoinReturn"_Stz, pOperatorFile);
@@ -654,7 +683,10 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
           vAppendCodeInflateCols(pOpSketch, "L_RetT_ColIJ"_Stz, pInflateFile);
 
           if (pOpSketch->m_pConstraintStack->nValues()) {
+            char* azConstraint = m_azCodeCrs;
             vAppendCodeFragment(pOpSketch, "iIndexJoinConstraint"_Stz, pOperatorFile);
+            if (iRedistProbe(pOpSketch) >= 0 && ! pOpSketch->m_bCrossJoin)
+              vRedistConstraint(pOpSketch, azConstraint, iRedistProbe(pOpSketch));
           }
           else {
             vAppendCodeFragment(pOpSketch, "vIndexJoinReturn"_Stz, pOperatorFile);
@@ -701,7 +733,10 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
           vAppendCodeInflateCols(pOpSketch, "L_RetT_ColIJ"_Stz, pInflateFile);
 
           if (pOpSketch->m_pConstraintStack->nValues()) {
+            char* azConstraint = m_azCodeCrs;
             vAppendCodeFragment(pOpSketch, "iIndexJoinConstraint"_Stz, pOperatorFile);
+            if (iRedistProbe(pOpSketch) >= 0 && ! pOpSketch->m_bCrossJoin)
+              vRedistConstraint(pOpSketch, azConstraint, iRedistProbe(pOpSketch));
           }
           else {
             vAppendCodeFragment(pOpSketch, "vIndexJoinReturn"_Stz, pOperatorFile);
@@ -1182,10 +1217,15 @@ bool CombinedSrc::bHashJoinEligible(Stencil* pStencil, i8 iOpSketch, eHK eHandle
 {
   _precondition_(_ADDRESS_,_MAGIC_,CN_COMBINEDSRC,_FOOTER_);
 
-  if (AM::JOB::bHasTag("<optimiser_off_hash_join>"_Stz) ||
-      AM::JOB::bHasTag("<optimiser_off_all>"_Stz))
-    return false;
   OpSketch* pOpSketch = pStencil->pGet(iOpSketch);
+  // a join on redistributed rows looks each arriving row up; the stage that
+  // stores them is a hash join that never probes, whatever the tags say
+  if (iRedistProbe(pOpSketch) >= 0)
+    return false;
+  if (iRedistStore(pOpSketch) < 0 &&
+      (AM::JOB::bHasTag("<optimiser_off_hash_join>"_Stz) ||
+       AM::JOB::bHasTag("<optimiser_off_all>"_Stz)))
+    return false;
   if (pOpSketch->m_bCrossJoin || pOpSketch->m_bLeftOuter || pOpSketch->m_iDupOpNo != 0 ||
       pOpSketch->m_pIndexDef->eKeyKind() != KE_INT)
     return false;
@@ -1203,6 +1243,236 @@ bool CombinedSrc::bHashJoinEligible(Stencil* pStencil, i8 iOpSketch, eHK eHandle
       return false;
   }
   return true;
+}
+
+// Redistributed joins (doc/design/stream-join.md, IndexTree.cpp
+// vExtern_RedistDonate). A stage whose arriving rows have a column named
+// RD_KEY_<letter> stores them: its index join is a hash join that only
+// stores. The join that reads them carries REDIST_<letter> in its expression
+// (OpSketch::m_iRedistProbe); a column named RD_PROBE_<letter> in its arriving
+// rows does the same in a pipeline written by hand.
+// (a column of the arriving row whose name ends in szMark and a letter A to H: its number)
+i8 CombinedSrc::iRedistMark(OpSketch* pOpSketch, const char* szMark)
+{
+  if (! pOpSketch->m_pStreamDefLft)
+    return -1;
+  size_t nMark = strlen(szMark);
+  for (i8 i_Col = 0; i_Col < pOpSketch->m_pStreamDefLft->nColumns(); i_Col++) {
+    const char* azNm = (const char*) pOpSketch->m_pStreamDefLft->pGetColumn(i_Col)->szColNm()->azChar();
+    size_t n = strlen(azNm);
+    if (n > nMark && strncasecmp(azNm + n - nMark - 1, szMark, nMark) == 0) {
+      char c = azNm[n - 1] >= 'a' ? azNm[n - 1] - 'a' : azNm[n - 1] - 'A';
+      if (c >= 0 && c < 8)
+        return c;
+    }
+  }
+  return -1;
+}
+
+i8 CombinedSrc::iRedistStore(OpSketch* pOpSketch)
+{
+  return pOpSketch->eSketchKind() == SK_INDEXJOIN && pOpSketch->m_iDupOpNo == 0 ? iRedistMark(pOpSketch, "RD_KEY_") : -1;
+}
+
+i8 CombinedSrc::iRedistProbe(OpSketch* pOpSketch)
+{
+  return pOpSketch->m_iRedistProbe >= 0 ? pOpSketch->m_iRedistProbe : iRedistMark(pOpSketch, "RD_PROBE_");
+}
+
+// a line behind the lookup of the index in a join's initialisation (from
+// azInit); %I in it is the index info of the join
+void CombinedSrc::vRedistInit(char* azInit, const char* szLine)
+{
+  _precondition_(_ADDRESS_,_MAGIC_,CN_COMBINEDSRC,_FOOTER_);
+
+  char* azFind = strstr(azInit, "m_fp_vExtern_IndexFind(&");
+  RASSERT(azFind);
+  char* azInfo = azFind + strlen("m_fp_vExtern_IndexFind(");
+  char* azComma = strchr(azInfo, ',');
+  char* azEol = strchr(azFind, '\n');
+  RASSERT(azComma && azEol && azComma < azEol);
+  std::string sInfo(azInfo, azComma - azInfo);
+  std::string sLine(szLine);
+  for (size_t p; (p = sLine.find("%I")) != std::string::npos; )
+    sLine.replace(p, 2, sInfo);
+  vInsertText(azEol + 1, sLine.c_str());
+}
+
+// the initialisation of a join that stores or reads redistributed rows; false: neither
+bool CombinedSrc::bRedistInit(Stencil* pStencil, OpSketch* pOpSketch, char* azInit)
+{
+  _precondition_(_ADDRESS_,_MAGIC_,CN_COMBINEDSRC,_FOOTER_);
+
+  i8 iProbe = iRedistProbe(pOpSketch);
+  if (iProbe >= 0) {
+    vRedistInit(azInit, ("    vExtern_RedistAttach(%I, " + std::to_string((long long) iProbe) +
+                         ", aDynamicT->m_iOpLglPtn);\n").c_str());
+    return true;
+  }
+  if (iRedistStore(pOpSketch) >= 0) {
+    vRedistInit(azInit, "    (%I)->m_iRedist = 1;\n");
+    return true;
+  }
+  return false;
+}
+
+// The constraint of a join on redistributed rows that reads the inner table
+// only (no column of the arriving row: no $ in its expression) is tested by
+// the stages that redistribute, before the rows are sent: here it is true.
+// From azCode: the code of the constraint fragment.
+void CombinedSrc::vRedistConstraint(OpSketch* pOpSketch, char* azCode, i8 iNo)
+{
+  _precondition_(_ADDRESS_,_MAGIC_,CN_COMBINEDSRC,_FOOTER_);
+
+  std::string sRpn((const char*) pOpSketch->m_sConstraintExpr.azChar());
+  bool bQuote = false, bStream = false, bAny = false;
+  for (size_t i = 0; i < sRpn.size(); i++) {
+    if (sRpn[i] == '\'')
+      bQuote = ! bQuote;
+    else if (! bQuote && sRpn[i] == '$')
+      bStream = true;
+    else if (! isspace((unsigned char) sRpn[i]))
+      bAny = true;
+  }
+  std::vector<STORE::RedistPlan>* pvPlan = STORE::pRedistPlans(false);
+  if (bStream || ! bAny || ! pvPlan || iNo >= (i8) pvPlan->size() || ! (*pvPlan)[iNo].sFilter.empty())
+    return;
+  std::string sCode(azCode, m_azCodeCrs - azCode);
+  size_t a = sCode.find("// join constraint");
+  size_t b = a == std::string::npos ? a : sCode.find("// check for error", a);
+  if (b == std::string::npos)
+    return;
+  a = sCode.find('\n', a) + 1;
+  size_t c = sCode.find("szStrArea = ", a);
+  if (c != std::string::npos && c < b)
+    a = sCode.find('\n', c) + 1;
+  sCode.replace(a, b - a, "  bFilterResult = 1;   // (tested where the rows are redistributed)\n\n  ");
+  m_azCodeCrs = azCode;
+  *m_azCodeCrs = '\0';
+  vAppendText(sCode.c_str());
+  (*pvPlan)[iNo].sFilter = sRpn;
+}
+
+// The join reads the cells of a redistributed row in place of a row of the
+// table. Runs after vPruneInflate on the code of the join (from azStart): the
+// columns that still jump to L_InflateAColumn are the ones the handler reads;
+// the stages that redistribute send exactly those, in this order, so cell j
+// of the stored row is the j-th of them. The row reference of the entry is
+// the address of the stored cells (vExtern_RedistAttach).
+void CombinedSrc::vRedistInflate(char* azStart, char* azEnd, i8 iNo)
+{
+  _precondition_(_ADDRESS_,_MAGIC_,CN_COMBINEDSRC,_FOOTER_);
+
+  auto vFail = [](const char* szWhy) {
+    s256 sMsg;
+    sMsg.vSprint("a join on redistributed rows: %s"_Stz, szWhy);
+    Error xError(EC_NOT_IMPLEMENTED, sMsg.szStz(), (Stz*) __FILE__, __LINE__);
+    throw xError;
+  };
+  std::string sCode(azStart, azEnd - azStart);
+  static const std::string sDeref = "aIndexCrw    = (";
+  static const std::string sColNo = "i_Col = ";
+  static const std::string sDst   = "ayDstByte = (byte*)&";
+  static const std::string sCell  = ".m_iAsI8;";
+  static const std::string sRet   = "aSubReturnLabel = && L_RetT_ColIJ_";
+  static const std::string sJump  = "goto L_InflateAColumn;";
+  static const std::string sBuf   = "iIndexBuffer = ";
+  static const std::string sRrf   = "->Rrf.m_uBuffer;";
+
+  size_t pDeref = sCode.find(sDeref);
+  size_t pBuf = pDeref == std::string::npos ? pDeref : sCode.rfind(sBuf, pDeref);
+  size_t pRrf = pBuf == std::string::npos ? pBuf : sCode.find(sRrf, pBuf);
+  if (pRrf == std::string::npos || pRrf > pDeref)
+    vFail("no dereference");
+  std::string sEnt = sCode.substr(pBuf + sBuf.size(), pRrf - pBuf - sBuf.size());
+  size_t pFirst = sCode.find(sColNo, pDeref);
+  size_t r = pFirst == std::string::npos ? pFirst : sCode.find(sRet, pFirst);
+  size_t r2 = r == std::string::npos ? r : sCode.find('_', r + sRet.size());
+  if (r2 == std::string::npos)
+    vFail("no columns");
+  std::string sLabel = "L_RetT_ColIJ_" + sCode.substr(r + sRet.size(), r2 - r - sRet.size()) + "_";
+
+  std::vector<std::pair<i8, std::string>> vCols;
+  size_t pLast = std::string::npos;
+  size_t p = pFirst;
+  while (p != std::string::npos) {
+    i8 i_Col = atoll(sCode.c_str() + p + sColNo.size());
+    size_t pNext = sCode.find(sColNo, p + 1);
+    static const std::string sRetAny = "aSubReturnLabel = && ";
+    size_t pRet = sCode.find(sRetAny, p);
+    size_t pSemi = pRet == std::string::npos ? pRet : sCode.find(';', pRet);
+    if (pSemi == std::string::npos || (pNext != std::string::npos && pSemi > pNext))
+      break;
+    std::string sThis = sCode.substr(pRet + sRetAny.size(), pSemi - pRet - sRetAny.size()) + ":";
+    if (sThis.compare(0, sLabel.size(), sLabel) != 0)
+      break;
+    size_t pLab = sCode.find(sThis, pSemi);
+    if (pLab == std::string::npos || (pNext != std::string::npos && pLab > pNext))
+      break;
+    size_t d = sCode.find(sDst, p);
+    size_t g = sCode.find("goto L_", p);
+    if (g == std::string::npos || g > pLab)
+      vFail("a column without a jump");
+    if (sCode.compare(g, sJump.size(), sJump) == 0) {
+      size_t q = d == std::string::npos ? d : sCode.find(sCell, d);
+      if (q == std::string::npos || q > pLab)
+        vFail("a column without a cell");
+      vCols.push_back({i_Col, sCode.substr(d + sDst.size(), q - d - sDst.size())});
+    }
+    pLast = sCode.find('\n', pLab);
+    if (pLast == std::string::npos)
+      vFail("the last column");
+    if (pNext == std::string::npos)
+      break;
+    p = pNext;
+  }
+  if (pLast == std::string::npos)
+    vFail("no column sequence");
+
+  std::vector<std::string> vCopies;
+  {
+    size_t a = pFirst;
+    while (a < pLast) {
+      size_t e = sCode.find('\n', a);
+      if (e == std::string::npos || e > pLast)
+        break;
+      std::string sLine = sCode.substr(a, e - a);
+      size_t s0 = sLine.find_first_not_of(" \t");
+      if (s0 != std::string::npos && sLine.compare(s0, 3, "pSR") == 0 &&
+          sLine.find(".m_iAsI8 = pSR") != std::string::npos)
+        vCopies.push_back(sLine.substr(s0));
+      a = e + 1;
+    }
+  }
+
+  std::vector<STORE::RedistPlan>* pvPlan = STORE::pRedistPlans(true);
+  if ((i8) pvPlan->size() <= iNo)
+    pvPlan->resize(iNo + 1);
+  STORE::RedistPlan& rPlan = (*pvPlan)[iNo];
+  if (rPlan.bCols)
+    vFail("two joins read the same rows");
+  rPlan.bCols = true;
+  rPlan.viCols.clear();
+  for (auto& rCol : vCols)
+    rPlan.viCols.push_back(rCol.first);
+
+  std::string sDone = "L_RdJoinRet_" + sLabel.substr(13);
+  std::string sFast;
+  sFast += "  // the cells of the redistributed row (IndexTree.cpp vExtern_RedistAttach)\n";
+  sFast += "  {\n";
+  sFast += "    i8* aiRd = (i8*)(*(u8*)&" + sEnt + "->Rrf);\n";
+  for (size_t j = 0; j < vCols.size(); j++)
+    sFast += "    " + vCols[j].second + ".m_iAsI8 = aiRd[" + std::to_string((long long) j) + "];\n";
+  for (auto& rCopy : vCopies)
+    sFast += "    " + rCopy + "\n";
+  sFast += "    goto " + sDone + ";\n";
+  sFast += "  }\n";
+
+  vInsertText(azStart + pLast + 1, ("  " + sDone + ":\n").c_str());
+  char* azAt = azStart + pFirst;
+  while (azAt > azStart && azAt[-1] != '\n')
+    azAt--;
+  vInsertText(azAt, sFast.c_str());
 }
 
 // An index join on one integer key takes the ranges of its keys from the join
