@@ -8,17 +8,44 @@ The harness of THIS checkout drives both (client, cluster start by TPCH_SE_NODES
 TPCH_SE_* variables); on a cluster --base-node2 / --head-node2 are the trees of node 2 on its host.
 For each tree, one after the other: start, load, the first count(*) of every table, then every
 query once (the first run after the load: it also decodes columns into the cache and compiles the
-code) and TPCH_TIMED_RUNS timed runs with their phases. No result is compared here: run_all.py
+code), TPCH_TIMED_RUNS timed runs with their phases, and one run with /stageTimes for the time of
+each stage (TPCH_STAGE_TIMES=0: not that run). No result is compared here: run_all.py
 checks the results of the head against the reference.
 Writes <out>/ab_scale.json and <out>/ab_scale.md (base, head, change for the load, the first
 statements and each query).
 """
-import argparse, json, os, sys, time
+import argparse, json, os, re, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'scripts'))
 import common as c
 import run_rapidsse as se
+
+
+def log_lines():
+    return [int((se.on_node(i, 'cat %s/se.log 2>/dev/null | wc -l' % se.node_dir(i), capture_output=True).stdout or '0').strip() or 0)
+            for i in range(se.NODES)]
+
+
+def stage_times(stmt, timeout):
+    """One more run with the job tag /stageTimes: per stage, the handler time summed over the
+    partitions of both nodes (ms) and the rows it handled. Read from the engine logs."""
+    n0 = log_lines()
+    se.shell('/stageTimes\n' + stmt + ';', timeout)
+    time.sleep(1)
+    n1 = log_lines()
+    st = {}
+    for i in range(se.NODES):
+        start = n0[i] + 1 if n1[i] >= n0[i] else 1          # (the log rotated: all of the new one)
+        text = se.on_node(i, 'tail -n +%d %s/se.log 2>/dev/null | grep -a "stageTime "' % (start, se.node_dir(i)),
+                          capture_output=True).stdout
+        for l in text.splitlines():
+            m = re.search(r'stageTime (\S+) (\d+) us calls (\d+) rows (\d+)', l)
+            if m:
+                d = st.setdefault(m.group(1), [0.0, 0])
+                d[0] += int(m.group(2)) / 1000.0
+                d[1] += int(m.group(4))
+    return {k: [round(v[0], 1), v[1]] for k, v in sorted(st.items())}
 
 
 def run_tree(name, tree, tree2, data_dir, out, timeout):
@@ -42,6 +69,8 @@ def run_tree(name, tree, tree2, data_dir, out, timeout):
             d['best_ms'] = se.engine_time(stmt, timeout, ph)
             d['runs_ms'] = ph.pop('runs', [])
             d['phases_ms'] = {k: round(v, 1) for k, v in ph.items()}
+            if os.environ.get('TPCH_STAGE_TIMES', '1') != '0' and se.alive():
+                d['stages'] = stage_times(stmt, timeout)
         else:
             d['error'] = text[:200].replace('\n', ' ')
         res['queries'][q] = d
@@ -100,6 +129,15 @@ def main():
                                                           pct(fx, fy), bx if bx is not None else '-', by if by is not None else '-', pct(bx, by)))
     md.append('| **Total** (queries timed on both) | **%d** | **%d** | **%s** | **%d** | **%d** | **%s** |'
               % (tot[0], tot[1], pct(tot[0], tot[1]), tot[2], tot[3], pct(tot[2], tot[3])))
+    md += ['', '### Stages: handler time summed over the partitions (ms), the five largest of each build', '',
+           '| Query | %s stages, ms | %s largest | %s stages, ms | %s largest |' % (lb, lb, lh, lh), '|---|---:|---|---:|---|']
+    def top(st):
+        return ', '.join('%s %.0f (%d rows)' % (k, v[0], v[1]) for k, v in sorted(st.items(), key=lambda kv: -kv[1][0])[:5])
+    for q in c.QIDS:
+        sx, sy = b['queries'].get(q, {}).get('stages'), h['queries'].get(q, {}).get('stages')
+        if sx or sy:
+            md.append('| Q%s | %s | %s | %s | %s |' % (q, '%.0f' % sum(v[0] for v in sx.values()) if sx else '-', top(sx) if sx else '-',
+                                                    '%.0f' % sum(v[0] for v in sy.values()) if sy else '-', top(sy) if sy else '-'))
     md += ['', 'First: the first run of the query after the load as the client sees it (it includes the client, about half '
            'a second, the decoding of the columns it reads into the cache and the compile of its code). Best: the '
            'best of the timed runs, time in the engine.', '']
