@@ -42,7 +42,7 @@ namespace STORE {
   public:
     // between two consecutive stages (Stencil::eSynthesise)
     static bool bPruneTub(std::string& rsStageA, const std::string& rsStageB);
-    void vJoinHashAttach(OpSketch* pOpSketch, char* azInit);
+    void vJoinHashAttach(OpSketch* pOpSketch, char* azInit, bool bHashJoin = false);
     void vScanOnce(char* azHandler);
     void vJoinPred(void);
     void vAggLocals(void);
@@ -86,6 +86,13 @@ namespace STORE {
     void vAppendCodeHavingGroups(void);
     void vInsertText(char* azAt, const char* szText);
     bool bHashJoinEligible(Stencil* pStencil, i8 iOpSketch, eHK eHandler);
+    static i8 iRedistMark(OpSketch* pOpSketch, const char* szMark);
+    static i8 iRedistStore(OpSketch* pOpSketch);
+    static i8 iRedistProbe(OpSketch* pOpSketch);
+    void vRedistInit(char* azInit, const char* szLine);
+    bool bRedistInit(Stencil* pStencil, OpSketch* pOpSketch, char* azInit);
+    void vRedistConstraint(OpSketch* pOpSketch, char* azCode, i8 iNo);
+    void vRedistInflate(char* azStart, char* azEnd, i8 iNo);
     void vAppendText(const char* szText);
     void vAppendCodeHashJoin(OpSketch* pOpSketch, File* pOperatorFile);
     void vAppendCodeInflateCols(OpSketch* pOpSketch, Stz* szReturnPrefix, File* pCodeFile = nullptr);

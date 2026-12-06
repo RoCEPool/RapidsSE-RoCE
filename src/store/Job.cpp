@@ -16,6 +16,7 @@
 #include "SysCall.hpp"
 
 #include "Job.hpp"
+#include "StatementCache.hpp"
 #include "File.hpp"
 #include "LogicUnit.hpp"
 #include "StageSpec.hpp"
@@ -158,6 +159,8 @@ Job::~Job(void) noexcept(false)
   try {
     if (AM::JLIST::bFindJob(this))
       AM::JLIST::vRemoveJob(this);
+
+    STORE::vRedistFreeJob(m_tJobId.iAsI8());
 
     delete m_pJobsSkipNode;
     delete m_pGenericSkipNode;

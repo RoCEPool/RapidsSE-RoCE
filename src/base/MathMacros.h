@@ -224,14 +224,11 @@ static inline bool bBcd_mul(union Bcd_T a, union Bcd_T b, union Bcd_T* pResult)
       *paW++ = C_DATUM_NULL;                                               \
     }                                                                      \
     else {                                                                 \
-      if (bcdArg1.m_iScale != bcdArg2.m_iScale) {                          \
-        *paW++ = bcdArg1.m_iAsI8;                                          \
-        *paW++ = bcdArg2.m_iAsI8;                                          \
-        _RESCALE_BCD_MAX_OF_TWO(eErrorCode)                                \
-        bcdArg2.m_iAsI8 = *(--paW);                                        \
-        bcdArg1.m_iAsI8 = *(--paW);                                        \
-      }                                                                    \
-                                                                           \
+      /* The mantissas are divided as they are and the quotient is moved by  \
+         the difference of the scales. (They were first brought to the       \
+         larger scale: a mantissa that does not fit its 55 bits then wrapped \
+         around, and 100.00 * sum / sum of TPC-H Q14 came out negative at    \
+         SF100.) The result has the larger scale plus one, as before. */     \
       if(eErrorCode != EC_NONE) {                                        \
         *paW++ = C_DATUM_NULL;                                           \
       }                                                                  \
@@ -241,8 +238,11 @@ static inline bool bBcd_mul(union Bcd_T a, union Bcd_T b, union Bcd_T* pResult)
           *paW++ = C_DATUM_NULL;                                         \
         }                                                                \
         else {                                                           \
+          i8 iDivScale1 = bcdArg1.m_iScale, iDivScale2 = bcdArg2.m_iScale; \
           fltArg1.m_dFlt = ((d8)bcdArg1.m_iMantissa) / ((d8)bcdArg2.m_iMantissa); \
-          *paW++ = bcdArg1.m_iScale + 1;                                 \
+          for (i8 iDivK = iDivScale1; iDivK < iDivScale2; iDivK++) fltArg1.m_dFlt *= 10.0; \
+          for (i8 iDivK = iDivScale2; iDivK < iDivScale1; iDivK++) fltArg1.m_dFlt /= 10.0; \
+          *paW++ = (iDivScale1 > iDivScale2 ? iDivScale1 : iDivScale2) + 1; \
           _PSH_FLT(fltArg1.m_dFlt)                                       \
           _FLT_TOBCD_TO_SCALE(eErrorCode)                                \
           _ROUND_BCD(eErrorCode)                                         \
