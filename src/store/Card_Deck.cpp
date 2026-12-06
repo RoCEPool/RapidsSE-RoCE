@@ -3,6 +3,7 @@
 /*============================================================================*/
 
 #include "Card_Deck.hpp"
+#include "StatementCache.hpp"
 namespace STORE { class Table; i8 iPtnDirectory(Table* pTable, i8 iIndexNo); }
 #include <set>
 #include <string>
@@ -648,6 +649,43 @@ eXK Card_Deck::eAddStageCast_toPrev_cast(CardIter*        pCI,
           p_hash_prior_new->pSymbol()->Y_vSet(P_PtnDir, iDir);
           pCI->vInsertBefore(p_hash_prior_new, p_cast_prev);
           return XK_HASHCAST;
+        }
+      }
+
+      // An outer join, EXISTS or NOT EXISTS over a table that is not
+      // partitioned on the joined column: the rows of that table are
+      // redistributed. Stages in front of the query send each of its rows to
+      // the partition of the hash of the joined column and store it there
+      // (Steps_Optimiser.cpp writes them, IndexTree.cpp vExtern_RedistDonate
+      // keeps the rows); the arriving rows are sent by the same hash, so the
+      // partition a row reaches holds every row of its key, and the operator
+      // reads them in place of the table (CombinedSrc::vRedistInflate). One
+      // integer key, at most eight such joins a statement; otherwise the
+      // query is refused as before. Job tag /optimiser_off_redist: refused (not
+      // /optimiser_off_all: without it these queries have no plan at all).
+      if (AM::PTNMAP::nPtnsInGrid() > 1 && p_cast_prev && p_term_tblCol_hash &&
+          p_term_tblCol_hash->eCTVal() == CT_INTEGER && ! STORE::rbRedistNested() &&
+          (CK_o_KEYEXISTS == p_OP_curr->eCard() || CK_o_KEYNOTEXISTS == p_OP_curr->eCard() ||
+           (CK_o_INDEXJOIN == p_OP_curr->eCard() && p_OP_curr->pSub_outerJoin())) &&
+          ! AM::JOB::bHasTag("<optimiser_off_redist>"_Stz)) {
+        Card_Table* p_table_rd = p_OP_curr->pSub_table();
+        std::vector<STORE::RedistPlan>* pvPlan = STORE::pRedistPlans(true);
+        if (p_table_rd && p_table_rd->pSub_tableNm() && p_idxColList_join->nChildCards() == 1 &&
+            p_tablePtn_join && p_tablePtn_join->pSymbol() && pvPlan->size() < 8) {
+          Index* pIndex = p_index_join->pGetIndex(p_table_rd->pSub_tableNm());
+          if (pIndex && pIndex->pIndexDef()->eKeyKind() == KE_INT && pIndex->pIndexDef()->nColumns() == 1) {
+            STORE::RedistPlan xPlan;
+            xPlan.sTable = (const char*) p_table_rd->pSub_tableNm()->szFacet(SF_TBL_NM)->azChar();
+            xPlan.sIndex = (const char*) pIndex->pIndexDef()->szIndexNm()->azChar();
+            xPlan.sKeyCol = (const char*) pIndex->pIndexDef()->pGetColumn(0)->szColNm()->azChar();
+            xPlan.sTblSyn = std::string(1, p_tablePtn_join->pSymbol()->cTblSyn());
+            pvPlan->push_back(xPlan);
+            p_cast_prev->SYM(SF_STG_CAST,"hashcast"_Stz);
+            pCI->E.p_expr = pCI->pBackSearch_expr_For_col(p_term_tblCol_hash->pSymbol(), pCI->E.i_Op);
+            p_hash_prior_new = Card_Hash::pDerive(pCI->E.p_expr, p_emitted_prev);
+            pCI->vInsertBefore(p_hash_prior_new, p_cast_prev);
+            return XK_HASHCAST;
+          }
         }
       }
 

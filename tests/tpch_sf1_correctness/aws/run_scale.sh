@@ -169,9 +169,19 @@ REPORT=$(ls -td "$REPO_DIR"/tests/tpch_sf1_correctness/reports/*/ 2>/dev/null | 
 done_ "run_all exit $RC"
 [ -f "$WORK/matrix.md" ] || fail "no report"
 
+BASE_SCHEMA=
+if [ "${BASE_REF:-}" = orders-custkey ]; then
+  # the same build; the base loads orders partitioned on o_custkey (as before the redistributed
+  # joins), the head the schema of this checkout (orders on o_orderkey)
+  BASE_SCHEMA=$WORK/schema_orders_custkey.sql
+  sed 's/ O_COMMENT VARCHAR(79) NOT NULL );/ O_COMMENT VARCHAR(79) NOT NULL ) partition by (O_CUSTKEY);/' \
+    "$REPO_DIR/tests/tpch_sf1_correctness/schema.sql" > "$BASE_SCHEMA"
+  grep -q 'partition by (O_CUSTKEY)' "$BASE_SCHEMA" || fail "schema with orders on o_custkey"
+fi
 if [ -n "${BASE_REF:-}" ]; then
   phase base "build $BASE_REF to compare with"
   BASE_DIR=$WORK/base
+  [ -n "$BASE_SCHEMA" ] && BASE_DIR=$REPO_DIR
   if [ ! -x "$BASE_DIR/bin/rapidsse" ]; then
     git -C "$REPO_DIR" fetch -q origin "$BASE_REF" 2>/dev/null || true
     BASE_SHA=$(git -C "$REPO_DIR" rev-parse -q --verify "origin/$BASE_REF^{commit}" || git -C "$REPO_DIR" rev-parse -q --verify "$BASE_REF^{commit}") \
@@ -187,7 +197,9 @@ if [ -n "${BASE_REF:-}" ]; then
       || { grep -n -E '\*\*\*|error:|fatal error|No rule' "$WORK/base_build.log" | tail -20 >> "$STATUS"; fail "build of $BASE_REF (see base_build.log)"; }
   fi
   BASE2=; HEAD2=
-  if [ "$NODES" = 2 ]; then
+  if [ "$NODES" = 2 ] && [ -n "$BASE_SCHEMA" ]; then
+    BASE2=$NODE2_DIR; HEAD2=$NODE2_DIR
+  elif [ "$NODES" = 2 ]; then
     BASE2=${NODE2_DIR}_base; HEAD2=$NODE2_DIR
     [ -n "$NODE2_HOST" ] && { on2 "sudo mkdir -p $BASE2 && sudo chown \$(id -u):\$(id -g) $BASE2" || fail "directory of node 2 for $BASE_REF"; }
     NODE_COPY_SRC=$BASE_DIR bash "$REPO_DIR/tests/tpch_sf1_correctness/aws/node_copy.sh" "$BASE2" $NODE2_HOST >> "$WORK/deps.log" 2>&1 || fail "copy of $BASE_REF to node 2"
@@ -197,7 +209,7 @@ if [ -n "${BASE_REF:-}" ]; then
   phase ab "$BASE_REF, then $REPO_REF: load, first statements, 22 queries each"
   TPCH_SCALE=$SF TPCH_SE_PARTITIONS=$PARTS TPCH_SE_THREADS=$THREADS TPCH_SE_SIZE=$SE_SIZE TPCH_SE_LOAD_TIMEOUT=14400 \
     python3 -u "$REPO_DIR/tests/tpch_sf1_correctness/aws/ab_scale.py" --base "$BASE_DIR" --head "$REPO_DIR" \
-      ${BASE2:+--base-node2 "$BASE2" --head-node2 "$HEAD2"} --data-dir "$DATA" --out "$WORK/ab" --timeout "$QTIMEOUT" \
+      ${BASE2:+--base-node2 "$BASE2" --head-node2 "$HEAD2"} ${BASE_SCHEMA:+--base-schema "$BASE_SCHEMA"} --data-dir "$DATA" --out "$WORK/ab" --timeout "$QTIMEOUT" \
       --labels "$BASE_REF,$REPO_REF" 2>&1 \
     | while IFS= read -r l; do echo "$l" >> "$WORK/ab.log"; case "$l" in base*|head*|*"did not come up"*|*rror*) status "$l";; esac; done
   [ -f "$WORK/ab/ab_scale.md" ] && { echo >> "$WORK/matrix.md"; cat "$WORK/ab/ab_scale.md" >> "$WORK/matrix.md"; done_ "comparison added to the report"; } \

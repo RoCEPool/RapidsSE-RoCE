@@ -70,6 +70,27 @@ filled by the load:
 Of the 16 indexes, 15 were never filled. `customer.IxC_CUSTKEY` was filled by
 one query for an ordered walk.
 
+## Which side is hashed (after the SF100 run of 5 December)
+
+The join hash of a lazy index was made for every integer-key join and kept
+within a budget of 2 GB a node. At SF100 on two nodes the budget refused all of
+them (one partition of lineitem is 0.3 GB, a node has 24), and the joins then
+filled the trees after all (Q17 and Q21: about 70 s the first time). Now:
+
+| joined partition | the stage can run the scanning hash join | what is hashed |
+|---|---|---|
+| small (its hash fits 16 MB) | either | the joined partition, from its key column; arriving rows probe it as they come |
+| large | yes (inner join, first join of its handler) | the arriving rows; the key column of the joined table is scanned. No join hash, no tree. |
+| large | no (outer, semi, anti join; a join behind another) | the joined partition, from its key column |
+
+There is no budget any more. What stays between queries: the small hashes
+(at most 16 MB each) and the large ones of the third row. `SE_JOINHASH_KEEP`:
+`2` (default) keep what is made, `1` keep only the large ones, `0` keep none.
+Keeping none costs 48% on the 22 queries at SF1 (Q04, Q21, Q22 and Q13 make
+the hash of lineitem or orders again each time); the way to make the third row
+temporary is to give semi, anti and outer joins the scanning hash join, which
+is not done yet.
+
 ## Not done yet
 
 - The join hash of a partition is made by one thread, the first stage that

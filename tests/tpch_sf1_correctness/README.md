@@ -142,6 +142,11 @@ hash_join_bloom (the walk skips index entries whose key has no stored row with a
 filter), hash_join_scan_batch (a scanned buffer is joined a test at a time over all its rows:
 the ranges, the Bloom filter, then the lookups, instead of row by row).
 
+Not in the list: redist (an outer join, EXISTS or NOT EXISTS over a table that is not partitioned
+on the joined column redistributes that table by the hash of the column; see
+doc/design/stream-join.md). Switched off, such a query is refused, and with orders partitioned on
+o_orderkey (schema.sql) that is Q13 and Q22.
+
     python3 tests/tpch_sf1_correctness/scripts/run_optimiser_equivalence.py
 
 runs each of the 22 queries normally and with every switch (660 executions) and compares the

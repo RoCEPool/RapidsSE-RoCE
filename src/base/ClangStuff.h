@@ -28,12 +28,15 @@ extern void* aExtern_HashJoinInsert(void* aIndexInfo, i8 iKey, i8 nRowBytes) __a
 extern char* aExtern_HashJoinStr(void* aIndexInfo, const char* szStr) __attribute__((weak_import));
 extern void* aExtern_HashJoinFirst(void* aIndexInfo, i8 iKey) __attribute__((weak_import));
 extern void vExtern_JoinHashAttach(void* aIndexInfo) __attribute__((weak_import));
+extern void vExtern_JoinHashAttachHj(void* aIndexInfo, i8 bHashJoin) __attribute__((weak_import));
 extern unsigned char* aExtern_ColCacheJoinPred(i8 iBuffer, u8 uPredId, i8* pnRows) __attribute__((weak_import));
 extern void vExtern_PotAllotRowPdsDir(void* aDynamicT, i8 iDir, byte* aMixIn, i8 iMixInLen, char** aazStrArea, i8* pnMaxStrAreaLen) __attribute__((weak_import));
 extern i8 iExtern_HashJoinScanHits(void* aIndexInfo, i8 i, i8* piBuffer, void** paiHits) __attribute__((weak_import));
 extern void vExtern_HashJoinScanRange(void* aIndexInfo, i8 iCol, i8 iLo, i8 iHi) __attribute__((weak_import));
 extern i8 iExtern_HashJoinMode(void* aIndexInfo, i8 iFlags) __attribute__((weak_import));
 extern i8 iExtern_HashJoinScanBuffer(void* aIndexInfo, i8 i, i8* piBuffer, void** paiKeys) __attribute__((weak_import));
+extern void vExtern_RedistDonate(void* aIndexInfo, i8 iNo, i8 iPtn) __attribute__((weak_import));
+extern void vExtern_RedistAttach(void* aIndexInfo, i8 iNo, i8 iPtn) __attribute__((weak_import));
 extern i8 iExtern_HashJoinEntries(void* aIndexInfo) __attribute__((weak_import));
 extern void* aExtern_HashJoinAll(void* aIndexInfo) __attribute__((weak_import));
 extern void* aExtern_IndexTreeInsertEntTop(void* aIndexTree, void* aEnt, void** aaEntBottom, i8 iTopCount, i8* piErrorCode)

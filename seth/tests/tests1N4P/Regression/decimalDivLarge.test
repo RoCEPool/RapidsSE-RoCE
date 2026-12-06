@@ -1,0 +1,38 @@
+/*----------------------------------------------------------------------------*/
+/* decimalDivLarge.test -- a decimal division whose operands have different   */
+/*                         scales and a large mantissa                        */
+/*----------------------------------------------------------------------------*/
+
+// _DIV_BCDBCD brought both mantissas to the larger scale before it divided. A
+// mantissa that did not fit its 55 bits then wrapped around: TPC-H Q14,
+// 100.00 * sum(...) / sum(...), returned -9.85 at scale factor 100. The
+// mantissas are now divided as they are and the quotient moved by the
+// difference of the scales. Expected values worked out by hand: the three
+// large rows give 85500000000.00 each, the small one 0.50; rows with k = 1 are
+// two of the three large ones.
+
+create table ${testName2}_d (a decimal(15,2), b decimal(15,2), k integer);
+success
+load ${testName2}_d "../DATA/DecDiv/d.tbl" <field_delimiter> = "|";
+success
+
+select sum(a * (1 - b)) from ${testName2}_d where k < 3;
+rows: (256500000000.0000)
+
+select 100.00 * sum(a * (1 - b)) / sum(a * (1 - b)) from ${testName2}_d where k < 3;
+rows: (100.0000)
+
+select 100.00 * sum(case when k = 1 then a * (1 - b) else 0 end) / sum(a * (1 - b)) from ${testName2}_d where k < 3;
+rows: (66.6667)
+
+select a / b, b / a, (a * b) / a from ${testName2}_d where k = 3;
+rows: (2.00, 0.50, 0.5000)
+
+CLEANUP {
+  drop table ${testName2}_d;
+  mute
+}
+
+/*----------------------------------------------------------------------------*/
+/* end                                                                        */
+/*----------------------------------------------------------------------------*/

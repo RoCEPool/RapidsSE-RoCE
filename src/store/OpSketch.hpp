@@ -54,6 +54,7 @@ namespace STORE
 
     // expression string
     s4K m_sExprString;
+    s4K m_sConstraintExpr;   // the expression of the join constraint (vGenerateExprStacks)
 
     s4K m_sLimitExpr;
     i8  m_iTopCount;
@@ -104,6 +105,7 @@ namespace STORE
     TypedStack* m_pInitStack;
 
     bool m_bLeftOuter;
+    i8   m_iRedistProbe;   // the join reads the redistributed rows of this number (-1: the table)
     bool m_bCrossJoin;
     bool m_bNullPasses;   // anti join of NOT EXISTS: a NULL key passes the row on
     bool m_bScanOnce;     // replicated-table scan read in the first partition only (Card_Deck)
