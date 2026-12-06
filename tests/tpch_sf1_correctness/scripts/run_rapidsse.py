@@ -155,7 +155,8 @@ def load_schema(data_dir):
     """Loads schema.sql in the order of LOAD_INDEXES. With LOAD_STEPS every statement goes in its
     own client call and is timed; the client's own start-up (a trivial statement, best of three) is
     taken off each. Returns the record kept in run.json under "load"."""
-    text = open(os.path.join(c.SUITE, 'schema.sql')).read().replace('${DATA}', data_dir)
+    # (TPCH_SE_SCHEMA: another schema file, as aws/ab_scale.py --base-schema uses)
+    text = open(os.environ.get('TPCH_SE_SCHEMA') or os.path.join(c.SUITE, 'schema.sql')).read().replace('${DATA}', data_dir)
     steps = schema_steps(text)
     timeout = int(os.environ.get('TPCH_SE_LOAD_TIMEOUT', '5400'))
     rec = {'indexes': LOAD_INDEXES, 'stepwise': LOAD_STEPS}

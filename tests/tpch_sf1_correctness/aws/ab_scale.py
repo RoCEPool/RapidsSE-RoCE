@@ -11,6 +11,8 @@ query once (the first run after the load: it also decodes columns into the cache
 code), TPCH_TIMED_RUNS timed runs with their phases, and one run with /stageTimes for the time of
 each stage (TPCH_STAGE_TIMES=0: not that run). No result is compared here: run_all.py
 checks the results of the head against the reference.
+--base-schema: the base loads another schema file (the same build with orders partitioned on
+o_custkey: run_scale.sh BASE_REF=orders-custkey).
 Writes <out>/ab_scale.json and <out>/ab_scale.md (base, head, change for the load, the first
 statements and each query).
 """
@@ -48,7 +50,8 @@ def stage_times(stmt, timeout):
     return {k: [round(v[0], 1), v[1]] for k, v in sorted(st.items())}
 
 
-def run_tree(name, tree, tree2, data_dir, out, timeout):
+def run_tree(name, tree, tree2, data_dir, out, timeout, schema=''):
+    os.environ['TPCH_SE_SCHEMA'] = schema
     os.environ['TPCH_SE_NODE_DIR_1'] = tree
     if tree2:
         os.environ['TPCH_SE_NODE_DIR_2'] = tree2
@@ -99,11 +102,12 @@ def main():
     ap.add_argument('--out', required=True)
     ap.add_argument('--timeout', type=int, default=3600)
     ap.add_argument('--labels', default='base,head')
+    ap.add_argument('--base-schema', default='', help='schema file of the base run (default: schema.sql of this checkout)')
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     lb, lh = a.labels.split(',')
     r = {}
-    r['base'] = run_tree('base', os.path.abspath(a.base), a.base_node2, a.data_dir, a.out, a.timeout)
+    r['base'] = run_tree('base', os.path.abspath(a.base), a.base_node2, a.data_dir, a.out, a.timeout, a.base_schema)
     r['head'] = run_tree('head', os.path.abspath(a.head), a.head_node2, a.data_dir, a.out, a.timeout)
     json.dump(r, open(os.path.join(a.out, 'ab_scale.json'), 'w'), indent=1)
     b, h = r['base'], r['head']

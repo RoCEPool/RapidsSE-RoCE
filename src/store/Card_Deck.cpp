@@ -661,12 +661,13 @@ eXK Card_Deck::eAddStageCast_toPrev_cast(CardIter*        pCI,
       // partition a row reaches holds every row of its key, and the operator
       // reads them in place of the table (CombinedSrc::vRedistInflate). One
       // integer key, at most eight such joins a statement; otherwise the
-      // query is refused as before. Job tag /optimiser_off_redist: refused.
+      // query is refused as before. Job tag /optimiser_off_redist: refused (not
+      // /optimiser_off_all: without it these queries have no plan at all).
       if (AM::PTNMAP::nPtnsInGrid() > 1 && p_cast_prev && p_term_tblCol_hash &&
           p_term_tblCol_hash->eCTVal() == CT_INTEGER && ! STORE::rbRedistNested() &&
           (CK_o_KEYEXISTS == p_OP_curr->eCard() || CK_o_KEYNOTEXISTS == p_OP_curr->eCard() ||
            (CK_o_INDEXJOIN == p_OP_curr->eCard() && p_OP_curr->pSub_outerJoin())) &&
-          ! AM::JOB::bHasTag("<optimiser_off_redist>"_Stz) && ! AM::JOB::bHasTag("<optimiser_off_all>"_Stz)) {
+          ! AM::JOB::bHasTag("<optimiser_off_redist>"_Stz)) {
         Card_Table* p_table_rd = p_OP_curr->pSub_table();
         std::vector<STORE::RedistPlan>* pvPlan = STORE::pRedistPlans(true);
         if (p_table_rd && p_table_rd->pSub_tableNm() && p_idxColList_join->nChildCards() == 1 &&
