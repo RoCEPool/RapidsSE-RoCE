@@ -14,6 +14,12 @@ namespace STORE
     static void vInflate_AllColumns_into_RowSingle(RowSingle* pRowSingle,
                                                    HeadLine* aHeadLine);
 
+    // the columns 0 .. nCols - 1 only: a row is decoded column after column, so the ones after
+
+    // the last wanted need no decoding (RowSingle's other cells stay reset)
+
+    static void vInflate_FirstColumns_into_RowSingle(RowSingle* pRowSingle, HeadLine* aHeadLine, i8 nColsWanted);
+
 //    static void vInflate_AllColumns_into_RowBuffer(RowBuffer* pRowBuffer,
 //                                                   HeadLine* aHeadLine);
 //

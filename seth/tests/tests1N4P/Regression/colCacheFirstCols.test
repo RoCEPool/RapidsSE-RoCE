@@ -1,0 +1,60 @@
+/*----------------------------------------------------------------------------*/
+/* colCacheFirstCols.test -- the column cache decodes a row only up to the    */
+/* last column it wants                                                       */
+/*----------------------------------------------------------------------------*/
+
+// A row is decoded column after column, so the column cache (ColCache.cpp
+// vDecodeCols) stops after the last column it wants. Here integer columns
+// sit after string columns of every length: the key of a lazy index (k2,
+// after name), an integer after two strings (v), and a long string last.
+// The first statement after the load estimates the fan-out of the lazy index
+// on k2 from its key column (the key columns of all the lazy indexes of the
+// partition in one pass, IndexTree.cpp nDeferredFanOut); the statements after
+// it add the later columns to the cached ones, and the joins hash k2 from the
+// cache. Expected rows: SQLite on the same files.
+
+create table ${testName2}_t (id integer not null, name varchar(40) not null, k2 integer not null,
+  note varchar(50) not null, v integer not null, tail varchar(90) not null);
+success
+create index ${testName2}_t_IxK2 on ${testName2}_t (k2);
+affected: 0
+create table ${testName2}_u (k integer not null, label varchar(10) not null);
+success
+create index ${testName2}_u_IxK on ${testName2}_u (k);
+affected: 0
+load ${testName2}_t "../DATA/ColCacheFirst/t.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_u "../DATA/ColCacheFirst/u.tbl" <field_delimiter> = "|";
+success
+
+select count(*) from ${testName2}_t;
+rows: (6000)
+
+select sum(k2), sum(id) from ${testName2}_t;
+rows: (1790233, 18003000)
+
+select sum(v), max(v), count(*) from ${testName2}_t where id > 100;
+rows: (2906942, 999, 5900)
+
+select u.label, count(*), sum(t.v) from ${testName2}_t t, ${testName2}_u u where t.k2 = u.k group by u.label order by u.label;
+rows: ('L0', 444, 204422)
+      ('L1', 485, 247195)
+      ('L2', 421, 202914)
+      ('L3', 437, 214320)
+      ('L4', 405, 199522)
+      ('L5', 424, 212569)
+      ('L6', 441, 213836)
+
+select k2, count(*), sum(v) from ${testName2}_t where k2 < 4 and v < 500 group by k2 order by k2;
+rows: (0, 4, 501)
+      (1, 4, 1136)
+      (2, 3, 1014)
+      (3, 6, 997)
+
+select sum(t.id), count(*) from ${testName2}_t t, ${testName2}_u u where t.k2 = u.k and t.v >= 900;
+rows: (804025, 284)
+
+drop table ${testName2}_t;
+success
+drop table ${testName2}_u;
+success
