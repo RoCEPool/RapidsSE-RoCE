@@ -7,6 +7,11 @@
 #include <string>
 
 #include "Stencil.hpp"
+#include "Column.hpp"
+#include "IndexDef.hpp"
+#include "StatementCache.hpp"
+#include <map>
+#include <regex>
 #include "Card_Deck.hpp"
 #include "Stream.hpp"
 #include "StreamDef.hpp"
@@ -105,6 +110,9 @@ eEC Stencil::eSynthesise(PipelineDef *pPipelineDef) {
         iLastGbyStage = i_Stage;
   }
 
+  // join filters: before the code of any stage is made (Stencil::vBloomPlans)
+  vBloomPlans(pPipelineDef);
+
   // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
   // synthesise the code for each stage
   std::vector<std::string> vsCode;
@@ -195,6 +203,198 @@ eEC Stencil::eSynthesise(PipelineDef *pPipelineDef) {
     pPipelineDef->pGet(i_Stage)->vCode((Stz*) vsCode[i_Stage].c_str());
 
   return EC_NONE;
+}
+
+/*----------------------------------------------------------------------------*/
+/* join filters                                                               */
+/*----------------------------------------------------------------------------*/
+// The join of a table T that a filter on T's own columns follows in its stage
+// (TPC-H Q09 at SF100: partsupp, then lineitem by o_orderkey, then part with
+// p_name like '%green%'), where the joined column came from a join of another
+// table L in an earlier stage: every row of L goes on to the join of T and
+// most die at its filter (Q09: 600 M rows of lineitem, 5% pass). DuckDB pushes
+// such a filter down as a join filter. Here the keys of the rows of T that
+// pass the filter go into a Bloom filter in stages in front of the query
+// (Steps_Optimiser.cpp), and the join of L tests the joined column against it
+// in its constraint (bloomHas), so a row that cannot match is dropped where
+// it is made. Only when L has at least ten times the rows of T and a million;
+// a filter that lets more than half the rows of T pass is switched off when
+// it is filled (IndexTree.cpp). One integer key; at most eight a statement.
+// Job tag /optimiser_off_join_bloom: none.
+thread_local std::map<OpDef*, std::string> Stencil::st_mBloomTest;
+
+namespace {
+  std::string sColBase(Stz* szNm)
+  {
+    std::string s((const char*) szNm->azChar());
+    if (s.size() > 2 && (s[0] == 'C' || s[0] == 'c')) {
+      size_t u = 1;
+      while (u < s.size() && isdigit((unsigned char) s[u]))
+        u++;
+      if (u > 1 && u < s.size() && s[u] == '_')
+        s = s.substr(u + 1);
+    }
+    for (char& c : s)
+      c = toupper((unsigned char) c);
+    return s;
+  }
+
+  bool bHasCol(StreamDef* pDef, const std::string& sNm)
+  {
+    if (! pDef)
+      return false;
+    for (i8 i = 0; i < pDef->nColumns(); i++)
+      if (sColBase(pDef->pGetColumn(i)->szColNm()) == sNm)
+        return true;
+    return false;
+  }
+
+  i8 iColOf(StreamDef* pDef, const std::string& sNm)
+  {
+    for (i8 i = 0; pDef && i < pDef->nColumns(); i++)
+      if (sColBase(pDef->pGetColumn(i)->szColNm()) == sNm)
+        return i;
+    return -1;
+  }
+
+  i8 nTableRows(Table* pTable)
+  {
+    i8 jTableSize = 0, jRowSize = 0, nRowCount = 0;
+    pTable->vGetGridEstimates(jTableSize, jRowSize, nRowCount);
+    return nRowCount;
+  }
+}
+
+void Stencil::vBloomPlans(PipelineDef* pPipelineDef)
+{
+  _static_
+
+  st_mBloomTest.clear();
+  if (STORE::rbPreStagesNested() || AM::JOB::bHasTag("<optimiser_off_join_bloom>"_Stz) ||
+      AM::JOB::bHasTag("<optimiser_off_all>"_Stz) || AM::PTNMAP::nPtnsInGrid() < 1)
+    return;
+  std::vector<STORE::BloomPlan>* pvPlan = STORE::pBloomPlans(true);
+  pvPlan->clear();
+  // (the stages that fill the filters go in front of the first stage, whose
+  // scan waits for them: OP_scan.sen "after the rows of")
+  // (the stage definitions here start with S01; a scan is its "Inflate")
+  auto bOpIs = [](OpDef* pOp, const char* sz) { return strcasecmp((const char*) pOp->szOpNm()->azChar(), sz) == 0; };
+  if (pPipelineDef->nItems() < 2 || pPipelineDef->pGet(0)->nItems() < 1 ||
+      ! (bOpIs(pPipelineDef->pGet(0)->pGet(0), "inflate") || bOpIs(pPipelineDef->pGet(0)->pGet(0), "scan")))
+    return;
+  bool bTrace = AM::JOB::bHasTag(C_OPTIMISER_TRACE);
+  bool bAnySize = AM::JOB::bHasTag("<join_bloom_any>"_Stz);
+  i8 nStages = pPipelineDef->nItems();
+  for (i8 i_Stage = 1; i_Stage < nStages && pvPlan->size() < 8; i_Stage++) {   // (L is in an earlier stage)
+    StageDef* pStageDef = pPipelineDef->pGet(i_Stage);
+    for (i8 i_Op = 0; i_Op + 1 < pStageDef->nItems() && pvPlan->size() < 8; i_Op++) {
+      OpDef* pJoin = pStageDef->pGet(i_Op);
+      OpDef* pFilter = pStageDef->pGet(i_Op + 1);
+      if (! bOpIs(pJoin, "indexJoin") || ! bOpIs(pFilter, "filter") ||
+          ! pJoin->m_pIndex_indexJoin || ! pJoin->pArgDef_expr() || ! pFilter->pArgDef_expr())
+        continue;
+      // the join: one key, a column of the arriving rows
+      std::string sJoin((const char*) pJoin->pArgDef_expr()->szArgVal()->azChar());
+      std::smatch m;
+      static const std::regex reJoin("^\\s*BOUND\\s+\\$I1\\s+\\$(\\d+)\\s+==\\s*$");
+      if (! std::regex_match(sJoin, m, reJoin))
+        continue;
+      i8 iKey = atoll(m[1].str().c_str()) - 1;
+      StreamDef* pArr = pJoin->m_pStreamDef_arriving;
+      if (! pArr || iKey < 0 || iKey >= pArr->nColumns() || pArr->pGetColumn(iKey)->eColumnType() != CT_INTEGER)
+        continue;
+      std::string sKeyL = sColBase(pArr->pGetColumn(iKey)->szColNm());
+      Table* pT = pJoin->m_pIndex_indexJoin->pTable();
+      StreamDef* pTDef = pT->pStreamDef();
+      IndexDef* pIxT = pJoin->m_pIndex_indexJoin->pIndexDef();
+      if (pIxT->nColumns() != 1)
+        continue;
+      std::string sKeyT = sColBase(pIxT->pGetColumn(0)->szColNm());
+      // the filter: columns of T only, as $<position in T>
+      std::string sFilter((const char*) pFilter->pArgDef_expr()->szArgVal()->azChar());
+      StreamDef* pFArr = pFilter->m_pStreamDef_arriving;
+      std::string sOut;
+      bool bOk = pFArr != nullptr, bQuote = false, bAny = false;
+      for (size_t p = 0; p < sFilter.size() && bOk; ) {
+        char c = sFilter[p];
+        if (c == '\'') {
+          bQuote = ! bQuote;
+          sOut += c;
+          p++;
+          continue;
+        }
+        if (! bQuote && c == '$') {
+          size_t q = p + 1;
+          while (q < sFilter.size() && isdigit((unsigned char) sFilter[q]))
+            q++;
+          if (q == p + 1) {
+            bOk = false;
+            break;
+          }
+          i8 iCol = atoll(sFilter.c_str() + p + 1) - 1;
+          if (iCol < 0 || iCol >= pFArr->nColumns()) {
+            bOk = false;
+            break;
+          }
+          std::string sNm = sColBase(pFArr->pGetColumn(iCol)->szColNm());
+          i8 iT = iColOf(pTDef, sNm);
+          if (iT < 0 || bHasCol(pArr, sNm)) {
+            bOk = false;
+            break;
+          }
+          sOut += "$" + std::to_string((long long) iT + 1);
+          bAny = true;
+          p = q;
+          continue;
+        }
+        sOut += c;
+        p++;
+      }
+      if (! bOk || ! bAny)
+        continue;
+      // L: the latest join of an earlier stage that brought the joined column in
+      OpDef* pJoinL = nullptr;
+      for (i8 j_Stage = i_Stage - 1; j_Stage >= 0 && ! pJoinL; j_Stage--) {
+        StageDef* pS = pPipelineDef->pGet(j_Stage);
+        for (i8 j_Op = pS->nItems() - 1; j_Op >= 0 && ! pJoinL; j_Op--) {
+          OpDef* pO = pS->pGet(j_Op);
+          if (bOpIs(pO, "indexJoin") && pO->m_pIndex_indexJoin &&
+              bHasCol(pO->m_pIndex_indexJoin->pTable()->pStreamDef(), sKeyL) &&
+              ! bHasCol(pO->m_pStreamDef_arriving, sKeyL))
+            pJoinL = pO;
+        }
+      }
+      if (! pJoinL || st_mBloomTest.count(pJoinL))
+        continue;
+      Table* pL = pJoinL->m_pIndex_indexJoin->pTable();
+      i8 nRowsT = nTableRows(pT), nRowsL = nTableRows(pL);
+      // (job tag /join_bloom_any: any sizes, for tests on small tables)
+      if (pL == pT || nRowsT <= 0 ||
+          (! bAnySize && (nRowsL < 1000000 || nRowsL < 10 * nRowsT)))
+        continue;
+      STORE::BloomPlan xPlan;
+      xPlan.sTable = (const char*) pT->szTableNm()->azChar();
+      xPlan.sKeyCol = sKeyT;
+      xPlan.sFilter = sOut;
+      xPlan.nRows = nRowsT;
+      i8 iLog = 16;
+      while (iLog < 33 && ((i8) 1 << iLog) < nRowsT * 8)
+        iLog++;
+      xPlan.nBits = (i8) 1 << iLog;
+      xPlan.iCode = (i8) pvPlan->size() | (iLog << 4) | ((nRowsT / 2) << 10);
+      // (the constraint of an index join names the columns it emits)
+      i8 iOutL = iColOf(pJoinL->m_pStreamDef_emitted, sKeyL);
+      if (iOutL < 0)
+        continue;
+      std::string sColL((const char*) pJoinL->m_pStreamDef_emitted->pGetColumn(iOutL)->szColNm()->azChar());
+      st_mBloomTest[pJoinL] = " " + sColL + " " + std::to_string((long long) xPlan.iCode) + " bloomHas";
+      if (bTrace)
+        vTrace("join filter %lld: %s.%s where%s, tested by the join of %s on %s (%lld and %lld rows)\n"_Stz,
+               (i8) pvPlan->size(), (Stz*) xPlan.sTable.c_str(), (Stz*) sKeyT.c_str(), (Stz*) sOut.c_str(),
+               pL->szTableNm(), (Stz*) sKeyL.c_str(), nRowsT, nRowsL);
+      pvPlan->push_back(xPlan);
+    }
+  }
 }
 
 /*----------------------------------------------------------------------------*/
@@ -790,10 +990,18 @@ OpSketch* Stencil::pSketchIndexJoin(StageDef* pStageDef, OpDef* pOpDef)
   // generate the expression stacks
   pOpSketch->vGenerateExprStacks(sJoinExpr);
 
-  // get join constraint from OP
-  if (pOpDef->pArgDef_constraint()) {
-    Stz* sConstraintExpr = pOpDef->pArgDef_constraint()->szArgVal();
-    pOpSketch->vGenerateExprStacks(sConstraintExpr, true /* constraint */);
+  // get join constraint from OP, with the test of a join filter (vBloomPlans)
+  {
+    std::string sConstraint = pOpDef->pArgDef_constraint() ? (const char*) pOpDef->pArgDef_constraint()->szArgVal()->azChar() : "";
+    auto itBloom = st_mBloomTest.find(pOpDef);
+    if (itBloom != st_mBloomTest.end()) {
+      if (sConstraint.find_first_not_of(" ") == std::string::npos)
+        sConstraint = " type BOOLEAN" + itBloom->second + " ";
+      else
+        sConstraint += itBloom->second + " and ";
+    }
+    if (! sConstraint.empty())
+      pOpSketch->vGenerateExprStacks((Stz*) sConstraint.c_str(), true /* constraint */);
   }
 
   // is it a cross join ?

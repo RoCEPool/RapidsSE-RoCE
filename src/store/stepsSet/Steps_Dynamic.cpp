@@ -146,6 +146,20 @@ void Step::vDynamicExecute(void)
     return;
   }
 
+  // a buffer of a kind the stage has no handler for (rows sent to a stage that
+  // scans a table): an internal error with the stage's name, not a jump to null
+  if (! afFun) {
+    s256 sMsg;
+    sMsg.vSprint("stage %s has no handler for the %s it was sent"_Stz,
+                 m_pOp && m_pOp->pStage() ? m_pOp->pStage()->szStageNm() : "?"_Stz,
+                 ! pDataBuffer ? "marker"_Stz : pDataBuffer->eGetClassNo() == CN_CRWBUFFER ? "table buffer"_Stz : "rows"_Stz);
+    vTrace("%s\n"_Stz, sMsg.szStz());
+    m_oDataStack.vPushInt((i8) EC_INTERNAL_ERROR);
+    m_oDataStack.vPushInt(0);
+    EXIT();
+    return;
+  }
+
     // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
   // execute the dynamic function
   if (pDynamic->m_bStageTimes) {

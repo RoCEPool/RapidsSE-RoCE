@@ -3,6 +3,7 @@
 /*============================================================================*/
 
 #include "XF.hpp"
+#include "StatementCache.hpp"
 
 #include "Board.hpp"
 #include "CardIter.hpp"
@@ -103,7 +104,8 @@ void XF::vXF(CardIter* pCI)
 	try {
 		pXF = new XF(pCI);
 
-		if (!AM::JOB::bHasTag(C_OPTIMISE_PASSTHRU)) {
+		// (the stages in front of a query that build join filters are run as written: Steps_Optimiser.cpp)
+		if (!AM::JOB::bHasTag(C_OPTIMISE_PASSTHRU) && !STORE::rbPreStagesNested()) {
 			pXF->vTransform();
 		} else {
 			pXF->vTransform_passThru();
@@ -173,6 +175,8 @@ void XF::vTransform(void)
 
   m_pCI->m_pBench->vPhase(m_pCI,OH_PROLOG);                        //
   Card_OP::st_sNullPasses.clear();
+  if (std::vector<STORE::BloomPlan>* pvPlan = STORE::pBloomPlans(false))
+    pvPlan->clear();
                                                    //
   if (AM::JOB::bHasTag(C_OPTIMISER_TRACE)) {
     m_pCI->m_pBench->vDump(__func__);

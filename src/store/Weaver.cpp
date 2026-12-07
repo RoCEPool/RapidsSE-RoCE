@@ -3,6 +3,7 @@
 /*============================================================================*/
 
 #include "Weaver.hpp"
+#include "StatementCache.hpp"
 #include "Optimiser.hpp"
 #include "CardIter.hpp"
 
@@ -340,7 +341,7 @@ void Weaver::vOp(Card* pCard, bool bCommented)
   eCK eCard = pCard->eCard();
 
   if (CK_o_SEND == eCard)
-    if (! AM::JOB::bHasTag(C_OPTIMISE_PASSTHRU))
+    if (! AM::JOB::bHasTag(C_OPTIMISE_PASSTHRU) && ! STORE::rbPreStagesNested())
       return;
 
   switch (eCard) {

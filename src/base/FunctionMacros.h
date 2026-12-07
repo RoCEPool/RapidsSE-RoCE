@@ -1212,6 +1212,32 @@
   }
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+// _BLOOM_HAS, _BLOOM_ADD
+// <key> <code> bloomHas: whether the key may be in the join filter <code>
+// (IndexTree.cpp iExtern_BloomHas); a NULL key is not. bloomAdd puts the key
+// in and is false (a filter that keeps no row: the stages that fill it).
+// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+
+#define _BLOOM_HAS(eErrorCode)                                              \
+  {                                                                         \
+    iArg1  = (i8)*(--paW);                                                  \
+    iArg2  = (i8)*(--paW);                                                  \
+    if (eErrorCode != EC_NONE || iArg2 == C_DATUM_NULL)                     \
+      *(paW++) = 0;                                                         \
+    else                                                                    \
+      *(paW++) = iExtern_BloomHas(iArg2, iArg1);                            \
+  }
+
+#define _BLOOM_ADD(eErrorCode)                                              \
+  {                                                                         \
+    iArg1  = (i8)*(--paW);                                                  \
+    iArg2  = (i8)*(--paW);                                                  \
+    if (eErrorCode == EC_NONE && iArg2 != C_DATUM_NULL)                     \
+      iExtern_BloomAdd(iArg2, iArg1);                                       \
+    *(paW++) = 0;                                                           \
+  }
+
+// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 // _MATCH_TRAILING
 // matches given string with trailing characters (following %) of the pattern
 // e.g pattern is : %ABC ; matches last 3 characters with ABC

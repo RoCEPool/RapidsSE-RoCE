@@ -230,7 +230,7 @@ bool CmdHelper::bParseCmd(TokenVec* pCmdTknVec, TagSet* pCmdTagSet)
   // no match
   
   if (! pSyntax) {
-    if (AM::bDeveloper()) {
+    if (AM::bDeveloper() || getenv("SE_TRACE_SYNTAX")) {
       SP_TknVecStr spTvs;
       vTrace("Unable to match command syntax:-\n"_Stz);
       vTrace("  Tokens: %s\n"_Stz,spTvs.sz(pCmdTknVec));
@@ -445,6 +445,11 @@ bool CmdHelper::bMatchesSyntax(TokenVec* pTknVec, TagSet* pSynTags)
   
   while (i_Tkn < nTokens) {
     Token* pTkn = pTknVec->pGet(i_Tkn);
+
+    // (more words than this syntax has: another syntax of the command. It
+    // read the name of a tag past the last one.)
+    if (i_Syn >= pSynTags->nItems())
+      return false;
     
     if (pSynTags->szName(i_Syn)->bEqual("__cmdNm__"_Stz)) {
       i_Syn++;

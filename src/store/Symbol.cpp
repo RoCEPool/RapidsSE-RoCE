@@ -364,6 +364,8 @@ bool Symbol::bIs_Bol_Fn(Stz* szArg)
   else if (szArg->bSame("MATCHMIDDLE"_Stz))     return true;
   else if (szArg->bSame("MATCHMIDDLE1"_Stz))    return true;
   else if (szArg->bSame("MATCHTRAILING"_Stz))   return true;
+  else if (szArg->bSame("BLOOMHAS"_Stz))        return true;     // join filters (IndexTree.cpp)
+  else if (szArg->bSame("BLOOMADD"_Stz))        return true;
 
   return false;
 }

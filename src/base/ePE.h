@@ -37,6 +37,8 @@ enum ePE // predicate expression
   /*   */ PE_XMT, // extract month
   /*   */ PE_XSC, // extract second
   /*   */ PE_XYR, // extract year
+  /*   */ PE_BLH, // key in a join filter (bloomHas)
+  /*   */ PE_BLA, // key into a join filter (bloomAdd)
   /*   */ PE_ENUMS
 };
 

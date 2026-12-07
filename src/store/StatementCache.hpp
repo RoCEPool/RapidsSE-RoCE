@@ -20,6 +20,25 @@ namespace STORE
   };
 
   i8   iColCacheDataEpoch(void);
+
+  // Join filters (Bloom filters) of the statement a job runs (IndexTree.cpp,
+  // Stencil::vBloomPlans). A join of a table T with a filter on T's own
+  // columns, after a join that read the joined column from another table L:
+  // the keys of the rows of T that pass the filter go into a Bloom filter in
+  // stages in front of the query (Steps_Optimiser.cpp), and the join of L
+  // drops the rows whose key is not in it.
+  struct BloomPlan
+  {
+    std::string sTable;          // T
+    std::string sKeyCol;         // the column of T joined on
+    std::string sFilter;         // the filter on T, columns as $<position in T>
+    i8 nRows = 0;                // rows of T (planned)
+    i8 nBits = 0;                // bits of the filter
+    i8 iCode = 0;                // what the generated code passes (IndexTree.cpp pBloomOf)
+  };
+  std::vector<BloomPlan>* pBloomPlans(bool bMake);
+  void vBloomFreeJob(i8 iJob);
+  bool& rbPreStagesNested(void);  // the stages in front of the query are optimised: as written
   bool bOptCacheGet(const std::string& rsKey, i8 iEpoch, OptCacheItem& rxItem);
   void vOptCachePut(const std::string& rsKey, const OptCacheItem& rxItem);
 }

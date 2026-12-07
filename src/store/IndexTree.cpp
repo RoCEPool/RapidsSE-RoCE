@@ -46,6 +46,8 @@
 #include <string_view>
 #include <cstddef>
 #include "StatementCache.hpp"
+#include "MY.hpp"
+#include "Job.hpp"
 #include <stdlib.h>
 extern "C" void* aExtern_EntBufferNextEntry(void** ppEntBuffer, void* aPrevEntry);
 extern "C" void vExtern_GbyHashFree(void* aIndexInfo);
@@ -2849,6 +2851,163 @@ extern "C" void vExtern_HashJoinFree(void* aIndexInfo)
   pIndexInfo->m_aHashJoin = nullptr;
   pIndexInfo->m_auHjBloom = nullptr;
   pIndexInfo->m_uHjBloomMask = 0;
+}
+
+/*----------------------------------------------------------------------------*/
+/* join filters (Bloom filters) of a job                                      */
+/*----------------------------------------------------------------------------*/
+// StatementCache.hpp BloomPlan. The stages in front of the query put the keys
+// of the rows of T that pass the filter into the Bloom filter of the node
+// (every partition of the node receives every key: inserting one twice changes
+// nothing). The join of L tests its rows against it (the expression bloomHas
+// in its constraint) and drops a row whose key is not in it. Three bits a key,
+// in one 64-bit word (one cache line a test). A filter that got more than half
+// the rows of T keys lets every row pass: it would drop too few to pay.
+namespace {
+  struct Bloom {
+    std::vector<std::atomic<u8>> au;
+    u8 uMask = 0;                  // words - 1
+    std::atomic<i8> nKeys{0};      // keys that set a new bit (about the distinct keys)
+    i8 nMaxKeys = 0;
+    std::atomic<bool> bOff{false};
+  };
+  struct BloomKey {
+    i8 iJob, iNo;
+    bool operator<(const BloomKey& r) const { return iJob != r.iJob ? iJob < r.iJob : iNo < r.iNo; }
+  };
+  std::mutex goBloomLock;
+  std::map<BloomKey, std::shared_ptr<Bloom>> goBloom;
+  std::mutex goBloomPlanLock;
+  std::map<i8, std::vector<STORE::BloomPlan>> goBloomPlan;      // by job
+  std::atomic<i8> giBloomEpoch{1};
+
+  i8 iBloomJob(void)
+  {
+    Job* pJob = MY::pJob();
+    return pJob ? pJob->tJobId().iAsI8() : 0;
+  }
+
+  // iCode: the number of the filter (bits 0-3), log2 of its bits (4-9), the
+  // keys past which it lets every row pass (10-): the generated code passes it
+  // (Stencil::vBloomPlans), so every node makes the same filter
+  std::shared_ptr<Bloom> pBloomOf(i8 iJob, i8 iCode, bool bMake)
+  {
+    i8 iNo = iCode & 15;
+    std::lock_guard<std::mutex> oGuard(goBloomLock);
+    auto it = goBloom.find(BloomKey{iJob, iNo});
+    if (it != goBloom.end())
+      return it->second;
+    if (! bMake)
+      return nullptr;
+    i8 nBits = (i8) 1 << ((iCode >> 4) & 63);
+    i8 nMaxKeys = iCode >> 10;
+    std::shared_ptr<Bloom> p = std::make_shared<Bloom>();
+    u8 nWords = 1;
+    while ((i8) nWords * 64 < nBits)
+      nWords <<= 1;
+    p->au = std::vector<std::atomic<u8>>(nWords);
+    for (auto& x : p->au)
+      x.store(0, std::memory_order_relaxed);
+    p->uMask = nWords - 1;
+    p->nMaxKeys = nMaxKeys > 0 ? nMaxKeys : INT64_MAX;
+    goBloom[BloomKey{iJob, iNo}] = p;
+    giBloomEpoch++;
+    return p;
+  }
+
+  inline u8 uBloomHash(i8 iKey)
+  {
+    u8 u = (u8) iKey * 0x9E3779B97F4A7C15ull;
+    return u ^ (u >> 29);
+  }
+
+  // the filters of the job of this thread, by number (looked up again when a
+  // filter is made or freed). A test of a filter that was never made (its
+  // stages put no key in) lets the row pass: never fewer rows than without.
+  struct BloomCache {
+    i8 iJob = -1, iEpoch = -1;
+    bool abLoaded[8] = {};
+    std::shared_ptr<Bloom> ax[8];
+  };
+  thread_local BloomCache gxBloomCache;
+
+  inline Bloom* pBloomFast(i8 iCode, bool bMake)
+  {
+    i8 iNo = iCode & 15;
+    if (iCode < 0 || iNo >= 8)
+      return nullptr;
+    BloomCache& c = gxBloomCache;
+    i8 iJob = iBloomJob();
+    i8 iEpoch = giBloomEpoch.load(std::memory_order_relaxed);
+    if (c.iJob != iJob || c.iEpoch != iEpoch) {
+      for (int i = 0; i < 8; i++) { c.abLoaded[i] = false; c.ax[i].reset(); }
+      c.iJob = iJob;
+      c.iEpoch = iEpoch;
+    }
+    if (! c.abLoaded[iNo] || (bMake && ! c.ax[iNo])) {
+      c.ax[iNo] = pBloomOf(iJob, iCode, bMake);
+      c.abLoaded[iNo] = true;
+      c.iEpoch = giBloomEpoch.load(std::memory_order_relaxed);
+    }
+    return c.ax[iNo].get();
+  }
+}
+
+std::vector<STORE::BloomPlan>* STORE::pBloomPlans(bool bMake)
+{
+  i8 iJob = iBloomJob();
+  std::lock_guard<std::mutex> oGuard(goBloomPlanLock);
+  auto it = goBloomPlan.find(iJob);
+  if (it != goBloomPlan.end())
+    return &it->second;
+  return bMake ? &goBloomPlan[iJob] : nullptr;
+}
+
+bool& STORE::rbPreStagesNested(void)
+{
+  static thread_local bool bNested = false;
+  return bNested;
+}
+
+void STORE::vBloomFreeJob(i8 iJob)
+{
+  std::vector<std::shared_ptr<Bloom>> vGone;          // freed outside the lock
+  {
+    std::lock_guard<std::mutex> oGuard(goBloomLock);
+    for (auto it = goBloom.lower_bound(BloomKey{iJob, INT64_MIN}); it != goBloom.end() && it->first.iJob == iJob; ) {
+      vGone.push_back(it->second);
+      it = goBloom.erase(it);
+    }
+  }
+  {
+    std::lock_guard<std::mutex> oGuard(goBloomPlanLock);
+    goBloomPlan.erase(iJob);
+  }
+  if (! vGone.empty())
+    giBloomEpoch++;
+}
+
+extern "C" i8 iExtern_BloomAdd(i8 iKey, i8 iCode)
+{
+  Bloom* p = pBloomFast(iCode, true);
+  if (! p)
+    return 0;
+  u8 u = uBloomHash(iKey);
+  u8 uBits = (1ull << (u & 63)) | (1ull << ((u >> 6) & 63)) | (1ull << ((u >> 12) & 63));
+  u8 uOld = p->au[(u >> 18) & p->uMask].fetch_or(uBits, std::memory_order_relaxed);
+  if ((uOld & uBits) != uBits && p->nKeys.fetch_add(1, std::memory_order_relaxed) + 1 > p->nMaxKeys)
+    p->bOff.store(true, std::memory_order_relaxed);
+  return 0;
+}
+
+extern "C" i8 iExtern_BloomHas(i8 iKey, i8 iCode)
+{
+  Bloom* p = pBloomFast(iCode, false);
+  if (! p || p->bOff.load(std::memory_order_relaxed))
+    return 1;
+  u8 u = uBloomHash(iKey);
+  u8 uBits = (1ull << (u & 63)) | (1ull << ((u >> 6) & 63)) | (1ull << ((u >> 12) & 63));
+  return (p->au[(u >> 18) & p->uMask].load(std::memory_order_relaxed) & uBits) == uBits;
 }
 
 // m_aGbyHash: the groups are in the tree (job tag /optimiser_off_hash_gbyagg)
