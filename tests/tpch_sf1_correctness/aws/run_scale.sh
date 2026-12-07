@@ -17,6 +17,10 @@
 #   QTIMEOUT    per-query timeout in seconds         (default 3600)
 #   BASE_REF    also build this branch or commit and compare it with REPO_REF on the same
 #               machine(s): load, first statement on each table, every query (aws/ab_scale.py)
+#               tags:<a>,<b>  instead: no second build, no DuckDB and no run of run_all.py;
+#               one load of REPO_REF and the queries with the optimiser switches a, b
+#               (/optimiser_off_<name>) all off, then turned on one by one; only the queries
+#               whose plan changes are timed, stage by stage (aws/tag_ab.py)
 #
 # A cluster of two nodes (node 1 is this machine and runs this script, DuckDB and the client):
 #   NODE2_HOST    ssh target of the second machine, e.g. ubuntu@10.0.1.12 (key-based, no prompt)
@@ -153,6 +157,20 @@ if [ ! -f "$DATA/lineitem.tbl" ]; then
   mv "$DATA/chunks/nation.tbl" "$DATA/chunks/region.tbl" "$DATA/" || fail "nation/region missing"
 fi
 done_ "$(du -sh "$DATA" | cut -f1), lineitem $(wc -l < "$DATA/lineitem.tbl") rows"
+
+if [ -n "${BASE_REF:-}" ] && [ "${BASE_REF#tags:}" != "$BASE_REF" ]; then
+  SWITCHES=${BASE_REF#tags:}
+  phase tags "one load, the queries with $SWITCHES off and on, the changed plans timed"
+  TPCH_SCALE=$SF TPCH_SE_PARTITIONS=$PARTS TPCH_SE_THREADS=$THREADS TPCH_SE_SIZE=$SE_SIZE TPCH_SE_LOAD_TIMEOUT=14400 \
+    python3 -u "$REPO_DIR/tests/tpch_sf1_correctness/aws/tag_ab.py" --switches "$SWITCHES" --data-dir "$DATA" \
+      --out "$WORK/ab" --timeout "$QTIMEOUT" --matrix "$WORK/matrix.md" 2>&1 \
+    | while IFS= read -r l; do echo "$l" >> "$WORK/ab.log"; status "$l"; done
+  RC=${PIPESTATUS[0]}
+  done_ "tag_ab exit $RC"
+  echo "DONE rc=$RC" > "$WORK/result"
+  status "DONE (tag_ab exit $RC)"
+  exit 0
+fi
 
 phase run "DuckDB reference (this machine), then RapidsSE on $NODES node(s), 22 queries"
 cd "$REPO_DIR/tests/tpch_sf1_correctness/scripts"

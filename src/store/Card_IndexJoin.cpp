@@ -204,7 +204,7 @@ void Card_IndexJoin::vMorph_table_To_indexJoin(STORE::CardIter *pCI)
 //  pCI->G.p_table->vRelegate_table(pCI, pCI->G.p_indexJoin);
   pCI->E.p_indexJoin = _pCard_IndexJoin(pCI->E.p_from->pCard(CK_o_INDEXJOIN));
 
-  pCI->E.p_indexList->vChoose_index_For_indexJoin();
+  pCI->E.p_indexList->vChoose_index_For_indexJoin(pCI->E.p_table->pSub_tablePtn());
 }
 
 /*----------------------------------------------------------------------------*/
