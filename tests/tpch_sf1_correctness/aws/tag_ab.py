@@ -18,12 +18,18 @@ The rows of every configuration are compared with those of configuration 0. Writ
 file as the run goes (the status loop of the AWS run fetches it).
 """
 import argparse, json, os, re, sys, time
+from decimal import Decimal
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'scripts'))
 import common as c
 import run_rapidsse as se
 from ab_scale import stage_times
+
+try:
+    ORDER_BY = json.load(open(os.path.join(c.QUERIES, 'order_by.json')))
+except Exception:
+    ORDER_BY = {}
 
 
 def configs(switches):
@@ -83,8 +89,8 @@ def report(r, cfgs):
              se.TIMED_RUNS_AB), '',
           'Load %.1f s.' % r.get('load_seconds', 0), '',
           '| Query | plan differs | ' + ' | '.join('%s first, ms' % l for l in lab) + ' | ' +
-          ' | '.join('%s best, ms' % l for l in lab) + ' | change of the last | rows as "all off" |',
-          '|---|---|' + '---:|' * (2 * len(lab)) + '---:|---|']
+          ' | '.join('%s best, ms' % l for l in lab) + ' | change of the last | rows as "all off" | rows as DuckDB |',
+          '|---|---|' + '---:|' * (2 * len(lab)) + '---:|---|---|']
     tot = [0] * len(lab)
     timed = 0
     for q in c.QIDS:
@@ -96,13 +102,16 @@ def report(r, cfgs):
             timed += 1
             for i, v in enumerate(best):
                 tot[i] += v
-        md.append('| Q%s | %s | %s | %s | %s | %s |' % (
+        md.append('| Q%s | %s | %s | %s | %s | %s | %s |' % (
             q, 'yes' if d.get('differs') else 'no',
             ' | '.join(str(d['cfg'][i].get('first_wall_ms', '-')) for i in range(len(lab))),
             ' | '.join(str(b) if b is not None else '-' for b in best),
             pct(best[0], best[-1]) if None not in best else '',
             'yes' if all(d['cfg'][i].get('rows_equal', True) for i in range(len(lab))) else
-            'NO: ' + ', '.join(lab[i] for i in range(len(lab)) if not d['cfg'][i].get('rows_equal', True))))
+            'NO: ' + ', '.join(lab[i] for i in range(len(lab)) if not d['cfg'][i].get('rows_equal', True)),
+            ', '.join('%s: %s' % (lab[i], d['cfg'][i].get('duckdb', '-')) for i in range(len(lab)))
+            if any(d['cfg'][i].get('duckdb', 'equal') != 'equal' for i in range(len(lab))) else
+            ('yes' if any('duckdb' in d['cfg'][i] for i in range(len(lab))) else '-')))
     if timed:
         md.append('| **Total** of the %d timed queries | |%s %s | **%s** | |' % (
             timed, ' |' * len(lab), ' | '.join('**%d**' % t for t in tot), pct(tot[0], tot[-1])))
@@ -134,6 +143,7 @@ def main():
     ap.add_argument('--timeout', type=int, default=3600)
     ap.add_argument('--matrix', default='', help='also write the report here as the run goes')
     ap.add_argument('--queries', default='', help='only these, e.g. 09,02 (default all 22)')
+    ap.add_argument('--no-duckdb', action='store_true', help='no DuckDB reference rows')
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     cfgs = configs([s for s in a.switches.split(',') if s])
@@ -150,6 +160,25 @@ def main():
             open(a.matrix, 'w').write(text)
 
     t0 = time.time()
+    # DuckDB's rows of the same queries on the same data, before RapidsSE loads it (its memory is freed)
+    ref = {}
+    if not a.no_duckdb:
+        try:
+            import duckdb
+            sys.path.insert(0, os.path.join(HERE, '..', 'scripts'))
+            import run_reference as rr
+            con = duckdb.connect()
+            t1 = time.time()
+            for t, create, insert in rr.load_statements(a.data_dir):
+                con.execute(create)
+                con.execute(insert)
+            r['duckdb_load_seconds'] = round(time.time() - t1, 1)
+            for q in qids:
+                ref[q] = [['NULL' if v is None else str(v) for v in row] for row in con.execute(rr.query_sql(q)).fetchall()]
+            con.close()
+            print('DuckDB reference of %d queries, load %.1f s' % (len(ref), r['duckdb_load_seconds']), flush=True)
+        except Exception as e:
+            print('no DuckDB reference: %s' % e, flush=True)
     r['rows'] = se.start(a.data_dir, os.path.join(a.out, 'tag_ab_node.log'))
     r['load_seconds'] = se.LOAD_SECONDS[-1]
     r['count_seconds'] = dict(se.COUNT_SECONDS)
@@ -162,6 +191,7 @@ def main():
         d = {'cfg': []}
         r['queries'][q] = d
         rows0 = None
+        rows_first = []
         for i, (label, tags) in enumerate(cfgs):
             rc, text, dt, plan = traced_run(stmt, tags, a.timeout)
             if plan is None and rc == 0 and se.alive():
@@ -171,13 +201,20 @@ def main():
             if not x['ok']:
                 x['error'] = text[:300].replace('\n', ' ')
             rows = rows_of(text)
+            rows_first.append(rows)
             if i == 0:
                 rows0 = rows
             x['rows_equal'] = rows == rows0
+            if q in ref and isinstance(rows, list):
+                ok, msg = c.compare([list(map(str, rr_)) for rr_ in rows], ref[q], ORDER_BY.get(q), Decimal('0.01'))
+                x['duckdb'] = 'equal' if ok else msg
+                if not ok:
+                    x['duckdb_sample'] = [str(rows)[:1500], str(ref[q])[:1500]]
             if not x['rows_equal']:
                 x['rows_sample'] = [str(rows)[:1500], str(rows0)[:1500]]
             d['cfg'].append(x)
-            print('Q%s %s: first %d ms%s%s' % (q, label, x['first_wall_ms'], '' if x['rows_equal'] else ' ROWS DIFFER',
+            print('Q%s %s: first %d ms%s%s%s' % (q, label, x['first_wall_ms'], '' if x['rows_equal'] else ' ROWS DIFFER',
+                                             '' if x.get('duckdb', 'equal') == 'equal' else ' NOT AS DUCKDB (%s)' % x['duckdb'],
                                              ' ' + x.get('error', '') if not x['ok'] else ''), flush=True)
             if not se.alive():
                 r['died_on'] = '%s %s' % (q, label)
@@ -185,6 +222,7 @@ def main():
                 save()
                 se.stop()
                 return 1
+        d['rows_first'] = rows_first
         shapes = [plan_shape(x['plan']) for x in d['cfg']]
         # (no plan found for one of them: timed as if it differed, not dropped)
         d['differs'] = None in shapes or any(s != shapes[0] for s in shapes[1:])
@@ -197,6 +235,7 @@ def main():
         if not d['differs'] or not all(x['ok'] for x in d['cfg']):
             continue
         stmt = open(os.path.join(c.QUERIES, 'q%s.sql' % q)).read().strip().rstrip(';')
+        rows_of_first = d['rows_first']
         runs = [[] for _ in cfgs]
         for _ in range(se.TIMED_RUNS_AB):
             for i, (label, tags) in enumerate(cfgs):
@@ -205,6 +244,14 @@ def main():
                 if ms is not None:
                     runs[i].append(ms)
                     d['cfg'][i].setdefault('phases_runs', []).append({k: round(v, 1) for k, v in ph.items() if k != 'runs'})
+        # once more each, for the rows: the same as the first run of the configuration?
+        for i, (label, tags) in enumerate(cfgs):
+            rc, text, dt = se.shell(tags + stmt + ';', a.timeout)
+            again = rows_of(text)
+            d['cfg'][i]['rows_again_equal'] = again == rows_of_first[i]
+            if q in ref and isinstance(again, list):
+                ok, msg = c.compare([list(map(str, rr_)) for rr_ in again], ref[q], ORDER_BY.get(q), Decimal('0.01'))
+                d['cfg'][i]['duckdb_again'] = 'equal' if ok else msg
         for i, (label, tags) in enumerate(cfgs):
             d['cfg'][i]['runs_ms'] = runs[i]
             d['cfg'][i]['best_ms'] = min(runs[i]) if runs[i] else None
