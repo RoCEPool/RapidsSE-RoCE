@@ -329,7 +329,10 @@ d8 Card_StreamPer::dEstRows(Card_TableList* p_tableList,
 // the smaller relative size so the cost grows continuously at either limit.
 d8 Card_StreamPer::dJoinProbeWeight(Card_TableList* p_tableList, char cTblSyn, d8 dTableRows)
 {
-  if (AM::JOB::bHasTag("<optimiser_off_scale_aware_cost>"_Stz) ||
+  // Probe-only weighting can make a full scan of a large target look cheap
+  // (TPC-H SF100 Q19). Keep it opt-in until scan and probe costs are calibrated together.
+  if (! AM::JOB::bHasTag("<optimiser_on_scale_aware_cost>"_Stz) ||
+      AM::JOB::bHasTag("<optimiser_off_scale_aware_cost>"_Stz) ||
       AM::JOB::bHasTag("<optimiser_off_all>"_Stz))
     return 1.0;
 
