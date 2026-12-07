@@ -7,7 +7,8 @@
 
 namespace STORE
 {
-  class Card_IndexList : public Card_symbol<Card_IndexList>
+  class Card_TablePtn;
+class Card_IndexList : public Card_symbol<Card_IndexList>
   {
   public:
     void* operator new(size_t);
@@ -21,7 +22,7 @@ namespace STORE
     void vApplyCast(CardIter* pCI, Card_Emit* p_Dic_expr);
 
     void vChoose_index_For_crossJoin(void);
-    void vChoose_index_For_indexJoin(void);
+    void vChoose_index_For_indexJoin(Card_TablePtn* p_tablePtn = nullptr);
     bool bChoose_index_For_keyExists(void);
     void vChoose_index_For_indexScan(void);
 

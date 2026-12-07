@@ -1,0 +1,48 @@
+/*----------------------------------------------------------------------------*/
+/* joinIndexPtn.test -- a join on two columns takes the index of the column   */
+/*                      the table is partitioned on                           */
+/*----------------------------------------------------------------------------*/
+
+// _ps is partitioned on pk and has an index on sk and one on pk. The stream _s joins it on both
+// columns. The index of the join is the one with the fewest rows per arriving row: the rows per
+// key in a partition, times the partitions when the column is not the partition column (the row
+// is then broadcast to every partition). On many partitions the index on sk has fewer rows per
+// key in one partition than pk, and was taken: TPC-H Q09 at SF100 broadcast every lineitem row to
+// the 96 partitions of partsupp (Card_IndexList::vChoose_index_For_indexJoin). The rows are the
+// same with either index; /optimiser_off_join_ptn takes the fan-out alone, as before. Here every sk
+// is one row (fan-out 1, times 4 partitions) and every pk four: the two queries use different indexes.
+// Expected values from DATA/TPCH/partsupp_2k.tbl with a script: 1996 rows with pk < 500, each
+// matches one row; sum(cost * qty) = 4961679453.89.
+
+create table ${testName2}_ps (pk integer not null, sk integer not null, qty integer not null, cost decimal(15,2) not null, cmt varchar(199) not null);
+success
+create index ${testName2}_ps_pk on ${testName2}_ps (pk);
+affected: 0
+create index ${testName2}_ps_sk on ${testName2}_ps (sk);
+affected: 0
+create table ${testName2}_s (pk integer not null, sk integer not null, qty integer not null, cost decimal(15,2) not null, cmt varchar(199) not null) partition by (sk);
+success
+create index ${testName2}_s_pk on ${testName2}_s (pk);
+affected: 0
+load ${testName2}_ps "../DATA/TPCH/partsupp_2k.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_s "../DATA/TPCH/partsupp_2k.tbl" <field_delimiter> = "|";
+success
+
+select count(*), sum(p.cost * s.qty) from ${testName2}_s s, ${testName2}_ps p where p.pk = s.pk and p.sk = s.sk and s.pk < 500;
+rows: (1996, 4961679453.8900)
+
+/optimiser_off_join_ptn
+select count(*), sum(p.cost * s.qty) from ${testName2}_s s, ${testName2}_ps p where p.pk = s.pk and p.sk = s.sk and s.pk < 500;
+rows: (1996, 4961679453.8900)
+
+CLEANUP {
+  drop table ${testName2}_ps;
+  mute
+  drop table ${testName2}_s;
+  mute
+}
+
+/*----------------------------------------------------------------------------*/
+/* end                                                                        */
+/*----------------------------------------------------------------------------*/

@@ -3,6 +3,7 @@
 /*============================================================================*/
 
 #include "Card_IndexList.hpp"
+#include "Card_TablePtn.hpp"
 #include "AM.hpp"
 
 #include "Index.hpp"
@@ -134,9 +135,22 @@ void Card_IndexList::vChoose_index_For_crossJoin(void)
 // in TPC-H Q9, reads about 4 rows per arriving row through ps_partkey and 80
 // through ps_suppkey; the other comparison stays a filter. Without fan-outs the
 // first such index is taken, as before.
-void Card_IndexList::vChoose_index_For_indexJoin(void)
+//
+// The fan-out is the rows per key in one partition of the table. A join on the
+// column the table is partitioned on reads one partition; a join on another
+// column is broadcast and reads every partition (Card_Cast::eStageCast), so
+// its rows per arriving row are the fan-out times the partitions. With lazy
+// indexes the fan-out of ps_suppkey in one partition at SF100 (96 partitions)
+// is 1 against 4 for ps_partkey, and Q09 took ps_suppkey: every lineitem row
+// was broadcast to the 96 partitions of partsupp (52 s of the 104 s of the 22
+// queries). Job tag /optimiser_off_join_ptn: the fan-out alone, as before.
+void Card_IndexList::vChoose_index_For_indexJoin(Card_TablePtn* p_tablePtn)
 {
   _precondition_(_ADDRESS_, _MAGIC_, CN_CARD, _FOOTER_);
+
+  i8 nPtns = AM::PTNMAP::nPtnsInGrid();
+  bool bPtnCost = nPtns > 1 && p_tablePtn && p_tablePtn->pSymbol() &&
+                  ! AM::JOB::bHasTag("<optimiser_off_join_ptn>"_Stz) && ! AM::JOB::bHasTag("<optimiser_off_all>"_Stz);
 
   Card_Index* p_index_best = nullptr;
   Card_Bound* p_bound_best = nullptr;
@@ -154,6 +168,16 @@ void Card_IndexList::vChoose_index_For_indexJoin(void)
 
       if (p_bound->bIsEBound()) {
         i8 nFanOut = p_index->pSymbol()->Y_bHas(P_FanOut) ? p_index->pSymbol()->Y_iGet(P_FanOut) : 0;
+        if (bPtnCost && nFanOut > 0) {
+          bool bOnPtn = false;
+          if (Card_IdxColList* p_idxColList = p_index->pSub_idxColList()) {
+            Kid xIdxCol(p_idxColList);
+            if (xIdxCol.bEach(CK_IDXCOL))
+              bOnPtn = Card_TablePtn::bColumnMatchesPtn(p_tablePtn->pSymbol(), xIdxCol.pChild()->pSymbol());
+          }
+          if (! bOnPtn)
+            nFanOut *= nPtns;
+        }
         if (! p_index_best ||
             (! bFirst && nFanOut > 0 && (nFanOut_best <= 0 || nFanOut < nFanOut_best))) {
           p_index_best = p_index;
