@@ -158,7 +158,7 @@ if [ ! -f "$DATA/lineitem.tbl" ]; then
 fi
 done_ "$(du -sh "$DATA" | cut -f1), lineitem $(wc -l < "$DATA/lineitem.tbl") rows"
 
-if [ "${BASE_REF#tags:}" != "${BASE_REF:-}" ]; then
+if [ -n "${BASE_REF:-}" ] && [ "${BASE_REF#tags:}" != "$BASE_REF" ]; then
   SWITCHES=${BASE_REF#tags:}
   phase tags "one load, the queries with $SWITCHES off and on, the changed plans timed"
   TPCH_SCALE=$SF TPCH_SE_PARTITIONS=$PARTS TPCH_SE_THREADS=$THREADS TPCH_SE_SIZE=$SE_SIZE TPCH_SE_LOAD_TIMEOUT=14400 \
