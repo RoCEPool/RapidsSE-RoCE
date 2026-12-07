@@ -29,6 +29,8 @@ namespace STORE
      bool bExplodes(Card_TableList* p_tableList, Card_FiltPredList* p_filtPredList,
                     Card_Deck* p_pipeline, Card_JoinPredList* p_joinPredList);
 
+     static d8 dJoinProbeWeight(Card_TableList* p_tableList, char cTblSyn, d8 dTableRows);
+
      static i8 nJoinFanOut(Card_Deck* p_pipeline, Card_TableList* p_tableList,
                            char cTblSyn_join, Card_RlnConj* p_rlnConj,
                     i8* pnProbePtns = nullptr);
