@@ -121,11 +121,11 @@ Card_StreamSet* Card_StreamSet::pComputeAllPermutations(Card_TableList* p_tableL
 // subgraphs, never cross products.
 //
 // With bPrune it also keeps, as DuckDB does, only the cheapest way to join
-// each set of tables. The cost is the rows the sequence reads
+// each set of tables. The cost is the scans and probes in the sequence
 // (Card_StreamPer::dEstRows, computed step by step here): what the next tables
 // cost depends on the set of tables joined so far and on the rows it holds,
 // not on their order. So a sequence over a set is dropped when another one
-// over the same set reads no more rows, holds no more rows and never held
+// over the same set costs no more, holds no more rows and never held
 // more rows (the explosion test). The caller prunes on one node only, where
 // every sequence has the same network cost and the rows decide.
 //
@@ -142,7 +142,7 @@ namespace
 
   struct JoCost
   {
-    d8 dSum;      // rows read so far
+    d8 dSum;      // cost of scans and probes so far
     d8 dRows;     // rows in the stream
     d8 dMax;      // largest step so far
   };
@@ -155,6 +155,7 @@ namespace
     i8   aiFixed[64];
     d8   adRows[64];
     d8   adFiltSel[64];
+    d8   adProbeWeight[64];
     u8   auAdj[64];
     std::vector<JoEdge> axEdge[64];   // in the order of the join predicates
   };
@@ -205,7 +206,7 @@ namespace
     if (bHead)
       x.dSum = x.dRows + C_SCAN_WEIGHT * dRead;
     else
-      x.dSum += dProbes + dRead;
+      x.dSum += dProbes * G.adProbeWeight[iTable] + dRead;
     return x;
   }
 
@@ -318,6 +319,7 @@ Card_StreamSet* Card_StreamSet::pComputeConnectedPermutations(Card_TableList*   
     Card_RowCount* p_rowCount = p_tableList->pGetRowCount(cSyn);
     G.adRows[i]   = p_rowCount ? (d8)p_rowCount->pSymbol()->iTo_integer(SF_INT_LIT) : 1.0;
     G.adFiltSel[i] = p_filtPredList->dFilterSelFor(cSyn);
+    G.adProbeWeight[i] = Card_StreamPer::dJoinProbeWeight(p_tableList, cSyn, G.adRows[i]);
     G.auAdj[i]    = 0;
   }
 

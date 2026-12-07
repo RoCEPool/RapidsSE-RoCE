@@ -18,7 +18,7 @@ from decimal import Decimal
 import common as c
 import prepare_sf1, run_reference, run_rapidsse as se
 
-SWITCHES = ['all', 'join_rows', 'join_dp', 'local_gbyagg', 'corr_semijoin', 'eq_closure', 'const_fold', 'scan_project', 'sll_parse', 'hash_gbyagg', 'scan_prune', 'scan_prune_agg', 'scan_gbyagg', 'join_project', 'join_project_dup', 'join_gbyagg', 'join_prune', 'le_shortcut', 'having_groups', 'col_cache', 'col_cache_join', 'hash_join', 'hash_join_bloom', 'hash_join_scan_batch', 'scan_to_indexscan', 'cut_sort', 'early_projection', 'reduce_gbyagg_key', 'static_calc',
+SWITCHES = ['all', 'join_rows', 'join_dp', 'scale_aware_cost', 'local_gbyagg', 'corr_semijoin', 'eq_closure', 'const_fold', 'scan_project', 'sll_parse', 'hash_gbyagg', 'scan_prune', 'scan_prune_agg', 'scan_gbyagg', 'join_project', 'join_project_dup', 'join_gbyagg', 'join_prune', 'le_shortcut', 'having_groups', 'col_cache', 'col_cache_join', 'hash_join', 'hash_join_bloom', 'hash_join_scan_batch', 'scan_to_indexscan', 'cut_sort', 'early_projection', 'reduce_gbyagg_key', 'static_calc',
             'max_to_top', 'aggreg_to_sort_ordagg', 'sortdesc_limit_to_top', 'sort_limit_all_levels',
             'early_filter', 'late_projection', 'duplicate_filter']
 
@@ -50,7 +50,10 @@ def main():
         for sw in ['on', 'validate'] + switches:
             if not se.alive():
                 se.start(a.data_dir, node_log)
-            tag = '' if sw == 'on' else '/optimiser_validate\n' if sw == 'validate' else '/optimiser_off_%s\n' % sw
+            if sw == 'scale_aware_cost':
+                tag = '/optimiser_on_scale_aware_cost\n'
+            else:
+                tag = '' if sw == 'on' else '/optimiser_validate\n' if sw == 'validate' else '/optimiser_off_%s\n' % sw
             rc, out, dt = se.shell(tag + stmt + ';', a.timeout)
             err = se.error_of(out)
             if not se.alive():
@@ -73,7 +76,8 @@ def main():
           '| Run | %s |' % time.strftime('%Y-%m-%d %H:%M:%S %Z'),
           '| Engine | RapidsSE, 1 node, %d partitions, %d threads, TPC-H SF1 |' % (se.PARTITIONS, se.THREADS),
           '| Reference | %s |' % src['engine'], '',
-          'Every cell is one execution of the query with the job tag `/optimiser_off_<column>`; `on` is the '
+          '`scale_aware_cost` enables the experimental model with `/optimiser_on_scale_aware_cost`. '
+          'The other switches use `/optimiser_off_<column>`. `on` is the '
           'normal run; `validate` is the normal run with every card checked after every transformation '
           '(`/optimiser_validate`), which the optimiser otherwise only does at the end of each phase. The rows are compared with the reference by the rules of the correctness test. '
           'The number is the wall time in ms (it includes the start of the client).', '',
@@ -84,7 +88,7 @@ def main():
     tot = ['%d' % sum((res[q][sw][1] or 0) for q in res) for sw in cols]
     md.append('| **Total** | ' + ' | '.join(tot) + ' |')
     if bad:
-        md += ['', '## Failures', ''] + ['- **Q%s, %s off**: %s %s' % (q, sw, r[0], r[2]) for q, sw, r in bad]
+        md += ['', '## Failures', ''] + ['- **Q%s, %s**: %s %s' % (q, sw, r[0], r[2]) for q, sw, r in bad]
     c.write(os.path.join(c.REPORTS, 'OPTIMISER_EQUIVALENCE.md'), '\n'.join(md) + '\n')
     print('%d combinations, %d failed' % (len(res) * len(cols), len(bad)))
     sys.exit(1 if bad else 0)

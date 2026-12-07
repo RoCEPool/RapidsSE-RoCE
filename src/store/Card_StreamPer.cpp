@@ -205,7 +205,7 @@ bool Card_StreamPer::bExplodes(Card_TableList* p_tableList,
 // row (TPC-H Q9: partsupp joins lineitem on partkey and suppkey). The filter
 // of a table keeps Card_FiltPredList::dFilterSelFor of its rows.
 //
-// The cost of the sequence is the sum of the rows read by its steps (the head
+// The cost combines rows read and weighted index probes (the head
 // table: the rows it keeps and a tenth of the rows it scans), as
 // DuckDB's join order optimiser sums the rows of intermediate results: on one
 // node the network model gives every sequence the same cost, and starting
@@ -240,8 +240,9 @@ d8 Card_StreamPer::dEstRows(Card_TableList* p_tableList,
     d8 dRead;
     d8 dReduce = 1.0;
     d8 dProbes = 0.0;
+    const bool bHead = xStreamPer.pChild()->bIsCard(CK_STREAMHEAD);
 
-    if (xStreamPer.pChild()->bIsCard(CK_STREAMHEAD)) {
+    if (bHead) {
       cTblSyn = xStreamPer.p_streamHead()->pSymbol()->cTblSyn();
       dRead = 0.0;
     }
@@ -293,7 +294,7 @@ d8 Card_StreamPer::dEstRows(Card_TableList* p_tableList,
     d8 dTableRows = p_rowCount ? (d8)p_rowCount->pSymbol()->iTo_integer(SF_INT_LIT) : 1.0;
     if (dTableRows > dLargest)
       dLargest = dTableRows;
-    if (xStreamPer.pChild()->bIsCard(CK_STREAMHEAD))
+    if (bHead)
       dRead = dTableRows;
 
     dRows = dRead / dReduce * p_filtPredList->dFilterSelFor(cTblSyn);
@@ -307,11 +308,12 @@ d8 Card_StreamPer::dEstRows(Card_TableList* p_tableList,
     // (on an index when they are bounds, as l_shipdate in TPC-H Q14), so it
     // counts as the rows it keeps plus a tenth of the rows it reads; a join
     // makes its index lookups (one per arriving row in every partition that the
-    // stream is sent to) and reads every row they find
-    if (xStreamPer.pChild()->bIsCard(CK_STREAMHEAD))
+    // stream is sent to) and reads every row they find. Probes get more
+    // expensive as the target index grows.
+    if (bHead)
       dSumRead += dRows + C_SCAN_WEIGHT * dRead;
     else
-      dSumRead += dProbes + dRead;
+      dSumRead += dProbes * dJoinProbeWeight(p_tableList, cTblSyn, dTableRows) + dRead;
 
     if (nJoined < (i8)sizeof(acJoined))
       acJoined[nJoined++] = cTblSyn;
@@ -319,6 +321,34 @@ d8 Card_StreamPer::dEstRows(Card_TableList* p_tableList,
 
   rbExplodes = dMaxRows > C_EXPLOSION_FACTOR * dLargest;
   return dSumRead;
+}
+
+// Use the target index's approximate rows per partition as a proxy for its
+// working set. Keep the existing unit cost for small tables and indexes.
+// Above both reference sizes, charge an additional unit per doubling of
+// the smaller relative size so the cost grows continuously at either limit.
+d8 Card_StreamPer::dJoinProbeWeight(Card_TableList* p_tableList, char cTblSyn, d8 dTableRows)
+{
+  // Probe-only weighting can make a full scan of a large target look cheap
+  // (TPC-H SF100 Q19). Keep it opt-in until scan and probe costs are calibrated together.
+  if (! AM::JOB::bHasTag("<optimiser_on_scale_aware_cost>"_Stz) ||
+      AM::JOB::bHasTag("<optimiser_off_scale_aware_cost>"_Stz) ||
+      AM::JOB::bHasTag("<optimiser_off_all>"_Stz))
+    return 1.0;
+
+  static const d8 C_TABLE_REFERENCE_ROWS = 8000000.0;
+  static const d8 C_INDEX_REFERENCE_ROWS = 1000000.0;
+  if (dTableRows <= C_TABLE_REFERENCE_ROWS)
+    return 1.0;
+
+  Card_Table* p_table = p_tableList->pFind(cTblSyn);
+  const bool bReplicated = p_table && p_table->pSymbol()->bHasFacet(SF_TBL_SYN_rep);
+  const i8 nPtns = AM::PTNMAP::nPtnsInGrid();
+  const d8 dIndexRows = bReplicated || nPtns <= 1 ? dTableRows : dTableRows / (d8)nPtns;
+  const d8 dTableScale = dTableRows / C_TABLE_REFERENCE_ROWS;
+  const d8 dIndexScale = dIndexRows / C_INDEX_REFERENCE_ROWS;
+  const d8 dScale = dTableScale < dIndexScale ? dTableScale : dIndexScale;
+  return dScale > 1.0 ? 1.0 + log2(dScale) : 1.0;
 }
 
 /*----------------------------------------------------------------------------*/
