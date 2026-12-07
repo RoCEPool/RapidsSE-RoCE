@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""One build, one load: the 22 queries with optimiser switches on and off, at any scale.
+
+  tag_ab.py --switches scale_aware_cost,join_ptn --data-dir DIR --out DIR [--timeout S]
+
+The switches are names of job tags /optimiser_off_<name>. Configuration 0 has all of them off
+(as before the changes they guard), configuration k has the first k on. So a comparison of two
+changes in one build costs one build and one load instead of a build and a load per change.
+
+Phase 1, every query: one run per configuration with the optimiser trace. It gives the pipeline
+the optimiser made (the plan), the first run's time and the rows.
+Phase 2, only the queries whose plan differs between configurations: the configurations take
+turns, TPCH_TIMED_RUNS rounds of one timed run each (engine time, phases), then one run per
+configuration with /stageTimes (handler time and rows of every stage).
+
+The rows of every configuration are compared with those of configuration 0. Writes
+<out>/tag_ab.json after every query, <out>/tag_ab.md and, with --matrix, the same text to that
+file as the run goes (the status loop of the AWS run fetches it).
+"""
+import argparse, json, os, re, sys, time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, '..', 'scripts'))
+import common as c
+import run_rapidsse as se
+from ab_scale import stage_times
+
+
+def configs(switches):
+    out = []
+    for k in range(len(switches) + 1):
+        tags = ''.join('/optimiser_off_%s\n' % s for s in switches[k:])
+        label = 'all off' if k == 0 else '+' + switches[k - 1]
+        out.append((label, tags))
+    return out
+
+
+def traced_run(stmt, tags, timeout):
+    """Run with the optimiser trace: (rc, text, seconds, plan lines or None)."""
+    first_line = stmt.split('\n')[0].strip()
+    rc, text, dt = se.shell(tags + '/optimiser_trace\n' + stmt + ';', timeout)
+    plan = None
+    if os.path.exists(se.ENGINE_LOG):
+        with open(se.ENGINE_LOG, errors='replace') as f:
+            tr = [re.sub(r'\[\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\] ?', '', l.rstrip('\n')) for l in f]
+        try:
+            s0 = max(i for i, l in enumerate(tr) if '<stmt> = ' in l and first_line in l)
+            a = next(i for i, l in enumerate(tr) if i > s0 and 'Optimised pipeline' in l)
+            b = next(i for i, l in enumerate(tr) if i > a and 'End of optimised pipeline' in l)
+            plan = tr[a:b + 1]
+        except (StopIteration, ValueError):
+            pass
+    return rc, text, dt, plan
+
+
+def plan_shape(plan):
+    """The lines that make the plan: stages, scans, joins, casts (not the generated details)."""
+    if not plan:
+        return None
+    keep = re.compile(r'stage S\d+|^\s*(//)?\s*\|?\s*(Scan|IndexScan|IndexJoin|KeyExists|KeyNotExists|HashJoin)\b|\|\s*next')
+    return [re.sub(r'\s+', ' ', l).strip() for l in plan if keep.search(l)]
+
+
+def rows_of(text):
+    try:
+        return se.parse_rows(text)
+    except Exception:
+        return text.strip().split('\n')[-50:]
+
+
+def pct(a, b):
+    return '%+.0f%%' % ((b / a - 1) * 100) if a and b else ''
+
+
+def report(r, cfgs):
+    lab = [l for l, _ in cfgs]
+    md = ['## Optimiser switches on one build: %s' % ', '.join(lab[1:]), '',
+          '%s, scale factor %g, %s partitions per node. Configuration "all off" has every switch off; each next one '
+          'turns one more on. "First" is the first run of each configuration (with the optimiser trace; the first '
+          'configuration also decodes the columns into the cache). Only the queries whose plan differs were timed '
+          '(best of %d, the configurations taking turns).'
+          % (se.NODES == 1 and 'One node' or '%d nodes' % se.NODES, c.SCALE, os.environ.get('TPCH_SE_PARTITIONS', '?'),
+             se.TIMED_RUNS_AB), '',
+          'Load %.1f s.' % r.get('load_seconds', 0), '',
+          '| Query | plan differs | ' + ' | '.join('%s first, ms' % l for l in lab) + ' | ' +
+          ' | '.join('%s best, ms' % l for l in lab) + ' | change of the last | rows as "all off" |',
+          '|---|---|' + '---:|' * (2 * len(lab)) + '---:|---|']
+    tot = [0] * len(lab)
+    timed = 0
+    for q in c.QIDS:
+        d = r['queries'].get(q)
+        if not d:
+            continue
+        best = [d['cfg'][i].get('best_ms') for i in range(len(lab))]
+        if d.get('differs') and None not in best:
+            timed += 1
+            for i, v in enumerate(best):
+                tot[i] += v
+        md.append('| Q%s | %s | %s | %s | %s | %s |' % (
+            q, 'yes' if d.get('differs') else 'no',
+            ' | '.join(str(d['cfg'][i].get('first_wall_ms', '-')) for i in range(len(lab))),
+            ' | '.join(str(b) if b is not None else '-' for b in best),
+            pct(best[0], best[-1]) if None not in best else '',
+            'yes' if all(d['cfg'][i].get('rows_equal', True) for i in range(len(lab))) else
+            'NO: ' + ', '.join(lab[i] for i in range(len(lab)) if not d['cfg'][i].get('rows_equal', True))))
+    if timed:
+        md.append('| **Total** of the %d timed queries | |%s %s | **%s** | |' % (
+            timed, ' |' * len(lab), ' | '.join('**%d**' % t for t in tot), pct(tot[0], tot[-1])))
+        md += ['', 'Change of each configuration against "all off" on the timed queries: ' +
+               ', '.join('%s %s' % (lab[i], pct(tot[0], tot[i])) for i in range(1, len(lab)))]
+    md += ['', '### Stages of the timed queries: handler time summed over the partitions (ms), rows', '']
+    for q in c.QIDS:
+        d = r['queries'].get(q)
+        if not d or not d.get('differs'):
+            continue
+        md += ['#### Q%s' % q, '', '| Stage | ' + ' | '.join(lab) + ' |', '|---|' + '---:|' * len(lab)]
+        names = sorted(set(k for i in range(len(lab)) for k in (d['cfg'][i].get('stages') or {})))
+        for k in names:
+            md.append('| %s | %s |' % (k, ' | '.join(
+                '%.0f ms, %d rows' % tuple(d['cfg'][i]['stages'][k]) if k in (d['cfg'][i].get('stages') or {}) else '-'
+                for i in range(len(lab)))))
+        md += ['', '<details><summary>plans</summary>', '']
+        for i in range(len(lab)):
+            md += ['%s:' % lab[i], '```'] + (d['cfg'][i].get('plan') or ['(none)']) + ['```']
+        md += ['</details>', '']
+    return '\n'.join(md) + '\n'
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--switches', required=True, help='names of /optimiser_off_<name> tags, comma separated')
+    ap.add_argument('--data-dir', required=True)
+    ap.add_argument('--out', required=True)
+    ap.add_argument('--timeout', type=int, default=3600)
+    ap.add_argument('--matrix', default='', help='also write the report here as the run goes')
+    ap.add_argument('--queries', default='', help='only these, e.g. 09,02 (default all 22)')
+    a = ap.parse_args()
+    os.makedirs(a.out, exist_ok=True)
+    cfgs = configs([s for s in a.switches.split(',') if s])
+    qids = [q.zfill(2) for q in a.queries.split(',') if q] or c.QIDS
+    se.TIMED_RUNS_AB = int(os.environ.get('TPCH_TIMED_RUNS', '3'))
+    se.TIMED_RUNS = 1
+    r = {'switches': a.switches, 'configs': cfgs, 'queries': {}}
+
+    def save():
+        json.dump(r, open(os.path.join(a.out, 'tag_ab.json'), 'w'), indent=1)
+        text = report(r, cfgs)
+        open(os.path.join(a.out, 'tag_ab.md'), 'w').write(text)
+        if a.matrix:
+            open(a.matrix, 'w').write(text)
+
+    t0 = time.time()
+    r['rows'] = se.start(a.data_dir, os.path.join(a.out, 'tag_ab_node.log'))
+    r['load_seconds'] = se.LOAD_SECONDS[-1]
+    r['count_seconds'] = dict(se.COUNT_SECONDS)
+    print('load %.1f s, first count(*) %s' % (r['load_seconds'], r['count_seconds']), flush=True)
+    save()
+
+    # phase 1: plans, first runs, rows
+    for q in qids:
+        stmt = open(os.path.join(c.QUERIES, 'q%s.sql' % q)).read().strip().rstrip(';')
+        d = {'cfg': []}
+        r['queries'][q] = d
+        rows0 = None
+        for i, (label, tags) in enumerate(cfgs):
+            rc, text, dt, plan = traced_run(stmt, tags, a.timeout)
+            if plan is None and rc == 0 and se.alive():
+                # (the engine started its log anew during the run: once more for the plan)
+                rc2, text2, dt2, plan = traced_run(stmt, tags, a.timeout)
+            x = {'first_wall_ms': int(dt * 1000), 'plan': plan, 'ok': rc == 0 and 'rror' not in text[:300]}
+            if not x['ok']:
+                x['error'] = text[:300].replace('\n', ' ')
+            rows = rows_of(text)
+            if i == 0:
+                rows0 = rows
+            x['rows_equal'] = rows == rows0
+            if not x['rows_equal']:
+                x['rows_sample'] = [str(rows)[:1500], str(rows0)[:1500]]
+            d['cfg'].append(x)
+            print('Q%s %s: first %d ms%s%s' % (q, label, x['first_wall_ms'], '' if x['rows_equal'] else ' ROWS DIFFER',
+                                             ' ' + x.get('error', '') if not x['ok'] else ''), flush=True)
+            if not se.alive():
+                r['died_on'] = '%s %s' % (q, label)
+                print('a node died on Q%s %s' % (q, label), flush=True)
+                save()
+                se.stop()
+                return 1
+        shapes = [plan_shape(x['plan']) for x in d['cfg']]
+        # (no plan found for one of them: timed as if it differed, not dropped)
+        d['differs'] = None in shapes or any(s != shapes[0] for s in shapes[1:])
+        print('Q%s: plan %s' % (q, 'differs' if d['differs'] else 'the same'), flush=True)
+        save()
+
+    # phase 2: timed runs and stage times of the queries whose plan differs
+    for q in qids:
+        d = r['queries'][q]
+        if not d['differs'] or not all(x['ok'] for x in d['cfg']):
+            continue
+        stmt = open(os.path.join(c.QUERIES, 'q%s.sql' % q)).read().strip().rstrip(';')
+        runs = [[] for _ in cfgs]
+        for _ in range(se.TIMED_RUNS_AB):
+            for i, (label, tags) in enumerate(cfgs):
+                ph = {}
+                ms = se.engine_time(tags + stmt, a.timeout, ph)
+                if ms is not None:
+                    runs[i].append(ms)
+                    d['cfg'][i].setdefault('phases_runs', []).append({k: round(v, 1) for k, v in ph.items() if k != 'runs'})
+        for i, (label, tags) in enumerate(cfgs):
+            d['cfg'][i]['runs_ms'] = runs[i]
+            d['cfg'][i]['best_ms'] = min(runs[i]) if runs[i] else None
+            if se.alive():
+                d['cfg'][i]['stages'] = stage_times(tags + stmt, a.timeout)
+        print('Q%s best: %s' % (q, ', '.join('%s %s ms' % (cfgs[i][0], d['cfg'][i]['best_ms']) for i in range(len(cfgs)))), flush=True)
+        save()
+        if not se.alive():
+            r['died_on'] = q
+            break
+    se.stop()
+    r['seconds'] = round(time.time() - t0)
+    save()
+    print('done in %d s' % r['seconds'], flush=True)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
