@@ -656,6 +656,22 @@ bool Card_Deck::bRepartition_gbyAgg(CardIter* pCI)
     if (p_origin->pSub_level()->pSymbol()->Y_bHas(P_OrderKept))
       continue;
 
+    // Only rows straight from the scans and joins: behind another GROUP BY or
+    // a semi or anti join (IN, EXISTS) they are few, and the stage of the hash
+    // cast costs more than the merges it saves (TPC-H Q18 at SF2 on two
+    // nodes: 117 groups of the orders kept by the IN, 186 -> 236 ms).
+    bool bStraight = true;
+    for (i8 j = 0; j < i_Main && bStraight; j++) {
+      Card* p_c = pGetChild(j);
+      eCK e_c = p_c->bIsOp() ? p_c->eCard() : CK_NONE;
+      if (CK_o_GBYAGG == e_c || CK_o_AGGREG == e_c || CK_o_ORDAGG == e_c ||
+          CK_o_KEYEXISTS == e_c || CK_o_KEYNOTEXISTS == e_c ||
+          CK_o_LIMIT == e_c || CK_o_TOP == e_c)
+        bStraight = false;
+    }
+    if (! bStraight && ! AM::JOB::bHasTag("<repart_gbyagg_any>"_Stz))
+      continue;
+
     i8 i_Key = -1;
     if (! pRepartKey(pCI, p_OP, i_Main, i_Key))
       continue;
