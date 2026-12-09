@@ -366,6 +366,39 @@ void Stencil::vBloomPlans(PipelineDef* pPipelineDef)
       }
       if (! pJoinL || st_mBloomTest.count(pJoinL))
         continue;
+      // Only when the rows that reach L come straight from the scans and joins
+      // of the first stages: behind a GROUP BY or a semi or anti join (or a
+      // stage of the nodes or the origin) they are few, and the filter saves
+      // less than its five stages cost (TPC-H Q20 at SF100: L joined 448
+      // thousand rows behind two GROUP BYs and an EXISTS, the filter kept 18
+      // thousand of them and the query took 14% longer). Job tag
+      // /join_bloom_any: any.
+      if (! bAnySize) {
+        bool bStraight = true;
+        for (i8 j_Stage = 0; j_Stage < nStages && bStraight; j_Stage++) {
+          StageDef* pS = pPipelineDef->pGet(j_Stage);
+          bool bHasL = false;
+          for (i8 j_Op = 0; j_Op < pS->nItems() && bStraight; j_Op++) {
+            OpDef* pO = pS->pGet(j_Op);
+            if (pO == pJoinL) {
+              bHasL = true;
+              break;
+            }
+            if (bOpIs(pO, "gbyAgg") || bOpIs(pO, "ordAgg") || bOpIs(pO, "aggreg") ||
+                bOpIs(pO, "keyExists") || bOpIs(pO, "keyNotExists") || bOpIs(pO, "sort") ||
+                bOpIs(pO, "top") || bOpIs(pO, "limit"))
+              bStraight = false;
+          }
+          if (bHasL)
+            break;
+        }
+        if (! bStraight) {
+          if (bTrace)
+            vTrace("join filter: not for the join of %s, rows reach it behind a GROUP BY or a semi join\n"_Stz,
+                   pJoinL->m_pIndex_indexJoin->pTable()->szTableNm());
+          continue;
+        }
+      }
       Table* pL = pJoinL->m_pIndex_indexJoin->pTable();
       i8 nRowsT = nTableRows(pT), nRowsL = nTableRows(pL);
       // (job tag /join_bloom_any: any sizes, for tests on small tables)
