@@ -26,6 +26,8 @@ namespace STORE
 
     bool bLocalise_gbyAgg(CardIter* pCI);
     bool bDropNodeMerge_gbyAgg(void);
+    bool bRepartition_gbyAgg(CardIter* pCI);
+    static i8 iRepartKey(Card* p_OP);
     void vMarkReplicatedScanOnce(void);
     static bool bScanOnce(const char* azCoord);
     static thread_local std::set<std::string> st_sScanOnce;

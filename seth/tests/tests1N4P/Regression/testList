@@ -21,3 +21,6 @@ eqClosure.test
 constFold.test
 hashGbyAgg.test
 joinProjectDup.test
+joinIndexPtn.test
+joinBloom.test
+repartGbyAgg.test

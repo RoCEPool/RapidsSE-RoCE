@@ -286,6 +286,21 @@ void XF::vTransform(void)
     m_pCI->E.p_deck->bLocalise_gbyAgg(m_pCI);   // Card_Deck.cpp
     m_pCI->vEndTransform(__LINE__);
   }
+  // a GROUP BY not partitioned on its keys: hash cast on one, then local
+  // (Card_Deck.cpp); one at a time, each followed by the local check of the
+  // GROUP BYs behind it
+  if (! bOptimisationOff("repart_gbyagg") && ! bOptimisationOff("local_gbyagg")) {
+    for (int k = 0; k < 8; k++) {
+      m_pCI->vTransform(__FILE__, __func__, XF_OPTIMISE_LOCAL_GBYAGG);
+      bool bRepart = m_pCI->E.p_deck->bRepartition_gbyAgg(m_pCI);
+      m_pCI->vEndTransform(__LINE__);
+      if (! bRepart)
+        break;
+      m_pCI->vTransform(__FILE__, __func__, XF_OPTIMISE_LOCAL_GBYAGG);
+      m_pCI->E.p_deck->bLocalise_gbyAgg(m_pCI);
+      m_pCI->vEndTransform(__LINE__);
+    }
+  }
   // (always: it clears the marks of the statement before)
   m_pCI->vTransform(__FILE__, __func__, XF_OPTIMISE_LOCAL_GBYAGG);
   m_pCI->E.p_deck->vMarkReplicatedScanOnce();   // Card_Deck.cpp

@@ -75,6 +75,8 @@ bool XF_Optimise_Cut_sort::bOptimise(void)
   RASSERT(nullptr == m_pCI->StreamOrder.m_pEmit);
   RASSERT(nullptr == m_pCI->StreamOrder.m_pStreamKey);
 
+  Card_OP* p_order = nullptr;   // the operator whose emitted order the stream has
+  Card_OP* p_gbyAgg = nullptr;  // the last GROUP BY before it (its order passes a project or a filter)
   while (m_pCI->bEachOp()) {
 
     switch (m_pCI->E.e_Op) {
@@ -86,6 +88,16 @@ bool XF_Optimise_Cut_sort::bOptimise(void)
         m_pCI->E.p_key = m_pCI->E.p_sort->pSub_key();
         if (!m_pCI->StreamOrder.m_pStreamKey->bEqualTo(m_pCI, m_pCI->E.p_key))
           break;
+
+        // The order now comes from that operator (a GROUP BY merged at the
+        // origin emits its groups in key order): the run-time optimiser must
+        // not take it away later (Card_Deck::bLocalise_gbyAgg and
+        // bRepartition_gbyAgg drop the merges of a GROUP BY; the groups of the
+        // partitions then arrive in no order).
+        if (p_order && p_order->pSub_level())
+          p_order->pSub_level()->pSymbol()->Y_vSet(P_OrderKept, 1);
+        if (p_gbyAgg && p_gbyAgg != p_order && p_gbyAgg->pSub_level())
+          p_gbyAgg->pSub_level()->pSymbol()->Y_vSet(P_OrderKept, 1);
 
         m_pCI->vRemoveDeleteMain(CK_o_SORT);
 //        if (m_pCI->pPeekNextIf(CK_o_SORT)) {
@@ -101,7 +113,10 @@ bool XF_Optimise_Cut_sort::bOptimise(void)
         break;
 
       default:
+        if (CK_o_GBYAGG == m_pCI->E.e_Op)
+          p_gbyAgg = m_pCI->E.p_Op;
         if (m_pCI->E.p_Op->pSub_emit()) {
+          p_order = m_pCI->E.p_Op;
           m_pCI->StreamOrder.m_pEmit = m_pCI->E.p_Op->pSub_emit();
           m_pCI->StreamOrder.m_pStreamKey = m_pCI->E.p_Op->pSub_streamKey();
         }
