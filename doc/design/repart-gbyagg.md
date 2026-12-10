@@ -76,10 +76,24 @@ S06 partitions: GbyAgg (by c_custkey, ..., final) | Sort | Limit 20
 ... nodes and origin: Sort | Limit 20 of 20 rows per partition
 ```
 
+## The ORDER BY ... LIMIT behind the groups
+
+The planner gives a sort of partitioned rows three levels (partitions, nodes,
+origin, each keeping the first n rows). A sort behind a GROUP BY whose groups
+end at the origin gets one level, at the origin. Once the merges are gone the
+groups are final in the partitions, and on two nodes that one sort got all of
+them: TPC-H Q10 at SF100 sorted 3.9 million groups at the origin in one thread
+(9.8 s) to keep 20. `Card_Deck::bTopN_toPartitions` puts a copy of the sort and
+of the limit in the partitions in front of them, so the origin sorts n rows per
+partition (DuckDB's parallel top-N does the same). On the free two-node CI
+cluster at SF2, Q10: 174 ms -> 129 ms, the same rows as DuckDB. Ties at the
+n-th row may keep another of the tied rows, as any top-n may.
+
 ## Switch and tests
 
 - Job tag `/optimiser_off_repart_gbyagg` leaves the merges (and the old local
   check, which stops at the first GROUP BY).
+- Job tag `/optimiser_off_topn_partitions` leaves the sort at the origin only.
 - Job tag `/repart_gbyagg_any` repartitions at any number of groups, for tests
   on small tables.
 - `Regression/repartGbyAgg.test`: a GROUP BY on a column that is not the
