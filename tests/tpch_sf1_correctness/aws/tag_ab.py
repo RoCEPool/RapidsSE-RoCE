@@ -188,9 +188,13 @@ def main():
                     'that many times more with /stageTimes, each run checked against DuckDB, with the rows of its '
                     'stages and the engine lines about join filters and hash joins (an intermittent wrong result)')
     ap.add_argument('--repeat-tags', default='/hash_join_trace', help='job tags of the repeated runs')
+    ap.add_argument('--extra-tags', default='', help='job tags added to every configuration, e.g. /join_bloom_any')
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     cfgs = configs([s for s in a.switches.split(',') if s])
+    if a.extra_tags:
+        extra_all = ''.join('%s\n' % t for t in a.extra_tags.split(',') if t)
+        cfgs = [(label, tags + extra_all) for label, tags in cfgs]
     qids = [q.zfill(2) for q in a.queries.split(',') if q] or c.QIDS
     se.TIMED_RUNS_AB = int(os.environ.get('TPCH_TIMED_RUNS', '3'))
     se.TIMED_RUNS = 1

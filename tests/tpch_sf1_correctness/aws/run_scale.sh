@@ -24,6 +24,7 @@
 #               with DuckDB's. tags:<a>,<b>@09,08: only those queries;
 #               tags:<a>,<b>@09,08+09:6: and Q09 six more times in each configuration, each run
 #               checked against DuckDB with its stage rows and hash join probes
+#   TAG_EXTRA   with tags:, job tags added to every configuration, comma separated
 #
 # A cluster of two nodes (node 1 is this machine and runs this script, DuckDB and the client):
 #   NODE2_HOST    ssh target of the second machine, e.g. ubuntu@10.0.1.12 (key-based, no prompt)
@@ -171,7 +172,7 @@ if [ -n "${BASE_REF:-}" ] && [ "${BASE_REF#tags:}" != "$BASE_REF" ]; then
   case "$SWITCHES" in *@*) TAG_QUERIES=${SWITCHES#*@}; SWITCHES=${SWITCHES%%@*};; esac
   phase tags "one load, the queries with $SWITCHES off and on, the changed plans timed"
   TPCH_SCALE=$SF TPCH_SE_PARTITIONS=$PARTS TPCH_SE_THREADS=$THREADS TPCH_SE_SIZE=$SE_SIZE TPCH_SE_LOAD_TIMEOUT=14400 \
-    python3 -u "$REPO_DIR/tests/tpch_sf1_correctness/aws/tag_ab.py" --switches "$SWITCHES" ${TAG_QUERIES:+--queries "$TAG_QUERIES"} ${TAG_REPEAT:+--repeat "$TAG_REPEAT"} --data-dir "$DATA" \
+    python3 -u "$REPO_DIR/tests/tpch_sf1_correctness/aws/tag_ab.py" --switches "$SWITCHES" ${TAG_QUERIES:+--queries "$TAG_QUERIES"} ${TAG_REPEAT:+--repeat "$TAG_REPEAT"} ${TAG_EXTRA:+--extra-tags "$TAG_EXTRA"} --data-dir "$DATA" \
       --out "$WORK/ab" --timeout "$QTIMEOUT" --matrix "$WORK/matrix.md" 2>&1 \
     | while IFS= read -r l; do echo "$l" >> "$WORK/ab.log"; status "$l"; done
   RC=${PIPESTATUS[0]}
