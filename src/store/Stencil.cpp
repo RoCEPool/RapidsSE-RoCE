@@ -285,9 +285,14 @@ void Stencil::vBloomPlans(PipelineDef* pPipelineDef)
   bool bTrace = AM::JOB::bHasTag(C_OPTIMISER_TRACE);
   bool bAnySize = AM::JOB::bHasTag("<join_bloom_any>"_Stz);
   i8 nStages = pPipelineDef->nItems();
-  for (i8 i_Stage = 1; i_Stage < nStages && pvPlan->size() < 8; i_Stage++) {   // (L is in an earlier stage)
+  // One filter a statement: with two, the stages of the second (scan ... after
+  // the rows of the first's) never started and the query waited for ever
+  // (TPC-H Q21 with /join_bloom_any: lineitem, then orders; Q08: orders, then
+  // region). TPC-H Q08 and Q09 at SF100 have one each.
+  const size_t nMaxFilters = 1;
+  for (i8 i_Stage = 1; i_Stage < nStages && pvPlan->size() < nMaxFilters; i_Stage++) {   // (L is in an earlier stage)
     StageDef* pStageDef = pPipelineDef->pGet(i_Stage);
-    for (i8 i_Op = 0; i_Op + 1 < pStageDef->nItems() && pvPlan->size() < 8; i_Op++) {
+    for (i8 i_Op = 0; i_Op + 1 < pStageDef->nItems() && pvPlan->size() < nMaxFilters; i_Op++) {
       OpDef* pJoin = pStageDef->pGet(i_Op);
       OpDef* pFilter = pStageDef->pGet(i_Op + 1);
       if (! bOpIs(pJoin, "indexJoin") || ! bOpIs(pFilter, "filter") ||
