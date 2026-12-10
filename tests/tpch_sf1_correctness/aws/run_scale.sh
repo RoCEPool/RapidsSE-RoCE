@@ -21,7 +21,9 @@
 #               one load of REPO_REF and the queries with the optimiser switches a, b
 #               (/optimiser_off_<name>) all off, then turned on one by one; only the queries
 #               whose plan changes are timed, stage by stage (aws/tag_ab.py); rows compared
-#               with DuckDB's. tags:<a>,<b>@09,08: only those queries
+#               with DuckDB's. tags:<a>,<b>@09,08: only those queries;
+#               tags:<a>,<b>@09,08+09:6: and Q09 six more times in each configuration, each run
+#               checked against DuckDB with its stage rows and hash join probes
 #
 # A cluster of two nodes (node 1 is this machine and runs this script, DuckDB and the client):
 #   NODE2_HOST    ssh target of the second machine, e.g. ubuntu@10.0.1.12 (key-based, no prompt)
@@ -163,10 +165,13 @@ if [ -n "${BASE_REF:-}" ] && [ "${BASE_REF#tags:}" != "$BASE_REF" ]; then
   SWITCHES=${BASE_REF#tags:}
   # tags:<a>,<b>@<q>,<q>: only those queries (default all 22)
   TAG_QUERIES=
+  TAG_REPEAT=
+  # tags:<a>,<b>@<q>,<q>+<q>:<n>: and run query q n times more in each configuration (tag_ab.py --repeat)
+  case "$SWITCHES" in *+*) TAG_REPEAT=${SWITCHES#*+}; SWITCHES=${SWITCHES%%+*};; esac
   case "$SWITCHES" in *@*) TAG_QUERIES=${SWITCHES#*@}; SWITCHES=${SWITCHES%%@*};; esac
   phase tags "one load, the queries with $SWITCHES off and on, the changed plans timed"
   TPCH_SCALE=$SF TPCH_SE_PARTITIONS=$PARTS TPCH_SE_THREADS=$THREADS TPCH_SE_SIZE=$SE_SIZE TPCH_SE_LOAD_TIMEOUT=14400 \
-    python3 -u "$REPO_DIR/tests/tpch_sf1_correctness/aws/tag_ab.py" --switches "$SWITCHES" ${TAG_QUERIES:+--queries "$TAG_QUERIES"} --data-dir "$DATA" \
+    python3 -u "$REPO_DIR/tests/tpch_sf1_correctness/aws/tag_ab.py" --switches "$SWITCHES" ${TAG_QUERIES:+--queries "$TAG_QUERIES"} ${TAG_REPEAT:+--repeat "$TAG_REPEAT"} --data-dir "$DATA" \
       --out "$WORK/ab" --timeout "$QTIMEOUT" --matrix "$WORK/matrix.md" 2>&1 \
     | while IFS= read -r l; do echo "$l" >> "$WORK/ab.log"; status "$l"; done
   RC=${PIPESTATUS[0]}

@@ -2972,12 +2972,25 @@ bool& STORE::rbPreStagesNested(void)
 void STORE::vBloomFreeJob(i8 iJob)
 {
   std::vector<std::shared_ptr<Bloom>> vGone;          // freed outside the lock
+  std::vector<i8> viNo;
   {
     std::lock_guard<std::mutex> oGuard(goBloomLock);
     for (auto it = goBloom.lower_bound(BloomKey{iJob, INT64_MIN}); it != goBloom.end() && it->first.iJob == iJob; ) {
       vGone.push_back(it->second);
+      viNo.push_back(it->first.iNo);
       it = goBloom.erase(it);
     }
+  }
+  // what each filter of the node held: a filter whose test lets few rows
+  // through while it holds the keys it should points at the tested column
+  for (size_t i = 0; i < vGone.size(); i++) {
+    Bloom* p = vGone[i].get();
+    i8 nBitsSet = 0;
+    for (auto& x : p->au)
+      nBitsSet += __builtin_popcountll(x.load(std::memory_order_relaxed));
+    vTrace("join filter %lld of job %lld: %lld words, %lld bits set, %lld keys that set a new bit, %s\n"_Stz,
+           viNo[i], iJob, (i8) p->au.size(), nBitsSet, p->nKeys.load(std::memory_order_relaxed),
+           p->bOff.load(std::memory_order_relaxed) ? "off (too many keys)"_Stz : "on"_Stz);
   }
   {
     std::lock_guard<std::mutex> oGuard(goBloomPlanLock);

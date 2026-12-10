@@ -24,7 +24,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'scripts'))
 import common as c
 import run_rapidsse as se
-from ab_scale import stage_times
+from ab_scale import stage_times, run_with_stages
 
 try:
     ORDER_BY = json.load(open(os.path.join(c.QUERIES, 'order_by.json')))
@@ -41,21 +41,33 @@ def configs(switches):
     return out
 
 
+TRACE_LINES = []   # the optimiser's lines about join filters and repartitioned GROUP BYs of the last traced run
+
+
 def traced_run(stmt, tags, timeout):
     """Run with the optimiser trace: (rc, text, seconds, plan lines or None)."""
     first_line = stmt.split('\n')[0].strip()
     rc, text, dt = se.shell(tags + '/optimiser_trace\n' + stmt + ';', timeout)
     plan = None
-    if os.path.exists(se.ENGINE_LOG):
-        with open(se.ENGINE_LOG, errors='replace') as f:
-            tr = [re.sub(r'\[\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\] ?', '', l.rstrip('\n')) for l in f]
-        try:
-            s0 = max(i for i, l in enumerate(tr) if '<stmt> = ' in l and first_line in l)
-            a = next(i for i, l in enumerate(tr) if i > s0 and 'Optimised pipeline' in l)
-            b = next(i for i, l in enumerate(tr) if i > a and 'End of optimised pipeline' in l)
-            plan = tr[a:b + 1]
-        except (StopIteration, ValueError):
-            pass
+    TRACE_LINES.clear()
+    # (the engine starts its log anew when it is long, se.log -> se_0.log: read the old one first)
+    logs = [os.path.join(os.path.dirname(se.ENGINE_LOG), 'se_0.log'), se.ENGINE_LOG]
+    tr = []
+    for p in logs:
+        if os.path.exists(p):
+            with open(p, errors='replace') as f:
+                tr += [re.sub(r'\[\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\] ?', '', l.rstrip('\n')) for l in f]
+    try:
+        s0 = max(i for i, l in enumerate(tr) if '<stmt> = ' in l and first_line in l)
+        # the main pipeline: the last optimised pipeline of the statement (the stages that fill
+        # join filters are optimised first, in a pipeline of their own)
+        ends = [i for i, l in enumerate(tr) if i > s0 and 'End of optimised pipeline' in l]
+        b = ends[-1]
+        a = max(i for i, l in enumerate(tr) if s0 < i < b and 'Optimised pipeline' in l)
+        plan = tr[a:b + 1]
+        TRACE_LINES.extend(l for l in tr[s0:] if l.startswith(('join filter', 'repart_gbyagg', 'the stages that fill')))
+    except (IndexError, StopIteration, ValueError):
+        pass
     return rc, text, dt, plan
 
 
@@ -63,7 +75,7 @@ def plan_shape(plan):
     """The lines that make the plan: stages, scans, joins, casts (not the generated details)."""
     if not plan:
         return None
-    keep = re.compile(r'stage S\d+|^\s*(//)?\s*\|?\s*(Scan|IndexScan|IndexJoin|KeyExists|KeyNotExists|HashJoin)\b|\|\s*next')
+    keep = re.compile(r'stage [SR]\d+|^\s*(//)?\s*\|?\s*(Scan|IndexScan|IndexJoin|KeyExists|KeyNotExists|HashJoin)\b|\|\s*next')
     return [re.sub(r'\s+', ' ', l).strip() for l in plan if keep.search(l)]
 
 
@@ -72,6 +84,15 @@ def rows_of(text):
         return se.parse_rows(text)
     except Exception:
         return text.strip().split('\n')[-50:]
+
+
+def stage_cell(v):
+    s = '%.0f ms, %d rows' % (v[0], v[1])
+    if len(v) >= 5:
+        s += '; max %.0f' % v[2]
+        if v[3] is not None:
+            s += '; %.0f-%.0f' % (v[3], v[4])
+    return s
 
 
 def pct(a, b):
@@ -122,16 +143,35 @@ def report(r, cfgs):
         d = r['queries'].get(q)
         if not d or not d.get('differs'):
             continue
-        md += ['#### Q%s' % q, '', '| Stage | ' + ' | '.join(lab) + ' |', '|---|' + '---:|' * len(lab)]
+        md += ['#### Q%s' % q, '', 'Each cell: handler ms summed over the partitions, rows; the most ms of one partition; '
+               'when the stage ran, ms from the start of the first stage (first call to end of the last call).', '',
+               '| Stage | ' + ' | '.join(lab) + ' |', '|---|' + '---:|' * len(lab)]
         names = sorted(set(k for i in range(len(lab)) for k in (d['cfg'][i].get('stages') or {})))
         for k in names:
             md.append('| %s | %s |' % (k, ' | '.join(
-                '%.0f ms, %d rows' % tuple(d['cfg'][i]['stages'][k]) if k in (d['cfg'][i].get('stages') or {}) else '-'
+                stage_cell(d['cfg'][i]['stages'][k]) if k in (d['cfg'][i].get('stages') or {}) else '-'
                 for i in range(len(lab)))))
+        tr = [(lab[i], d['cfg'][i].get('trace')) for i in range(len(lab)) if d['cfg'][i].get('trace')]
+        if tr:
+            md += ['', 'Optimiser lines (join filters, repartitioned GROUP BYs):', '']
+            for l_, lines in tr:
+                md += ['- %s: %s' % (l_, '; '.join(sorted(set(lines))))]
         md += ['', '<details><summary>plans</summary>', '']
         for i in range(len(lab)):
             md += ['%s:' % lab[i], '```'] + (d['cfg'][i].get('plan') or ['(none)']) + ['```']
         md += ['</details>', '']
+    for q, per in (r.get('repeat') or {}).items():
+        md += ['### Q%s run again (%s)' % (q, 'each run checked against DuckDB; stage rows; hash join probes by kind'), '']
+        for i in range(len(lab)):
+            runs = per[i] if i < len(per) else []
+            bad = sum(1 for x in runs if x.get('duckdb', 'equal') != 'equal')
+            md += ['- %s: %d runs, %d not as DuckDB' % (lab[i], len(runs), bad)]
+            for x in runs:
+                md += ['  - %d ms, %s, %s, %s' % (x['ms'], 'right' if x.get('duckdb', 'equal') == 'equal' else 'WRONG',
+                                                 x.get('hash_join_modes'), ', '.join('%s %d' % kv for kv in x['stage_rows'].items()))]
+                for l in x.get('join_filter_lines') or []:
+                    md += ['    - %s' % l]
+        md += ['']
     return '\n'.join(md) + '\n'
 
 
@@ -144,6 +184,10 @@ def main():
     ap.add_argument('--matrix', default='', help='also write the report here as the run goes')
     ap.add_argument('--queries', default='', help='only these, e.g. 09,02 (default all 22)')
     ap.add_argument('--no-duckdb', action='store_true', help='no DuckDB reference rows')
+    ap.add_argument('--repeat', default='', help='e.g. 09:6: after the rest, each configuration runs the query '
+                    'that many times more with /stageTimes, each run checked against DuckDB, with the rows of its '
+                    'stages and the engine lines about join filters and hash joins (an intermittent wrong result)')
+    ap.add_argument('--repeat-tags', default='/hash_join_trace', help='job tags of the repeated runs')
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     cfgs = configs([s for s in a.switches.split(',') if s])
@@ -153,7 +197,10 @@ def main():
     r = {'switches': a.switches, 'configs': cfgs, 'queries': {}}
 
     def save():
-        json.dump(r, open(os.path.join(a.out, 'tag_ab.json'), 'w'), indent=1)
+        # (every row of every result made the file 2 MB and more: the first 30 are kept, and the
+        # samples of the rows that differ)
+        slim = dict(r, queries={q: {k: v for k, v in d.items() if k != 'rows_first'} for q, d in r['queries'].items()})
+        json.dump(slim, open(os.path.join(a.out, 'tag_ab.json'), 'w'), indent=1)
         text = report(r, cfgs)
         open(os.path.join(a.out, 'tag_ab.md'), 'w').write(text)
         if a.matrix:
@@ -197,7 +244,8 @@ def main():
             if plan is None and rc == 0 and se.alive():
                 # (the engine started its log anew during the run: once more for the plan)
                 rc2, text2, dt2, plan = traced_run(stmt, tags, a.timeout)
-            x = {'first_wall_ms': int(dt * 1000), 'plan': plan, 'ok': rc == 0 and 'rror' not in text[:300]}
+            x = {'first_wall_ms': int(dt * 1000), 'plan': plan, 'ok': rc == 0 and 'rror' not in text[:300],
+                 'trace': list(TRACE_LINES)}
             if not x['ok']:
                 x['error'] = text[:300].replace('\n', ' ')
             rows = rows_of(text)
@@ -223,6 +271,7 @@ def main():
                 se.stop()
                 return 1
         d['rows_first'] = rows_first
+        d['rows_first_kept'] = [r_[:30] if isinstance(r_, list) else r_ for r_ in rows_first]
         shapes = [plan_shape(x['plan']) for x in d['cfg']]
         # (no plan found for one of them: timed as if it differed, not dropped)
         d['differs'] = None in shapes or any(s != shapes[0] for s in shapes[1:])
@@ -262,6 +311,34 @@ def main():
         if not se.alive():
             r['died_on'] = q
             break
+    # repeated runs (--repeat)
+    for spec in [x for x in a.repeat.split(',') if x]:
+        q, n = spec.split(':')
+        q = q.zfill(2)
+        stmt = open(os.path.join(c.QUERIES, 'q%s.sql' % q)).read().strip().rstrip(';')
+        rep = r.setdefault('repeat', {}).setdefault(q, [[] for _ in cfgs])
+        extra = ''.join('%s\n' % t for t in a.repeat_tags.split(',') if t)
+        for k in range(int(n)):
+            for i, (label, tags) in enumerate(cfgs):
+                if not se.alive():
+                    break
+                rc, text, dt, st, lines = run_with_stages(stmt, a.timeout, tags + extra, 'join filter|hash join')
+                rows = rows_of(text)
+                res = {'ms': int(dt * 1000), 'stage_rows': {k_: v[1] for k_, v in st.items()}}
+                if q in ref and isinstance(rows, list):
+                    ok, msg = c.compare([list(map(str, rr_)) for rr_ in rows], ref[q], ORDER_BY.get(q), Decimal('0.01'))
+                    res['duckdb'] = 'equal' if ok else msg
+                modes = {}
+                for l in lines:
+                    m = re.search(r'hash join: .*: (\w+)\s*$', l) or re.search(r'hash join: (scan) of', l)
+                    if m:
+                        modes[m.group(1)] = modes.get(m.group(1), 0) + 1
+                res['hash_join_modes'] = modes
+                res['join_filter_lines'] = sorted(set(re.sub(r'^\[[^]]*\] ?', '', l) for l in lines if 'join filter' in l))[:8]
+                rep[i].append(res)
+                print('Q%s %s repeat %d: %d ms, %s, modes %s, %s' % (q, label, k + 1, res['ms'], res.get('duckdb', '-'),
+                                                                   modes, res['stage_rows']), flush=True)
+                save()
     se.stop()
     r['seconds'] = round(time.time() - t0)
     save()
