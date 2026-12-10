@@ -2881,10 +2881,28 @@ namespace {
   std::map<i8, std::vector<STORE::BloomPlan>> goBloomPlan;      // by job
   std::atomic<i8> giBloomEpoch{1};
 
+  // The job of the statement the running operator belongs to. MY::pJob()
+  // gives the job of the thread's task first, which for a worker of the
+  // stages can be the job of another statement (the one that gave the task
+  // its work before): a test of TPC-H Q09 at SF100 then found the filter of
+  // Q08 (the same table part, so the same code) and let 0.7% of the rows
+  // through instead of 5.4%, now and then. The operator's outer job is the
+  // statement's.
   i8 iBloomJob(void)
   {
-    Job* pJob = MY::pJob();
+    Op* pOp = MY::pOp();
+    Job* pJob = pOp ? pOp->pOuterJobOfOp() : nullptr;
+    if (! pJob)
+      pJob = MY::pJob();
     return pJob ? pJob->tJobId().iAsI8() : 0;
+  }
+
+  // (diagnostic: the job MY::pJob() gives, when it is not the operator's)
+  i8 iTaskJobIfOther(i8 iJob)
+  {
+    Job* pJob = MY::pJob();
+    i8 i = pJob ? pJob->tJobId().iAsI8() : 0;
+    return i != iJob ? i : 0;
   }
 
   // iCode: the number of the filter (bits 0-3), log2 of its bits (4-9), the
@@ -2950,10 +2968,11 @@ namespace {
       c.abLoaded[iNo] = true;
       c.iEpoch = giBloomEpoch.load(std::memory_order_relaxed);
       // (which filter a thread's tests use: one line per thread and job)
-      if (! bMake)
-        vTrace("join filter %lld of job %lld tested: %s, %lld keys so far\n"_Stz, iNo, iJob,
+      if (! bMake || iTaskJobIfOther(iJob))
+        vTrace("join filter %lld of job %lld %s: %s, %lld keys so far (the thread's task's job: %lld)\n"_Stz, iNo, iJob,
+               bMake ? "filled"_Stz : "tested"_Stz,
                c.ax[iNo] ? "found"_Stz : "not made yet: every row passes"_Stz,
-               c.ax[iNo] ? c.ax[iNo]->nKeys.load(std::memory_order_relaxed) : (i8) 0);
+               c.ax[iNo] ? c.ax[iNo]->nKeys.load(std::memory_order_relaxed) : (i8) 0, iTaskJobIfOther(iJob));
     }
     return c.ax[iNo].get();
   }
