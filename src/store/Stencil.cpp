@@ -12,6 +12,8 @@
 #include "StatementCache.hpp"
 #include <map>
 #include <regex>
+#include <atomic>
+#include <ctime>
 #include "Card_Deck.hpp"
 #include "Stream.hpp"
 #include "StreamDef.hpp"
@@ -222,6 +224,7 @@ eEC Stencil::eSynthesise(PipelineDef *pPipelineDef) {
 // it is filled (IndexTree.cpp). One integer key; at most eight a statement.
 // Job tag /optimiser_off_join_bloom: none.
 thread_local std::map<OpDef*, std::string> Stencil::st_mBloomTest;
+static thread_local i8 st_iStatementMark = 1;      // (vBloomPlans: the mark of the statement's filters)
 
 namespace {
   std::string sColBase(Stz* szNm)
@@ -429,7 +432,17 @@ void Stencil::vBloomPlans(PipelineDef* pPipelineDef)
       while (iLog < 33 && ((i8) 1 << iLog) < nRowsT * 8)
         iLog++;
       xPlan.nBits = (i8) 1 << iLog;
-      xPlan.iCode = (i8) pvPlan->size() | (iLog << 4) | ((nRowsT / 2) << 10);
+      // the filters of a statement carry a mark of their own (bits 40-54): its
+      // tests find only a filter its own stages filled. Q08 and Q09 of TPC-H
+      // both filter part, so their codes were the same: a test of Q09 at
+      // SF100 on two nodes that took the job of the statement before it
+      // (IndexTree.cpp, iBloomJob) found the filter of Q08 and kept 1/150 of
+      // the rows instead of 5.4%, in every run but the first.
+      static std::atomic<i8> st_iMark{0};
+      if (pvPlan->empty())
+        st_iStatementMark = 1 + ((++st_iMark * 2654435761LL + (i8) time(nullptr)) % 0x7FFF);
+      i8 nKeysMax = nRowsT / 2 < ((i8) 1 << 30) ? nRowsT / 2 : ((i8) 1 << 30) - 1;   // (the code stays below 2^55)
+      xPlan.iCode = (i8) pvPlan->size() | (iLog << 4) | (nKeysMax << 10) | (st_iStatementMark << 40);
       // (the constraint of an index join names the columns it emits)
       i8 iOutL = iColOf(pJoinL->m_pStreamDef_emitted, sKeyL);
       if (iOutL < 0)

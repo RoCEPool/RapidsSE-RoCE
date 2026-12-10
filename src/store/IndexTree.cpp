@@ -2870,13 +2870,15 @@ namespace {
     std::atomic<i8> nKeys{0};      // keys that set a new bit (about the distinct keys)
     i8 nMaxKeys = 0;
     std::atomic<bool> bOff{false};
+    i8 iJob = 0;                   // the job that made it: freed at its end
+    i8 iMade = 0;                  // (the order filters were made in)
   };
-  struct BloomKey {
-    i8 iJob, iNo;
-    bool operator<(const BloomKey& r) const { return iJob != r.iJob ? iJob < r.iJob : iNo < r.iNo; }
-  };
+  // A filter is found by its code (iCode, below), which holds the mark of the
+  // statement (Stencil::vBloomPlans): a test finds only the filter the stages
+  // of its own statement fill, whichever job its thread takes for its own.
   std::mutex goBloomLock;
-  std::map<BloomKey, std::shared_ptr<Bloom>> goBloom;
+  std::map<i8, std::shared_ptr<Bloom>> goBloom;
+  i8 giBloomMade = 0;
   std::mutex goBloomPlanLock;
   std::map<i8, std::vector<STORE::BloomPlan>> goBloomPlan;      // by job
   std::atomic<i8> giBloomEpoch{1};
@@ -2906,19 +2908,20 @@ namespace {
   }
 
   // iCode: the number of the filter (bits 0-3), log2 of its bits (4-9), the
-  // keys past which it lets every row pass (10-): the generated code passes it
-  // (Stencil::vBloomPlans), so every node makes the same filter
+  // keys past which it lets every row pass (10-39), the mark of the statement
+  // (40-54): the generated code passes it (Stencil::vBloomPlans), so every
+  // node makes the same filter
   std::shared_ptr<Bloom> pBloomOf(i8 iJob, i8 iCode, bool bMake)
   {
     i8 iNo = iCode & 15;
     std::lock_guard<std::mutex> oGuard(goBloomLock);
-    auto it = goBloom.find(BloomKey{iJob, iNo});
+    auto it = goBloom.find(iCode);
     if (it != goBloom.end())
       return it->second;
     if (! bMake)
       return nullptr;
     i8 nBits = (i8) 1 << ((iCode >> 4) & 63);
-    i8 nMaxKeys = iCode >> 10;
+    i8 nMaxKeys = (iCode >> 10) & (((i8) 1 << 30) - 1);
     std::shared_ptr<Bloom> p = std::make_shared<Bloom>();
     u8 nWords = 1;
     while ((i8) nWords * 64 < nBits)
@@ -2928,9 +2931,22 @@ namespace {
       x.store(0, std::memory_order_relaxed);
     p->uMask = nWords - 1;
     p->nMaxKeys = nMaxKeys > 0 ? nMaxKeys : INT64_MAX;
-    goBloom[BloomKey{iJob, iNo}] = p;
+    p->iJob = iJob;
+    p->iMade = ++giBloomMade;
+    // a filter whose job ended under another number (its end frees the
+    // filters it made) goes when 16 newer ones are there
+    while (goBloom.size() >= 16) {
+      auto itOld = goBloom.begin();
+      for (auto i = goBloom.begin(); i != goBloom.end(); ++i)
+        if (i->second->iMade < itOld->second->iMade)
+          itOld = i;
+      vTrace("join filter %lld of job %lld dropped: 16 newer filters\n"_Stz, itOld->first & 15, itOld->second->iJob);
+      goBloom.erase(itOld);
+    }
+    goBloom[iCode] = p;
     giBloomEpoch++;
-    vTrace("join filter %lld of job %lld made: %lld words, at most %lld keys\n"_Stz, iNo, iJob, (i8) nWords, p->nMaxKeys);
+    vTrace("join filter %lld of job %lld made: %lld words, at most %lld keys, mark %lld\n"_Stz, iNo, iJob, (i8) nWords, p->nMaxKeys,
+           (iCode >> 40) & 0x7FFF);
     return p;
   }
 
@@ -2940,12 +2956,13 @@ namespace {
     return u ^ (u >> 29);
   }
 
-  // the filters of the job of this thread, by number (looked up again when a
-  // filter is made or freed). A test of a filter that was never made (its
-  // stages put no key in) lets the row pass: never fewer rows than without.
+  // the filters this thread tested or filled last, by number and code
+  // (looked up again when a filter is made or freed). A test of a filter that
+  // was never made (its stages put no key in) lets the row pass: never fewer
+  // rows than without.
   struct BloomCache {
-    i8 iJob = -1, iEpoch = -1;
-    bool abLoaded[8] = {};
+    i8 iEpoch = -1;
+    i8 aiCode[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
     std::shared_ptr<Bloom> ax[8];
   };
   thread_local BloomCache gxBloomCache;
@@ -2956,21 +2973,20 @@ namespace {
     if (iCode < 0 || iNo >= 8)
       return nullptr;
     BloomCache& c = gxBloomCache;
-    i8 iJob = iBloomJob();
     i8 iEpoch = giBloomEpoch.load(std::memory_order_relaxed);
-    if (c.iJob != iJob || c.iEpoch != iEpoch) {
-      for (int i = 0; i < 8; i++) { c.abLoaded[i] = false; c.ax[i].reset(); }
-      c.iJob = iJob;
+    if (c.iEpoch != iEpoch) {
+      for (int i = 0; i < 8; i++) { c.aiCode[i] = -1; c.ax[i].reset(); }
       c.iEpoch = iEpoch;
     }
-    if (! c.abLoaded[iNo] || (bMake && ! c.ax[iNo])) {
+    if (c.aiCode[iNo] != iCode || (bMake && ! c.ax[iNo])) {
+      i8 iJob = iBloomJob();
       c.ax[iNo] = pBloomOf(iJob, iCode, bMake);
-      c.abLoaded[iNo] = true;
+      c.aiCode[iNo] = iCode;
       c.iEpoch = giBloomEpoch.load(std::memory_order_relaxed);
-      // (which filter a thread's tests use: one line per thread and job)
+      // (which filter a thread's tests use: one line per thread and filter)
       if (! bMake || iTaskJobIfOther(iJob))
-        vTrace("join filter %lld of job %lld %s: %s, %lld keys so far (the thread's task's job: %lld)\n"_Stz, iNo, iJob,
-               bMake ? "filled"_Stz : "tested"_Stz,
+        vTrace("join filter %lld (mark %lld) %s by job %lld: %s, %lld keys so far (the thread's task's job: %lld)\n"_Stz,
+               iNo, (iCode >> 40) & 0x7FFF, bMake ? "filled"_Stz : "tested"_Stz, iJob,
                c.ax[iNo] ? "found"_Stz : "not made yet: every row passes"_Stz,
                c.ax[iNo] ? c.ax[iNo]->nKeys.load(std::memory_order_relaxed) : (i8) 0, iTaskJobIfOther(iJob));
     }
@@ -3000,9 +3016,13 @@ void STORE::vBloomFreeJob(i8 iJob)
   std::vector<i8> viNo;
   {
     std::lock_guard<std::mutex> oGuard(goBloomLock);
-    for (auto it = goBloom.lower_bound(BloomKey{iJob, INT64_MIN}); it != goBloom.end() && it->first.iJob == iJob; ) {
+    for (auto it = goBloom.begin(); it != goBloom.end(); ) {
+      if (it->second->iJob != iJob) {
+        ++it;
+        continue;
+      }
       vGone.push_back(it->second);
-      viNo.push_back(it->first.iNo);
+      viNo.push_back(it->first & 15);
       it = goBloom.erase(it);
     }
   }
