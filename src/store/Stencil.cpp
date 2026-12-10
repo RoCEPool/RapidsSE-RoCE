@@ -402,6 +402,16 @@ void Stencil::vBloomPlans(PipelineDef* pPipelineDef)
       Table* pL = pJoinL->m_pIndex_indexJoin->pTable();
       i8 nRowsT = nTableRows(pT), nRowsL = nTableRows(pL);
       // (job tag /join_bloom_any: any sizes, for tests on small tables)
+      // Not on a replicated table: its scan in the stages that fill the filter
+      // runs in one partition (scan once), and behind the stages of another
+      // filter (scan ... after the rows of) it never started and the query
+      // waited for ever (TPC-H Q08 with /join_bloom_any: region after orders).
+      // A replicated table is small: the join of it costs little anyway.
+      if (pT->bIsReplicated()) {
+        if (bTrace)
+          vTrace("join filter: not on %s, a replicated table\n"_Stz, pT->szTableNm());
+        continue;
+      }
       if (pL == pT || nRowsT <= 0 ||
           (! bAnySize && (nRowsL < 1000000 || nRowsL < 10 * nRowsT)))
         continue;
