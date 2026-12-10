@@ -768,6 +768,59 @@ bool Card_Deck::bRepartition_gbyAgg(CardIter* pCI)
   return bChanged;
 }
 
+/*----------------------------------------------------------------------------*/
+/* ORDER BY ... LIMIT n at the origin straight behind rows of the partitions: */
+/* each partition sorts its rows and keeps n first.                           */
+/*----------------------------------------------------------------------------*/
+// The planner gives a sort of partitioned rows three levels (partitions,
+// nodes, origin, each sorting and keeping n: TPC-H Q02). A sort behind a
+// GROUP BY whose groups end at the origin got one, at the origin. When
+// bLocalise_gbyAgg or bRepartition_gbyAgg take the merges away, the groups
+// are final in the partitions and come to that one sort: TPC-H Q10 at SF100
+// on two nodes sorted 3.9 million groups at the origin in one thread (9.8 s)
+// to keep 20. Here a copy of the sort and of the limit runs in the
+// partitions in front of them: the origin sorts 20 per partition. DuckDB
+// does the same with its parallel top-N (each thread keeps n, then merge).
+// Ties at the n-th row may keep another of the tied rows, as any top-n may.
+// Optimisation name: topn_partitions.
+bool Card_Deck::bTopN_toPartitions(void)
+{
+  _precondition_(_ADDRESS_,_MAGIC_,CN_CARD,_FOOTER_);
+
+  if (AM::PTNMAP::nPtnsInGrid() <= 1)
+    return false;
+
+  bool bTrace = AM::JOB::bHasTag(C_OPTIMISER_TRACE);
+  bool bChanged = false;
+  i8 i_prev = C_UNKNOWN;
+  for (i8 i_Main = 0; i_Main < nChildCards(); i_Main++) {
+    Card* p_main = pGetChild(i_Main);
+    if (! p_main->bIsOp())
+      continue;
+    i8 i_before = i_prev;
+    i_prev = i_Main;
+    if (CK_o_SORT != p_main->eCard() || AL_ORIGIN != eLevelOf(p_main) || C_UNKNOWN == i_before ||
+        AL_PARTITION != eLevelOf(pGetChild(i_before)))
+      continue;
+    i8 i_limit = iNextOp(this, i_Main);
+    Card* p_limit = C_UNKNOWN == i_limit ? nullptr : pGetChild(i_limit);
+    if (! p_limit || CK_o_LIMIT != p_limit->eCard() || AL_ORIGIN != eLevelOf(p_limit))
+      continue;
+    Card* p_sortPtn  = p_main->pDupCardRecursive();
+    Card* p_limitPtn = p_limit->pDupCardRecursive();
+    p_sortPtn->pSub_level()->pSymbol()->Y_vSet(P_Level, AL_PARTITION);
+    p_limitPtn->pSub_level()->pSymbol()->Y_vSet(P_Level, AL_PARTITION);
+    vInsertChildBefore(p_sortPtn, p_main);
+    vInsertChildBefore(p_limitPtn, p_main);
+    if (bTrace) vTrace("topn_partitions: sort %lld: each partition sorts and keeps %s first\n"_Stz,
+                       i_Main, p_limit->szFacet(SF_INT_LIT));
+    i_Main += 2;
+    i_prev = i_Main;
+    bChanged = true;
+  }
+  return bChanged;
+}
+
 // the place + 1 of the key a GROUP BY is hash cast on (bRepartition_gbyAgg), else 0
 i8 Card_Deck::iRepartKey(Card* p_OP)
 {

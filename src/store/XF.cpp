@@ -143,7 +143,7 @@ void XF::vXF(CardIter* pCI)
 //   scan_to_indexscan, cut_sort, early_projection, reduce_gbyagg_key,
 //   static_calc, max_to_top, aggreg_to_sort_ordagg, sortdesc_limit_to_top,
 //   sort_limit_all_levels, early_filter, late_projection, duplicate_filter,
-//   local_gbyagg
+//   local_gbyagg, repart_gbyagg, topn_partitions
 // and, outside phase 3: join_rows (join ordering by estimated rows and the
 // index join on the index with the fewest rows per key: Card_StreamPer,
 // Card_IndexList), join_dp (Card_StreamSet.cpp), corr_semijoin (SQL compiler,
@@ -300,6 +300,13 @@ void XF::vTransform(void)
       m_pCI->E.p_deck->bLocalise_gbyAgg(m_pCI);
       m_pCI->vEndTransform(__LINE__);
     }
+  }
+  // an ORDER BY ... LIMIT at the origin behind final groups of the
+  // partitions: sort and keep the first rows in each partition first
+  if (! bOptimisationOff("topn_partitions")) {
+    m_pCI->vTransform(__FILE__, __func__, XF_OPTIMISE_LOCAL_GBYAGG);
+    m_pCI->E.p_deck->bTopN_toPartitions();      // Card_Deck.cpp
+    m_pCI->vEndTransform(__LINE__);
   }
   // (always: it clears the marks of the statement before)
   m_pCI->vTransform(__FILE__, __func__, XF_OPTIMISE_LOCAL_GBYAGG);
