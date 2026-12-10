@@ -66,6 +66,23 @@ Card_Deck::~Card_Deck(void) noexcept(false)
 /*----------------------------------------------------------------------------*/
 /* add next casts                                                             */
 /*----------------------------------------------------------------------------*/
+// the column a GROUP BY emits for its key i_Key (by name) becomes a key of the stream
+void Card_Deck::vAddEmittedKey(CardIter* pCI, Card_StreamPtn* p_streamPtn, Card_OP* p_OP, i8 i_Key)
+{
+  _static_
+
+  Card_Emit* p_emit = p_OP->pSub_emit();
+  for (i8 i = 0; p_emit && i < p_emit->nChildCards(); i++) {
+    Card* p_child = p_emit->pGetChild(i);
+    if (CK_EXPR != p_child->eCard() || 1 != p_child->nChildCards() ||
+        ! p_child->pSymbol()->bHasFacet(SF_NMD_COL))
+      continue;
+    Symbol* pSymTerm = _pCard_Expr(p_child)->pGet_Symbol(0);
+    if (pSymTerm && pSymTerm->bHasFacet(SF_KEY_COL) && pSymTerm->iTo_ordinal(SF_KEY_COL) == i_Key + 1)
+      pCI->vAppendNewChild(p_streamPtn, CK_p_STREAMKEY, p_child->pSymbol());
+  }
+}
+
 void Card_Deck::vAddStageCasts(CardIter* pCI)
 {
   _precondition_(_ADDRESS_,_MAGIC_,CN_CARD,_FOOTER_);
@@ -83,6 +100,7 @@ void Card_Deck::vAddStageCasts(CardIter* pCI)
 
   pCI->vBeginEach();
   while (pCI->bEachOp()) {
+    bool bKeysOfThis = false;   // this GROUP BY made keys of the stream by name
 
     if (CK_o_INDEXJOIN == pCI->E.e_Op ||
         CK_o_INDEXSCAN == pCI->E.e_Op ||
@@ -135,18 +153,31 @@ void Card_Deck::vAddStageCasts(CardIter* pCI)
       // and the column the GROUP BY emits for that key, by its name (a join on
       // it behind the GROUP BY, as on eagg_k0 of the eager aggregation, finds
       // its rows in their partition)
-      if (Card_Emit* p_emit = pCI->E.p_Op->pSub_emit())
-        for (i8 i = 0; i < p_emit->nChildCards(); i++) {
-          Card* p_child = p_emit->pGetChild(i);
-          if (CK_EXPR != p_child->eCard() || 1 != p_child->nChildCards() ||
-              ! p_child->pSymbol()->bHasFacet(SF_NMD_COL))
-            continue;
-          Symbol* pSymTerm = _pCard_Expr(p_child)->pGet_Symbol(0);
-          if (pSymTerm && pSymTerm->bHasFacet(SF_KEY_COL) && pSymTerm->iTo_ordinal(SF_KEY_COL) == i_Key + 1)
-            pCI->vAppendNewChild(p_streamPtn, CK_p_STREAMKEY, p_child->pSymbol());
-        }
+      vAddEmittedKey(pCI, p_streamPtn, pCI->E.p_Op, i_Key);
+      bKeysOfThis = true;
       p_project_prior  = nullptr;
       p_cast_prior     = nullptr;
+    }
+    else if (CK_o_GBYAGG == pCI->E.e_Op && pCI->E.p_Op->pSub_level() && AL_PARTITION == (eAL) pCI->E.p_Op->pSub_level()->pSymbol()->Y_iGet(P_Level) &&
+             ! AM::JOB::bHasTag("<optimiser_off_repart_gbyagg>"_Stz) &&
+             ! AM::JOB::bHasTag("<optimiser_off_all>"_Stz)) {
+      // A GROUP BY of the partitions on a key the stream is partitioned on (its
+      // groups are final there): the column it emits for that key keeps the
+      // partitioning, by its name. TPC-H Q02 groups the parts it keeps by
+      // p_partkey (the DISTINCT of a decorrelated subquery) and joins partsupp
+      // on that column: it was broadcast to every partition, each finding the
+      // 1/48 of the keys it holds.
+      Card_Key* p_key = pCI->E.p_Op->pSub_key();
+      for (i8 i = 0; p_key && i < p_key->nChildCards(); i++) {
+        if (CK_EXPR != p_key->pGetChild(i)->eCard())
+          continue;
+        Card_Expr* p_expr = _pCard_Expr(p_key->pGetChild(i));
+        Symbol* pSym = 1 == p_expr->nChildCards() ? p_expr->pGet_Symbol(0) : nullptr;
+        if (pSym && pSym->bHasFacet(SF_TBL_COL) && p_streamPtn->bHasSymbolRecursive(CK_p_STREAMKEY, pSym)) {
+          vAddEmittedKey(pCI, p_streamPtn, pCI->E.p_Op, i);
+          bKeysOfThis = true;
+        }
+      }
     }
     else if (CK_o_PROJECT == pCI->E.e_Op) {
       p_project_prior  = pCI->E.p_project;
@@ -166,6 +197,23 @@ void Card_Deck::vAddStageCasts(CardIter* pCI)
       if (AL_NODE == e_level || AL_ORIGIN == e_level)
         p_streamPtn->vDeleteAllChildren();
     }
+
+    // A key of the stream by the name of a column a GROUP BY emits holds for
+    // the operator right behind the GROUP BY only: another one may emit
+    // another column by that name (COL0).
+    eCK e_this = pCI->E.e_Op;
+    if (CK_o_PROJECT == e_this || CK_o_INDEXJOIN == e_this || CK_o_INDEXSCAN == e_this ||
+        CK_o_KEYEXISTS == e_this || CK_o_KEYNOTEXISTS == e_this || CK_o_CROSSJOIN == e_this ||
+        CK_o_SCAN == e_this || CK_o_AGGREG == e_this || CK_o_ORDAGG == e_this ||
+        (CK_o_GBYAGG == e_this && ! bKeysOfThis))
+      for (i8 i = p_streamPtn->nChildCards() - 1; i >= 0; i--) {
+        Symbol* pSymKey = p_streamPtn->pGetChild(i)->pSymbol();
+        if (pSymKey && pSymKey->bHasFacet(SF_NMD_COL) && ! pSymKey->bHasFacet(SF_TBL_COL)) {
+          Card* p_k = p_streamPtn->pGetChild(i);
+          p_streamPtn->vRemoveChild(p_k);
+          delete p_k;
+        }
+      }
 
     // -- -- -- -- --
     if (pCI->E.p_Op->pSub_emit())
@@ -630,6 +678,8 @@ bool Card_Deck::bRepartition_gbyAgg(CardIter* pCI)
 {
   _precondition_(_ADDRESS_,_MAGIC_,CN_CARD,_FOOTER_);
 
+  bool bTrace = AM::JOB::bHasTag(C_OPTIMISER_TRACE);
+
   if (AM::PTNMAP::nPtnsInGrid() <= 1)
     return false;
 
@@ -649,32 +699,52 @@ bool Card_Deck::bRepartition_gbyAgg(CardIter* pCI)
     Card_OP* p_origin = (Card_OP*) pGetChild(i_origin);
     if (CK_o_GBYAGG != p_node->eCard()   || AL_NODE   != eLevelOf(p_node) ||
         CK_o_GBYAGG != p_origin->eCard() || AL_ORIGIN != eLevelOf(p_origin) ||
-        ! bMergesGroupsOf(p_node, p_OP) || ! bMergesGroupsOf(p_origin, p_OP))
+        ! bMergesGroupsOf(p_node, p_OP) || ! bMergesGroupsOf(p_origin, p_OP)) {
+      if (bTrace) vTrace("repart_gbyagg: GROUP BY %lld: not followed by its node and origin merges\n"_Stz, i_Main);
       continue;
+    }
 
     // the ORDER BY relies on the key order of the origin's merge (its sort was cut)
-    if (p_origin->pSub_level()->pSymbol()->Y_bHas(P_OrderKept))
+    if (p_origin->pSub_level()->pSymbol()->Y_bHas(P_OrderKept)) {
+      if (bTrace) vTrace("repart_gbyagg: GROUP BY %lld: the ORDER BY relies on the order of its merge\n"_Stz, i_Main);
       continue;
+    }
 
     // Only rows straight from the scans and joins: behind another GROUP BY or
     // a semi or anti join (IN, EXISTS) they are few, and the stage of the hash
     // cast costs more than the merges it saves (TPC-H Q18 at SF2 on two
     // nodes: 117 groups of the orders kept by the IN, 186 -> 236 ms).
+    // A GROUP BY of the partitions whose groups are final there and that no
+    // HAVING or filter cuts down (the DISTINCT of the keys a decorrelated
+    // subquery joins on, TPC-H Q02) leaves the rows as many: it does not count.
     bool bStraight = true;
     for (i8 j = 0; j < i_Main && bStraight; j++) {
       Card* p_c = pGetChild(j);
       eCK e_c = p_c->bIsOp() ? p_c->eCard() : CK_NONE;
+      if (CK_o_GBYAGG == e_c && AL_PARTITION == eLevelOf(p_c)) {
+        i8 j_n = iNextOp(this, j);
+        Card* p_n = C_UNKNOWN == j_n ? nullptr : pGetChild(j_n);
+        eCK e_n = p_n ? p_n->eCard() : CK_NONE;
+        bool bFinal = ! (p_n && CK_o_GBYAGG == e_n && AL_PARTITION != eLevelOf(p_n));
+        if (bFinal && CK_o_HAVING != e_n && CK_o_FILTER != e_n && CK_o_WHERE != e_n)
+          continue;
+      }
       if (CK_o_GBYAGG == e_c || CK_o_AGGREG == e_c || CK_o_ORDAGG == e_c ||
           CK_o_KEYEXISTS == e_c || CK_o_KEYNOTEXISTS == e_c ||
           CK_o_LIMIT == e_c || CK_o_TOP == e_c)
         bStraight = false;
     }
-    if (! bStraight && ! AM::JOB::bHasTag("<repart_gbyagg_any>"_Stz))
+    if (! bStraight && ! AM::JOB::bHasTag("<repart_gbyagg_any>"_Stz)) {
+      if (bTrace) vTrace("repart_gbyagg: GROUP BY %lld: behind a GROUP BY or a semi join\n"_Stz, i_Main);
       continue;
+    }
 
     i8 i_Key = -1;
-    if (! pRepartKey(pCI, p_OP, i_Main, i_Key))
+    if (! pRepartKey(pCI, p_OP, i_Main, i_Key)) {
+      if (bTrace) vTrace("repart_gbyagg: GROUP BY %lld: no integer key column with many values in the arriving row\n"_Stz, i_Main);
       continue;
+    }
+    if (bTrace) vTrace("repart_gbyagg: GROUP BY %lld: hash cast on key %lld\n"_Stz, i_Main, i_Key + 1);
 
     vRemoveChild(p_origin);
     delete p_origin;
@@ -822,11 +892,26 @@ eXK Card_Deck::eAddStageCast_toPrev_cast(CardIter*        pCI,
       ! AM::JOB::bHasTag("<optimiser_off_repart_gbyagg>"_Stz) && ! AM::JOB::bHasTag("<optimiser_off_all>"_Stz)) {
     Card_Term* p_term_other = p_bound_join->pGet_IfNot_idxCol();
     Symbol* pSymOther = p_term_other ? p_term_other->pSymbol() : nullptr;
+    // the name of the arriving column: its own, or (renamed on the way, as the
+    // key of a decorrelated subquery, _CRLKEY_Q2_ for COL0) the name of the
+    // column at its place in the row in front
+    Stz* szOther = pSymOther && pSymOther->bHasFacet(SF_NMD_COL) ? pSymOther->szFacet(SF_NMD_COL) : nullptr;
+    Stz* szAtPlace = nullptr;
+    if (pSymOther && pSymOther->bHasFacet(SF_EXP_COL) && p_emitted_prev) {
+      i8 iPlace = pSymOther->iTo_ordinal(SF_EXP_COL);
+      if (iPlace >= 1 && iPlace <= p_emitted_prev->nChildCards()) {
+        Symbol* pSymAt = p_emitted_prev->pGetChild(iPlace - 1)->pSymbol();
+        if (pSymAt && pSymAt->bHasFacet(SF_NMD_COL))
+          szAtPlace = pSymAt->szFacet(SF_NMD_COL);
+      }
+    }
     bool bKey = false;
-    for (i8 i = 0; pSymOther && pSymOther->bHasFacet(SF_NMD_COL) && ! bKey && i < p_streamPtn->nChildCards(); i++) {
+    for (i8 i = 0; (szOther || szAtPlace) && ! bKey && i < p_streamPtn->nChildCards(); i++) {
       Symbol* pSymKey = p_streamPtn->pGetChild(i)->pSymbol();
-      bKey = CK_p_STREAMKEY == p_streamPtn->pGetChild(i)->eCard() && pSymKey->bHasFacet(SF_NMD_COL) &&
-             pSymKey->szFacet(SF_NMD_COL)->bSame(pSymOther->szFacet(SF_NMD_COL));
+      if (CK_p_STREAMKEY != p_streamPtn->pGetChild(i)->eCard() || ! pSymKey->bHasFacet(SF_NMD_COL))
+        continue;
+      Stz* szKey = pSymKey->szFacet(SF_NMD_COL);
+      bKey = (szOther && szKey->bSame(szOther)) || (szAtPlace && szKey->bSame(szAtPlace));
     }
     if (bKey) {
       p_streamPtn->vDeleteAllChildren();
