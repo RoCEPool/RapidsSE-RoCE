@@ -71,7 +71,8 @@ jobs:
       QTIMEOUT: '900'
       NODE_ADDRS: '10.77.0.1,10.77.0.2'
       NODE2_DIR: /mnt/node2
-      BASE_REF: main          # the comparison of two builds the AWS run makes, here too
+      BASE_REF: 'tags:repart_gbyagg,join_bloom@08,09+09:3'   # (diagnostic branch)
+      TAG_EXTRA: /join_bloom_any
       REPO_REF: pr            # (only the name in the report: the checkout is used as it is)
       TPCH_TIMED_RUNS: '2'
     steps:
