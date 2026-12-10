@@ -2912,6 +2912,7 @@ namespace {
     p->nMaxKeys = nMaxKeys > 0 ? nMaxKeys : INT64_MAX;
     goBloom[BloomKey{iJob, iNo}] = p;
     giBloomEpoch++;
+    vTrace("join filter %lld of job %lld made: %lld words, at most %lld keys\n"_Stz, iNo, iJob, (i8) nWords, p->nMaxKeys);
     return p;
   }
 
@@ -2948,6 +2949,11 @@ namespace {
       c.ax[iNo] = pBloomOf(iJob, iCode, bMake);
       c.abLoaded[iNo] = true;
       c.iEpoch = giBloomEpoch.load(std::memory_order_relaxed);
+      // (which filter a thread's tests use: one line per thread and job)
+      if (! bMake)
+        vTrace("join filter %lld of job %lld tested: %s, %lld keys so far\n"_Stz, iNo, iJob,
+               c.ax[iNo] ? "found"_Stz : "not made yet: every row passes"_Stz,
+               c.ax[iNo] ? c.ax[iNo]->nKeys.load(std::memory_order_relaxed) : (i8) 0);
     }
     return c.ax[iNo].get();
   }
