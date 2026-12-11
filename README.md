@@ -1,7 +1,7 @@
 # RapidsSE-RoCE
 
 Continued development of **RapidsSE, the Rapids Storage Engine**, with distributed storage
-as its high-speed.
+as its high-speed foundation.
 
 
 - **Origin.** This repository starts from the full history of upstream RapidsSE
