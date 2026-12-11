@@ -1,8 +1,8 @@
 # RapidsSE-RoCE
 
-Continued development of **RapidsSE, the Rapids Storage Engine**, with
-[RoCEPool](https://github.com/RoCEPool/rocepool-fs) as its high-speed
-distributed storage.
+Continued development of **RapidsSE, the Rapids Storage Engine**, with distributed storage
+as its high-speed.
+
 
 - **Origin.** This repository starts from the full history of upstream RapidsSE
   (Copyright (C) 2026 Boray Data), taken from the unmodified mirror
