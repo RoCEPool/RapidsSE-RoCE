@@ -27,25 +27,71 @@ def log_lines():
             for i in range(se.NODES)]
 
 
+def new_log_lines(n0, pattern):
+    """The lines of each node's log written since the counts n0 (log_lines()) that match the
+    grep pattern, every node's in one list. When a log was started anew (se.log -> se_0.log)
+    the end of the old one is read too."""
+    n1 = log_lines()
+    out = []
+    for i in range(se.NODES):
+        d = se.node_dir(i)
+        if n1[i] >= n0[i]:
+            cmd = 'tail -n +%d %s/se.log 2>/dev/null' % (n0[i] + 1, d)
+        else:
+            cmd = '(tail -n +%d %s/se_0.log 2>/dev/null; cat %s/se.log 2>/dev/null)' % (n0[i] + 1, d, d)
+        text = se.on_node(i, cmd + ' | grep -a -E %s' % shlex_quote(pattern), capture_output=True).stdout
+        out += text.splitlines()
+    return out
+
+
+def shlex_quote(s):
+    import shlex
+    return shlex.quote(s)
+
+
+def stages_of(lines):
+    """Per stage, from the "stageTime" lines of one run (every partition of every node):
+    [handler ms summed over the partitions, rows, the most ms of one partition, when the stage
+    started and ended (ms from the start of the first stage: the first call of any partition,
+    the end of the last call of any partition)]."""
+    st = {}
+    for l in lines:
+        m = re.search(r'stageTime (\S+) (\d+) us calls (\d+) rows (\d+)(?: first (\d+) last (\d+))?', l)
+        if not m:
+            continue
+        us = int(m.group(2))
+        d = st.setdefault(m.group(1), [0.0, 0, 0.0, None, None])
+        d[0] += us / 1000.0
+        d[1] += int(m.group(4))
+        d[2] = max(d[2], us / 1000.0)
+        if m.group(5):
+            f, e = int(m.group(5)), int(m.group(6))
+            d[3] = f if d[3] is None else min(d[3], f)
+            d[4] = e if d[4] is None else max(d[4], e)
+    t0 = min((v[3] for v in st.values() if v[3] is not None), default=None)
+    out = {}
+    for k, v in sorted(st.items()):
+        span = [round((v[3] - t0) / 1000.0, 1), round((v[4] - t0) / 1000.0, 1)] if t0 is not None and v[3] is not None else [None, None]
+        out[k] = [round(v[0], 1), v[1], round(v[2], 1)] + span
+    return out
+
+
+def run_with_stages(stmt, timeout, tags='', pattern=None):
+    """One run with /stageTimes (and tags): (rc, text, seconds, stages, the log lines matching
+    pattern, of every node)."""
+    n0 = log_lines()
+    rc, text, dt = se.shell('/stageTimes\n' + tags + stmt + ';', timeout)
+    time.sleep(1)
+    pat = 'stageTime ' + ('|' + pattern if pattern else '')
+    lines = new_log_lines(n0, pat)
+    return rc, text, dt, stages_of(lines), [l for l in lines if 'stageTime ' not in l]
+
+
 def stage_times(stmt, timeout):
     """One more run with the job tag /stageTimes: per stage, the handler time summed over the
-    partitions of both nodes (ms) and the rows it handled. Read from the engine logs."""
-    n0 = log_lines()
-    se.shell('/stageTimes\n' + stmt + ';', timeout)
-    time.sleep(1)
-    n1 = log_lines()
-    st = {}
-    for i in range(se.NODES):
-        start = n0[i] + 1 if n1[i] >= n0[i] else 1          # (the log rotated: all of the new one)
-        text = se.on_node(i, 'tail -n +%d %s/se.log 2>/dev/null | grep -a "stageTime "' % (start, se.node_dir(i)),
-                          capture_output=True).stdout
-        for l in text.splitlines():
-            m = re.search(r'stageTime (\S+) (\d+) us calls (\d+) rows (\d+)', l)
-            if m:
-                d = st.setdefault(m.group(1), [0.0, 0])
-                d[0] += int(m.group(2)) / 1000.0
-                d[1] += int(m.group(4))
-    return {k: [round(v[0], 1), v[1]] for k, v in sorted(st.items())}
+    partitions of both nodes (ms), the rows it handled, the most of one partition (ms), and
+    when it started and ended (ms from the first stage's start). Read from the engine logs."""
+    return run_with_stages(stmt, timeout)[3]
 
 
 def run_tree(name, tree, tree2, data_dir, out, timeout):

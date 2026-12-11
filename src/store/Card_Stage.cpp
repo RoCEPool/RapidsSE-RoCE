@@ -13,6 +13,7 @@
 #include "SawOpCards.hpp"
 
 #include "CardUsage.hpp"
+#include "Card_Deck.hpp"
 
 /*----------------------------------------------------------------------------*/
 /*-- LifeCycle ---------------------------------------------------------------*/
@@ -128,6 +129,22 @@ void Card_Stage::vReinstate_stages_v0(CardIter* pCI)
         bSawProjectOp = true;
       else
         bSawProjectOp = false;
+      continue;
+    }
+
+    // A GROUP BY whose rows are hash cast on its key (Card_Deck::bRepartition_gbyAgg)
+    // starts a stage: the hash and the cast end the stage in front of it.
+    if (CK_o_GBYAGG == e_main && Card_Deck::iRepartKey(p_main) > 0 &&
+        CK_o_STAGE != pCI->E.p_deck->pGetChild(i_Main - 1)->eCard()) {
+      vAddNext(pCI, p_main, i_Main,""_Stz);
+      vAddStage(pCI, p_main, i_Main, e_level_running,nStages);
+      bScanStage = false;
+      bJoinStage = false;
+      bSawAggOp = true;
+      bSawFilterOp = false;
+      bSawIndexJoinOp = false;
+      bSawProjectOp = false;
+      bSawSortOp = false;
       continue;
     }
 

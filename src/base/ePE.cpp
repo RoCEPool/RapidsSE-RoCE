@@ -38,6 +38,8 @@ Stz* aPE[PE_ENUMS]
   /*   */ "PE_XMT"_Stz,
   /*   */ "PE_XSC"_Stz,
   /*   */ "PE_XYR"_Stz,
+  /*   */ "PE_BLH"_Stz,
+  /*   */ "PE_BLA"_Stz,
 //  /*   */ "PE_ENUMS"_Stz
 };
 

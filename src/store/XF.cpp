@@ -3,6 +3,7 @@
 /*============================================================================*/
 
 #include "XF.hpp"
+#include "StatementCache.hpp"
 
 #include "Board.hpp"
 #include "CardIter.hpp"
@@ -103,7 +104,8 @@ void XF::vXF(CardIter* pCI)
 	try {
 		pXF = new XF(pCI);
 
-		if (!AM::JOB::bHasTag(C_OPTIMISE_PASSTHRU)) {
+		// (the stages in front of a query that build join filters are run as written: Steps_Optimiser.cpp)
+		if (!AM::JOB::bHasTag(C_OPTIMISE_PASSTHRU) && !STORE::rbPreStagesNested()) {
 			pXF->vTransform();
 		} else {
 			pXF->vTransform_passThru();
@@ -141,7 +143,7 @@ void XF::vXF(CardIter* pCI)
 //   scan_to_indexscan, cut_sort, early_projection, reduce_gbyagg_key,
 //   static_calc, max_to_top, aggreg_to_sort_ordagg, sortdesc_limit_to_top,
 //   sort_limit_all_levels, early_filter, late_projection, duplicate_filter,
-//   local_gbyagg
+//   local_gbyagg, repart_gbyagg, topn_partitions
 // and, outside phase 3: join_rows (join ordering by estimated rows and the
 // index join on the index with the fewest rows per key: Card_StreamPer,
 // Card_IndexList), join_dp (Card_StreamSet.cpp), corr_semijoin (SQL compiler,
@@ -173,6 +175,8 @@ void XF::vTransform(void)
 
   m_pCI->m_pBench->vPhase(m_pCI,OH_PROLOG);                        //
   Card_OP::st_sNullPasses.clear();
+  if (std::vector<STORE::BloomPlan>* pvPlan = STORE::pBloomPlans(false))
+    pvPlan->clear();
                                                    //
   if (AM::JOB::bHasTag(C_OPTIMISER_TRACE)) {
     m_pCI->m_pBench->vDump(__func__);
@@ -280,6 +284,28 @@ void XF::vTransform(void)
   if (! bOptimisationOff("local_gbyagg")) {
     m_pCI->vTransform(__FILE__, __func__, XF_OPTIMISE_LOCAL_GBYAGG);
     m_pCI->E.p_deck->bLocalise_gbyAgg(m_pCI);   // Card_Deck.cpp
+    m_pCI->vEndTransform(__LINE__);
+  }
+  // a GROUP BY not partitioned on its keys: hash cast on one, then local
+  // (Card_Deck.cpp); one at a time, each followed by the local check of the
+  // GROUP BYs behind it
+  if (! bOptimisationOff("repart_gbyagg") && ! bOptimisationOff("local_gbyagg")) {
+    for (int k = 0; k < 8; k++) {
+      m_pCI->vTransform(__FILE__, __func__, XF_OPTIMISE_LOCAL_GBYAGG);
+      bool bRepart = m_pCI->E.p_deck->bRepartition_gbyAgg(m_pCI);
+      m_pCI->vEndTransform(__LINE__);
+      if (! bRepart)
+        break;
+      m_pCI->vTransform(__FILE__, __func__, XF_OPTIMISE_LOCAL_GBYAGG);
+      m_pCI->E.p_deck->bLocalise_gbyAgg(m_pCI);
+      m_pCI->vEndTransform(__LINE__);
+    }
+  }
+  // an ORDER BY ... LIMIT at the origin behind final groups of the
+  // partitions: sort and keep the first rows in each partition first
+  if (! bOptimisationOff("topn_partitions")) {
+    m_pCI->vTransform(__FILE__, __func__, XF_OPTIMISE_LOCAL_GBYAGG);
+    m_pCI->E.p_deck->bTopN_toPartitions();      // Card_Deck.cpp
     m_pCI->vEndTransform(__LINE__);
   }
   // (always: it clears the marks of the statement before)

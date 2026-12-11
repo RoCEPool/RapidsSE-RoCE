@@ -1,0 +1,176 @@
+/*----------------------------------------------------------------------------*/
+/* repartGbyAgg.test -- a GROUP BY hash cast on its key, then grouped there   */
+/*----------------------------------------------------------------------------*/
+
+// A GROUP BY whose stream is not partitioned on a column it groups by is
+// grouped in each partition and merged per node and at the origin. The
+// run-time optimiser now sends its rows to the partition of the hash of an
+// integer key column instead (a hash cast in front of it) and drops the
+// merges: the groups of each partition are final (Card_Deck.cpp,
+// bRepartition_gbyAgg; TPC-H Q10 at SF100 merged 3.8 million groups at the
+// origin and broadcast them to the join of customer). A join on that key
+// behind it finds its rows in their partition (eager aggregation of Q10:
+// eagg_k0 joined to c_custkey), and a GROUP BY behind that on the joined
+// table's partition column is local too.
+// These check that no group is lost or counted twice: a group by on a column
+// that is not the partition column with ORDER BY and LIMIT, with HAVING, all
+// the groups counted, and TPC-H Q10's shape (eager aggregation), with and
+// without the optimisation (/optimiser_off_repart_gbyagg).
+// The expected rows were computed from DATA/TPCH (lineitem10k.csv,
+// orders_10k.csv, customer_10k.csv, nation.tbl) with a Python script, exact
+// decimals, independently of RapidsSE.
+
+create table ${testName2}_lineitem (
+  L_ORDERKEY      INTEGER       NOT NULL,
+  L_PARTKEY       INTEGER       NOT NULL,
+  L_SUPPKEY       INTEGER       NOT NULL,
+  L_LINENUMBER    INTEGER       NOT NULL,
+  L_QUANTITY      DECIMAL(15,2) NOT NULL,
+  L_EXTENDEDPRICE DECIMAL(15,2) NOT NULL,
+  L_DISCOUNT      DECIMAL(15,2) NOT NULL,
+  L_TAX           DECIMAL(15,2) NOT NULL,
+  L_RETURNFLAG    CHAR(1)       NOT NULL,
+  L_LINESTATUS    CHAR(1)       NOT NULL,
+  L_SHIPDATE      DATE          NOT NULL,
+  L_COMMITDATE    DATE          NOT NULL,
+  L_RECEIPTDATE   DATE          NOT NULL,
+  L_SHIPINSTRUCT  CHAR(25)      NOT NULL,
+  L_SHIPMODE      CHAR(10)      NOT NULL,
+  L_COMMENT       VARCHAR(44)   NOT NULL
+);
+success
+create index ${testName2}_IxL_ORDERKEY on ${testName2}_lineitem (L_ORDERKEY);
+affected: 0
+create index ${testName2}_IxL_SUPPKEY on ${testName2}_lineitem (L_SUPPKEY);
+affected: 0
+load ${testName2}_lineitem "../DATA/TPCH/lineitem10k.csv";
+success
+
+create table ${testName2}_orders (
+  O_ORDERKEY      INTEGER       NOT NULL,
+  O_CUSTKEY       INTEGER       NOT NULL,
+  O_ORDERSTATUS   CHAR(1)       NOT NULL,
+  O_TOTALPRICE    DECIMAL(15,2) NOT NULL,
+  O_ORDERDATE     DATE          NOT NULL,
+  O_ORDERPRIORITY CHAR(15)      NOT NULL,
+  O_CLERK         CHAR(15)      NOT NULL,
+  O_SHIPPRIORITY  INTEGER       NOT NULL,
+  O_COMMENT       VARCHAR(79)   NOT NULL
+) partition by (O_CUSTKEY);
+success
+create index ${testName2}_IxO_ORDERKEY on ${testName2}_orders (O_ORDERKEY);
+affected: 0
+create index ${testName2}_IxO_CUSTKEY on ${testName2}_orders (O_CUSTKEY);
+affected: 0
+load ${testName2}_orders "../DATA/TPCH/orders_10k.csv";
+success
+
+create table ${testName2}_customer (
+  C_CUSTKEY    INTEGER       NOT NULL,
+  C_NAME       VARCHAR(25)   NOT NULL,
+  C_ADDRESS    VARCHAR(40)   NOT NULL,
+  C_NATIONKEY  INTEGER       NOT NULL,
+  C_PHONE      CHAR(15)      NOT NULL,
+  C_ACCTBAL    DECIMAL(15,2) NOT NULL,
+  C_MKTSEGMENT CHAR(10)      NOT NULL,
+  C_COMMENT    VARCHAR(117)  NOT NULL
+);
+success
+create index ${testName2}_IxC_CUSTKEY on ${testName2}_customer (C_CUSTKEY);
+affected: 0
+create index ${testName2}_IxC_NATIONKEY on ${testName2}_customer (C_NATIONKEY);
+affected: 0
+load ${testName2}_customer "../DATA/TPCH/customer_10k.csv";
+success
+
+create table ${testName2}_nation (
+  N_NATIONKEY  INTEGER      NOT NULL,
+  N_NAME       CHAR(25)     NOT NULL,
+  N_REGIONKEY  INTEGER      NOT NULL,
+  N_COMMENT    VARCHAR(152)
+);
+success
+create index ${testName2}_IxN_NATIONKEY on ${testName2}_nation (N_NATIONKEY);
+affected: 0
+create index ${testName2}_IxN_REGIONKEY on ${testName2}_nation (N_REGIONKEY);
+affected: 0
+load ${testName2}_nation "../DATA/TPCH/nation.tbl" <field_delimiter> = "|";
+success
+
+
+// not the partition column (l_orderkey): ORDER BY and LIMIT behind it
+select l_suppkey, count(*), sum(l_quantity) from ${testName2}_lineitem
+ group by l_suppkey order by 3 desc, 1 limit 5;
+ordered rows:
+  (100, 5, 205.00)
+  (6202, 5, 190.00)
+  (1814, 5, 180.00)
+  (9871, 5, 174.00)
+  (8938, 4, 173.00)
+
+// with HAVING
+select l_suppkey, count(*), sum(l_quantity) from ${testName2}_lineitem
+ group by l_suppkey having count(*) >= 6 order by l_suppkey;
+ordered rows:
+  (2283, 6, 145.00)
+  (3189, 6, 171.00)
+  (5532, 6, 157.00)
+  (6104, 8, 154.00)
+
+// every group once
+select count(*), sum(c), sum(q) from
+  (select l_suppkey, count(*) as c, sum(l_quantity) as q from ${testName2}_lineitem group by l_suppkey) t;
+rows: (6379, 10000, 255920.00)
+
+// TPC-H Q10's shape: the eager aggregation groups lineitem by o_custkey and joins customer
+select c_custkey, c_name, sum(l_extendedprice * (1 - l_discount)) as revenue, n_name
+  from ${testName2}_customer, ${testName2}_orders, ${testName2}_lineitem, ${testName2}_nation
+ where c_custkey = o_custkey and l_orderkey = o_orderkey
+   and o_orderdate >= date '1993-10-01' and o_orderdate < date '1994-01-01'
+   and l_returnflag = 'R' and c_nationkey = n_nationkey
+ group by c_custkey, c_name, n_name order by revenue desc, c_custkey limit 5;
+ordered rows:
+  (4872, 'Customer#000004872', 292570.1554, 'MOROCCO')
+  (9118, 'Customer#000009118', 263640.7586, 'CANADA')
+  (3505, 'Customer#000003505', 255187.7382, 'EGYPT')
+  (9095, 'Customer#000009095', 232689.5704, 'FRANCE')
+  (1123, 'Customer#000001123', 186092.2017, 'MOZAMBIQUE')
+
+/optimiser_off_repart_gbyagg
+select c_custkey, c_name, sum(l_extendedprice * (1 - l_discount)) as revenue, n_name
+  from ${testName2}_customer, ${testName2}_orders, ${testName2}_lineitem, ${testName2}_nation
+ where c_custkey = o_custkey and l_orderkey = o_orderkey
+   and o_orderdate >= date '1993-10-01' and o_orderdate < date '1994-01-01'
+   and l_returnflag = 'R' and c_nationkey = n_nationkey
+ group by c_custkey, c_name, n_name order by revenue desc, c_custkey limit 5;
+ordered rows:
+  (4872, 'Customer#000004872', 292570.1554, 'MOROCCO')
+  (9118, 'Customer#000009118', 263640.7586, 'CANADA')
+  (3505, 'Customer#000003505', 255187.7382, 'EGYPT')
+  (9095, 'Customer#000009095', 232689.5704, 'FRANCE')
+  (1123, 'Customer#000001123', 186092.2017, 'MOZAMBIQUE')
+
+// all the groups of Q10's shape
+select count(*), sum(revenue) from
+  (select c_custkey, c_name, sum(l_extendedprice * (1 - l_discount)) as revenue, n_name
+     from ${testName2}_customer, ${testName2}_orders, ${testName2}_lineitem, ${testName2}_nation
+    where c_custkey = o_custkey and l_orderkey = o_orderkey
+      and o_orderdate >= date '1993-10-01' and o_orderdate < date '1994-01-01'
+      and l_returnflag = 'R' and c_nationkey = n_nationkey
+    group by c_custkey, c_name, n_name) t;
+rows: (92, 8013956.3106)
+
+CLEANUP {
+  drop table ${testName2}_lineitem;
+  mute
+  drop table ${testName2}_orders;
+  mute
+  drop table ${testName2}_customer;
+  mute
+  drop table ${testName2}_nation;
+  mute
+}
+
+/*----------------------------------------------------------------------------*/
+/* end                                                                        */
+/*----------------------------------------------------------------------------*/

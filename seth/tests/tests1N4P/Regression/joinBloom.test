@@ -1,0 +1,63 @@
+/*----------------------------------------------------------------------------*/
+/* joinBloom.test -- a join filter (Bloom filter) from a later join's filter  */
+/*----------------------------------------------------------------------------*/
+
+// Parts (_p, filtered on size), their partsupp rows (_ps, by pk) and the supplier of each row
+// (_s, by sk, filtered on the supplier's own columns). When the join of _s comes after the join
+// of _ps, the keys of the suppliers that pass the filter go into a Bloom filter in stages in
+// front of the query, and the join of _ps drops the rows whose sk is not in it
+// (Stencil::vBloomPlans, Steps_Optimiser.cpp, IndexTree.cpp; TPC-H Q09 at SF100: lineitem, then
+// part with p_name like '%green%'). The rows are the same as without it (/optimiser_off_join_bloom).
+// It is planned only when _ps has ten times the rows of _s and a million; /join_bloom_any plans
+// it at any size, for this test.
+// Expected values from DATA/TPCH/part_100.tbl, partsupp_2k.tbl and supplier_2k.tbl with a
+// script: 62 parts of size < 30, 248 partsupp rows; nation 24 or 16: 10 rows, sum(qty) 52667;
+// names like '%Supplier#00000001%': 6 rows, 30391.
+
+create table ${testName2}_p (pk integer not null, name varchar(55) not null, mfgr varchar(25) not null, brand varchar(10) not null, type varchar(25) not null, size integer not null, container varchar(10) not null, price decimal(15,2) not null, cmt varchar(23) not null);
+success
+create index ${testName2}_p_pk on ${testName2}_p (pk);
+affected: 0
+create table ${testName2}_ps (pk integer not null, sk integer not null, qty integer not null, cost decimal(15,2) not null, cmt varchar(199) not null);
+success
+create index ${testName2}_ps_pk on ${testName2}_ps (pk);
+affected: 0
+create table ${testName2}_s (sk integer not null, name varchar(25) not null, addr varchar(40) not null, nk integer not null, phone varchar(15) not null, bal decimal(15,2) not null, cmt varchar(101) not null);
+success
+create index ${testName2}_s_sk on ${testName2}_s (sk);
+affected: 0
+load ${testName2}_p "../DATA/TPCH/part_100.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_ps "../DATA/TPCH/partsupp_2k.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_s "../DATA/TPCH/supplier_2k.tbl" <field_delimiter> = "|";
+success
+
+/join_bloom_any
+select count(*), sum(ps.qty) from ${testName2}_p p, ${testName2}_ps ps, ${testName2}_s s where p.pk = ps.pk and ps.sk = s.sk and p.size < 30 and s.nk in (24, 16);
+rows: (10, 52667)
+
+/join_bloom_any
+select count(*), sum(ps.qty) from ${testName2}_p p, ${testName2}_ps ps, ${testName2}_s s where p.pk = ps.pk and ps.sk = s.sk and p.size < 30 and s.name like '%Supplier#00000001%';
+rows: (6, 30391)
+
+/join_bloom_any
+/optimiser_off_join_bloom
+select count(*), sum(ps.qty) from ${testName2}_p p, ${testName2}_ps ps, ${testName2}_s s where p.pk = ps.pk and ps.sk = s.sk and p.size < 30 and s.nk in (24, 16);
+rows: (10, 52667)
+
+select count(*), sum(ps.qty) from ${testName2}_p p, ${testName2}_ps ps, ${testName2}_s s where p.pk = ps.pk and ps.sk = s.sk and p.size < 30 and s.nk in (24, 16);
+rows: (10, 52667)
+
+CLEANUP {
+  drop table ${testName2}_p;
+  mute
+  drop table ${testName2}_ps;
+  mute
+  drop table ${testName2}_s;
+  mute
+}
+
+/*----------------------------------------------------------------------------*/
+/* end                                                                        */
+/*----------------------------------------------------------------------------*/

@@ -46,6 +46,8 @@
 #include <string_view>
 #include <cstddef>
 #include "StatementCache.hpp"
+#include "MY.hpp"
+#include "Job.hpp"
 #include <stdlib.h>
 extern "C" void* aExtern_EntBufferNextEntry(void** ppEntBuffer, void* aPrevEntry);
 extern "C" void vExtern_GbyHashFree(void* aIndexInfo);
@@ -2849,6 +2851,221 @@ extern "C" void vExtern_HashJoinFree(void* aIndexInfo)
   pIndexInfo->m_aHashJoin = nullptr;
   pIndexInfo->m_auHjBloom = nullptr;
   pIndexInfo->m_uHjBloomMask = 0;
+}
+
+/*----------------------------------------------------------------------------*/
+/* join filters (Bloom filters) of a job                                      */
+/*----------------------------------------------------------------------------*/
+// StatementCache.hpp BloomPlan. The stages in front of the query put the keys
+// of the rows of T that pass the filter into the Bloom filter of the node
+// (every partition of the node receives every key: inserting one twice changes
+// nothing). The join of L tests its rows against it (the expression bloomHas
+// in its constraint) and drops a row whose key is not in it. Three bits a key,
+// in one 64-bit word (one cache line a test). A filter that got more than half
+// the rows of T keys lets every row pass: it would drop too few to pay.
+namespace {
+  struct Bloom {
+    std::vector<std::atomic<u8>> au;
+    u8 uMask = 0;                  // words - 1
+    std::atomic<i8> nKeys{0};      // keys that set a new bit (about the distinct keys)
+    i8 nMaxKeys = 0;
+    std::atomic<bool> bOff{false};
+    i8 iJob = 0;                   // the job that made it: freed at its end
+    i8 iMade = 0;                  // (the order filters were made in)
+  };
+  // A filter is found by its code (iCode, below), which holds the mark of the
+  // statement (Stencil::vBloomPlans): a test finds only the filter the stages
+  // of its own statement fill, whichever job its thread takes for its own.
+  std::mutex goBloomLock;
+  std::map<i8, std::shared_ptr<Bloom>> goBloom;
+  i8 giBloomMade = 0;
+  std::mutex goBloomPlanLock;
+  std::map<i8, std::vector<STORE::BloomPlan>> goBloomPlan;      // by job
+  std::atomic<i8> giBloomEpoch{1};
+
+  // The job of the statement the running operator belongs to. MY::pJob()
+  // gives the job of the thread's task first, which for a worker of the
+  // stages can be the job of another statement (the one that gave the task
+  // its work before): a test of TPC-H Q09 at SF100 then found the filter of
+  // Q08 (the same table part, so the same code) and let 0.7% of the rows
+  // through instead of 5.4%, now and then. The operator's outer job is the
+  // statement's.
+  i8 iBloomJob(void)
+  {
+    Op* pOp = MY::pOp();
+    Job* pJob = pOp ? pOp->pOuterJobOfOp() : nullptr;
+    if (! pJob)
+      pJob = MY::pJob();
+    return pJob ? pJob->tJobId().iAsI8() : 0;
+  }
+
+  // (diagnostic: the job MY::pJob() gives, when it is not the operator's)
+  i8 iTaskJobIfOther(i8 iJob)
+  {
+    Job* pJob = MY::pJob();
+    i8 i = pJob ? pJob->tJobId().iAsI8() : 0;
+    return i != iJob ? i : 0;
+  }
+
+  // iCode: the number of the filter (bits 0-3), log2 of its bits (4-9), the
+  // keys past which it lets every row pass (10-39), the mark of the statement
+  // (40-54): the generated code passes it (Stencil::vBloomPlans), so every
+  // node makes the same filter
+  std::shared_ptr<Bloom> pBloomOf(i8 iJob, i8 iCode, bool bMake)
+  {
+    i8 iNo = iCode & 15;
+    std::lock_guard<std::mutex> oGuard(goBloomLock);
+    auto it = goBloom.find(iCode);
+    if (it != goBloom.end())
+      return it->second;
+    if (! bMake)
+      return nullptr;
+    i8 nBits = (i8) 1 << ((iCode >> 4) & 63);
+    i8 nMaxKeys = (iCode >> 10) & (((i8) 1 << 30) - 1);
+    std::shared_ptr<Bloom> p = std::make_shared<Bloom>();
+    u8 nWords = 1;
+    while ((i8) nWords * 64 < nBits)
+      nWords <<= 1;
+    p->au = std::vector<std::atomic<u8>>(nWords);
+    for (auto& x : p->au)
+      x.store(0, std::memory_order_relaxed);
+    p->uMask = nWords - 1;
+    p->nMaxKeys = nMaxKeys > 0 ? nMaxKeys : INT64_MAX;
+    p->iJob = iJob;
+    p->iMade = ++giBloomMade;
+    // a filter whose job ended under another number (its end frees the
+    // filters it made) goes when 16 newer ones are there
+    while (goBloom.size() >= 16) {
+      auto itOld = goBloom.begin();
+      for (auto i = goBloom.begin(); i != goBloom.end(); ++i)
+        if (i->second->iMade < itOld->second->iMade)
+          itOld = i;
+      vTrace("join filter %lld of job %lld dropped: 16 newer filters\n"_Stz, itOld->first & 15, itOld->second->iJob);
+      goBloom.erase(itOld);
+    }
+    goBloom[iCode] = p;
+    giBloomEpoch++;
+    vTrace("join filter %lld of job %lld made: %lld words, at most %lld keys, mark %lld\n"_Stz, iNo, iJob, (i8) nWords, p->nMaxKeys,
+           (iCode >> 40) & 0x7FFF);
+    return p;
+  }
+
+  inline u8 uBloomHash(i8 iKey)
+  {
+    u8 u = (u8) iKey * 0x9E3779B97F4A7C15ull;
+    return u ^ (u >> 29);
+  }
+
+  // the filters this thread tested or filled last, by number and code
+  // (looked up again when a filter is made or freed). A test of a filter that
+  // was never made (its stages put no key in) lets the row pass: never fewer
+  // rows than without.
+  struct BloomCache {
+    i8 iEpoch = -1;
+    i8 aiCode[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
+    std::shared_ptr<Bloom> ax[8];
+  };
+  thread_local BloomCache gxBloomCache;
+
+  inline Bloom* pBloomFast(i8 iCode, bool bMake)
+  {
+    i8 iNo = iCode & 15;
+    if (iCode < 0 || iNo >= 8)
+      return nullptr;
+    BloomCache& c = gxBloomCache;
+    i8 iEpoch = giBloomEpoch.load(std::memory_order_relaxed);
+    if (c.iEpoch != iEpoch) {
+      for (int i = 0; i < 8; i++) { c.aiCode[i] = -1; c.ax[i].reset(); }
+      c.iEpoch = iEpoch;
+    }
+    if (c.aiCode[iNo] != iCode || (bMake && ! c.ax[iNo])) {
+      i8 iJob = iBloomJob();
+      c.ax[iNo] = pBloomOf(iJob, iCode, bMake);
+      c.aiCode[iNo] = iCode;
+      c.iEpoch = giBloomEpoch.load(std::memory_order_relaxed);
+      // (which filter a thread's tests use: one line per thread and filter)
+      if (! bMake || iTaskJobIfOther(iJob))
+        vTrace("join filter %lld (mark %lld) %s by job %lld: %s, %lld keys so far (the thread's task's job: %lld)\n"_Stz,
+               iNo, (iCode >> 40) & 0x7FFF, bMake ? "filled"_Stz : "tested"_Stz, iJob,
+               c.ax[iNo] ? "found"_Stz : "not made yet: every row passes"_Stz,
+               c.ax[iNo] ? c.ax[iNo]->nKeys.load(std::memory_order_relaxed) : (i8) 0, iTaskJobIfOther(iJob));
+    }
+    return c.ax[iNo].get();
+  }
+}
+
+std::vector<STORE::BloomPlan>* STORE::pBloomPlans(bool bMake)
+{
+  i8 iJob = iBloomJob();
+  std::lock_guard<std::mutex> oGuard(goBloomPlanLock);
+  auto it = goBloomPlan.find(iJob);
+  if (it != goBloomPlan.end())
+    return &it->second;
+  return bMake ? &goBloomPlan[iJob] : nullptr;
+}
+
+bool& STORE::rbPreStagesNested(void)
+{
+  static thread_local bool bNested = false;
+  return bNested;
+}
+
+void STORE::vBloomFreeJob(i8 iJob)
+{
+  std::vector<std::shared_ptr<Bloom>> vGone;          // freed outside the lock
+  std::vector<i8> viNo;
+  {
+    std::lock_guard<std::mutex> oGuard(goBloomLock);
+    for (auto it = goBloom.begin(); it != goBloom.end(); ) {
+      if (it->second->iJob != iJob) {
+        ++it;
+        continue;
+      }
+      vGone.push_back(it->second);
+      viNo.push_back(it->first & 15);
+      it = goBloom.erase(it);
+    }
+  }
+  // what each filter of the node held: a filter whose test lets few rows
+  // through while it holds the keys it should points at the tested column
+  for (size_t i = 0; i < vGone.size(); i++) {
+    Bloom* p = vGone[i].get();
+    i8 nBitsSet = 0;
+    for (auto& x : p->au)
+      nBitsSet += __builtin_popcountll(x.load(std::memory_order_relaxed));
+    vTrace("join filter %lld of job %lld: %lld words, %lld bits set, %lld keys that set a new bit, %s\n"_Stz,
+           viNo[i], iJob, (i8) p->au.size(), nBitsSet, p->nKeys.load(std::memory_order_relaxed),
+           p->bOff.load(std::memory_order_relaxed) ? "off (too many keys)"_Stz : "on"_Stz);
+  }
+  {
+    std::lock_guard<std::mutex> oGuard(goBloomPlanLock);
+    goBloomPlan.erase(iJob);
+  }
+  if (! vGone.empty())
+    giBloomEpoch++;
+}
+
+extern "C" i8 iExtern_BloomAdd(i8 iKey, i8 iCode)
+{
+  Bloom* p = pBloomFast(iCode, true);
+  if (! p)
+    return 0;
+  u8 u = uBloomHash(iKey);
+  u8 uBits = (1ull << (u & 63)) | (1ull << ((u >> 6) & 63)) | (1ull << ((u >> 12) & 63));
+  u8 uOld = p->au[(u >> 18) & p->uMask].fetch_or(uBits, std::memory_order_relaxed);
+  if ((uOld & uBits) != uBits && p->nKeys.fetch_add(1, std::memory_order_relaxed) + 1 > p->nMaxKeys)
+    p->bOff.store(true, std::memory_order_relaxed);
+  return 0;
+}
+
+extern "C" i8 iExtern_BloomHas(i8 iKey, i8 iCode)
+{
+  Bloom* p = pBloomFast(iCode, false);
+  if (! p || p->bOff.load(std::memory_order_relaxed))
+    return 1;
+  u8 u = uBloomHash(iKey);
+  u8 uBits = (1ull << (u & 63)) | (1ull << ((u >> 6) & 63)) | (1ull << ((u >> 12) & 63));
+  return (p->au[(u >> 18) & p->uMask].load(std::memory_order_relaxed) & uBits) == uBits;
 }
 
 // m_aGbyHash: the groups are in the tree (job tag /optimiser_off_hash_gbyagg)

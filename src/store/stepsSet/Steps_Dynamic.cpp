@@ -146,6 +146,20 @@ void Step::vDynamicExecute(void)
     return;
   }
 
+  // a buffer of a kind the stage has no handler for (rows sent to a stage that
+  // scans a table): an internal error with the stage's name, not a jump to null
+  if (! afFun) {
+    s256 sMsg;
+    sMsg.vSprint("stage %s has no handler for the %s it was sent"_Stz,
+                 m_pOp && m_pOp->pStage() ? m_pOp->pStage()->szStageNm() : "?"_Stz,
+                 ! pDataBuffer ? "marker"_Stz : pDataBuffer->eGetClassNo() == CN_CRWBUFFER ? "table buffer"_Stz : "rows"_Stz);
+    vTrace("%s\n"_Stz, sMsg.szStz());
+    m_oDataStack.vPushInt((i8) EC_INTERNAL_ERROR);
+    m_oDataStack.vPushInt(0);
+    EXIT();
+    return;
+  }
+
     // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
   // execute the dynamic function
   if (pDynamic->m_bStageTimes) {
@@ -156,6 +170,17 @@ void Step::vDynamicExecute(void)
     iResult = afFun(aDynamicT);
     clock_gettime(CLOCK_MONOTONIC, &xT1);
     pDynamic->m_nStageNs += (i8) (xT1.tv_sec - xT0.tv_sec) * 1000000000 + (xT1.tv_nsec - xT0.tv_nsec);
+    // when the stage ran, on the wall clock (comparable across the nodes to
+    // their clock sync): the first call's start and the last call's end
+    {
+      struct timespec xW;
+      clock_gettime(CLOCK_REALTIME, &xW);
+      i8 nW = (i8) xW.tv_sec * 1000000000 + xW.tv_nsec;
+      i8 nDur = (i8) (xT1.tv_sec - xT0.tv_sec) * 1000000000 + (xT1.tv_nsec - xT0.tv_nsec);
+      if (pDynamic->m_nStageCalls == 0)
+        pDynamic->m_nStageFirstNs = nW - nDur;
+      pDynamic->m_nStageLastNs = nW;
+    }
     pDynamic->m_nStageCalls++;
     if (pDataBuffer)
       pDynamic->m_nStageRows += aDynamicT->m_nRows;

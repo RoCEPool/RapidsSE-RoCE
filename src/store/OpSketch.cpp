@@ -841,6 +841,17 @@ void OpSketch::vGenerateExprStacks(Stz* sExpr, bool bConstraint)
     }
 
     // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+    // <key> <code> bloomHas / bloomAdd: a join filter (IndexTree.cpp, Stencil::vBloomPlans)
+    if (pTkn->bSame("bloomHas"_Stz)) {
+      vPushFunc(pExprStack, pExprType, PE_BLH);
+      continue;
+    }
+    if (pTkn->bSame("bloomAdd"_Stz)) {
+      vPushFunc(pExprStack, pExprType, PE_BLA);
+      continue;
+    }
+
+    // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
     // get the like expression
     if (pTkn->bSame("like2"_Stz)) {
       vPushFunc(pExprStack, pExprType, PE_LK2);
@@ -2623,6 +2634,15 @@ void OpSketch::vPushFunc(TypedStack* pExprStack, IntStack* pTypeStack, ePE ePreE
       sOperation.vConcat("(aDynamicT->m_iErrorCode)"_Stz);
       pExprStack->vPushStz(sOperation);
       pTypeStack->vPush(DM_INT);
+      break;
+
+    case PE_BLH:
+    case PE_BLA:
+      eExpr1 = (eDM)pTypeStack->iPop();
+      eExpr2 = (eDM)pTypeStack->iPop();
+      sOperation.vConcat(ePreExp == PE_BLH ? "_BLOOM_HAS(aDynamicT->m_iErrorCode)"_Stz : "_BLOOM_ADD(aDynamicT->m_iErrorCode)"_Stz);
+      pExprStack->vPushStz(sOperation);
+      pTypeStack->vPush(DM_BOL);
       break;
 
     default:

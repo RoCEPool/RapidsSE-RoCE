@@ -152,6 +152,31 @@ static inline bool bBcd_mul(union Bcd_T a, union Bcd_T b, union Bcd_T* pResult)
   return bBcd_fit(x, iScale, pResult);
 }
 
+// a / b at the larger of the two scales, rounded half away from zero, exact
+// in 128 bits. Returns 0 on success, 1 when the operands are out of its reach
+// (the caller then divides as before), -1 on overflow. It was a division of
+// the mantissas as doubles after scaling one of them up in 64 bits without a
+// check: TPC-H Q14 at SF100 (100.00 * sum / sum, scales 6 and 4) overflowed
+// there and gave -9.8528 instead of 16.6475.
+static inline int iBcd_div(union Bcd_T a, union Bcd_T b, union Bcd_T* pResult)
+{
+  i8 iScale = a.m_iScale > b.m_iScale ? a.m_iScale : b.m_iScale;
+  i8 nPow = iScale - (i8)a.m_iScale + (i8)b.m_iScale;   // a.m * 10^nPow / b.m at iScale
+  if (b.m_iMantissa == 0 || nPow < 0 || nPow > 20)
+    return 1;
+  __int128 p = 1;
+  for (i8 i = 0; i < nPow; i++) p *= 10;
+  __int128 xNum = (__int128)a.m_iMantissa * p;      // |a.m| < 2^55, 10^20 < 2^67
+  __int128 xDen = (__int128)b.m_iMantissa;
+  __int128 q = xNum / xDen;
+  __int128 r = xNum % xDen;
+  if (r < 0) r = -r;
+  __int128 d = xDen < 0 ? -xDen : xDen;
+  if (2 * r >= d)
+    q += ((xNum < 0) != (xDen < 0)) ? -1 : 1;
+  return bBcd_fit(q, iScale, pResult) ? 0 : -1;
+}
+
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 // Overflow detection i8
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -221,6 +246,14 @@ static inline bool bBcd_mul(union Bcd_T a, union Bcd_T b, union Bcd_T* pResult)
     if (eErrorCode != EC_NONE ||                                           \
       bcdArg1.m_iAsI8 == C_DATUM_NULL ||                                   \
       bcdArg2.m_iAsI8 == C_DATUM_NULL) {                                   \
+      *paW++ = C_DATUM_NULL;                                               \
+    }                                                                      \
+    else if ((iBcdDivRc = 1, bcdArg2.m_iMantissa != 0) &&                  \
+             0 == (iBcdDivRc = iBcd_div(bcdArg1, bcdArg2, &bcdArg3))) {   \
+      *paW++ = bcdArg3.m_iAsI8;                                            \
+    }                                                                      \
+    else if (iBcdDivRc < 0) {                                              \
+      eErrorCode = EC_ARITHMETIC_OVERFLOW;                                 \
       *paW++ = C_DATUM_NULL;                                               \
     }                                                                      \
     else {                                                                 \

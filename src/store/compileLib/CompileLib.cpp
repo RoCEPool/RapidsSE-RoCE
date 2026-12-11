@@ -567,7 +567,8 @@ void CompileLib::vDelete(LibInfo* pLibInfo, bool bDeleteFile)
   Shell::iExecute(sCmd.szStz(), oSysCall);
 #endif
 
-  if (bDeleteFile) {
+  // (SE_KEEP_SRC: the generated C stays in queryLibs/src, to read it)
+  if (bDeleteFile && ! getenv("SE_KEEP_SRC")) {
     // Remove log file, if exists
     if (!pLibInfo->m_sLogFilePath.bIsEmpty()) {
       File::bRemove(pLibInfo->m_sLogFilePath.szStz(), true);

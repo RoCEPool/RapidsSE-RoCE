@@ -182,6 +182,8 @@ extern Stz* P_NotFirst;     // the inner table of an outer join: never the head 
 extern Stz* P_PtnDir;   // hash card: send each row to the partition of its key (partition directory number)
 extern Stz* P_FanOut;   // estimated rows per key of an index
 extern Stz* P_FiltSel;  // share of a table's rows its filter keeps, in billionths
+extern Stz* P_Repart;   // GROUP BY hash cast on its key: the place of the key + 1 (Card_Deck::bRepartition_gbyAgg)
+extern Stz* P_OrderKept;   // a sort was cut because this operator emits the order (XF_Optimise_Cut_sort)
 extern Stz* P_EstRows;  // estimated rows a join sequence reads (C_out)
 extern Stz* P_Fn;
 extern Stz* P_FusedProject;

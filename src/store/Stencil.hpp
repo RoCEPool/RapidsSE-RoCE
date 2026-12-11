@@ -9,6 +9,8 @@
 #include "Dynamic.hpp"
 
 #include "PipelineDef.hpp"
+#include <map>
+#include <string>
 
 namespace STORE
 {
@@ -39,6 +41,8 @@ static const i8 C_MAX_OPS_PER_STAGE = 32;
     Stencil(void);
    ~Stencil(void) noexcept(false);
 
+    static void vBloomPlans(PipelineDef* pPipelineDef);
+    static thread_local std::map<OpDef*, std::string> st_mBloomTest;   // join filter tests by join (vBloomPlans)
     static eEC eSynthesise(PipelineDef* pPipelineDef);
 
     Stz* szOpSource(void);
