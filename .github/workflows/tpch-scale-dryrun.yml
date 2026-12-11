@@ -25,7 +25,7 @@ jobs:
       SF: ${{ github.event.inputs.sf || '0.1' }}
       WORK: /work
       REPO_REF: ${{ github.event.pull_request.head.sha || github.sha }}
-      PARTS: '2'
+      PARTS: '24'
       THREADS: '4'
       SE_SIZE: '6GB'
       QTIMEOUT: '900'
@@ -65,13 +65,13 @@ jobs:
       GIT_LFS_SKIP_SMUDGE: "1"
       SF: ${{ github.event.inputs.sf_cluster || '2' }}
       WORK: /mnt/tpch
-      PARTS: '2'
+      PARTS: '24'
       THREADS: '2'
       SE_SIZE: '7GB'
       QTIMEOUT: '900'
       NODE_ADDRS: '10.77.0.1,10.77.0.2'
       NODE2_DIR: /mnt/node2
-      BASE_REF: main          # the comparison of two builds the AWS run makes, here too
+      BASE_REF: "tags:repart_gbyagg@02,10"          # the comparison of two builds the AWS run makes, here too
       REPO_REF: pr            # (only the name in the report: the checkout is used as it is)
       TPCH_TIMED_RUNS: '2'
     steps:
