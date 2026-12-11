@@ -42,6 +42,7 @@
 #include "SubstringExpr.hpp"
 #include "ShadowRoot.hpp"
 #include "NullLiteral.hpp"
+#include "DecimalLiteral.hpp"
 
 #include "NodeNamer.hpp"
 #include "GraphNav.hpp"
@@ -926,12 +927,36 @@ void Expr::vExpandAvg(QueryNode* pExpr, PlanNode* pRootNode)
       pDenominator = pCastExpr;
     }
 
+    pNumerator = pAvgDigits(pNumerator, eAvgType);
     QueryNode* pDivExpr = DivisionExpr::pCreate(pNumerator, pDenominator);
     pAgg->vTransmogrifyTo(pDivExpr, true);
     ASSERT(DivisionExpr::bIsOfType(pAgg));
     delete pDivExpr;
   }
   delete pAggList;
+}
+
+/*----------------------------------------------------------------------------*/
+/* The numerator of an AVG of an exact numeric, with four more decimals.      */
+/*                                                                            */
+/* A DECIMAL division keeps the larger scale of its operands, so SUM(x) /     */
+/* COUNT(x) had the scale of x: the average of c_acctbal in TPC-H Q22 at      */
+/* SF100, 4998.769..., came out as 4998.77, and "c_acctbal > (select avg ...)" */
+/* then left out the customers at 4998.77 (91123 rows in a group for 91124).  */
+/* The SQL standard leaves the scale of AVG to the implementation; this is    */
+/* the scale of x plus four, as MySQL has it (DuckDB returns a DOUBLE). The   */
+/* sum is multiplied by 1.0000: the division then has four more decimals.     */
+/* Job tag /avg_digits_off: the scale of x, as before.                      */
+/*----------------------------------------------------------------------------*/
+QueryNode* Expr::pAvgDigits(QueryNode* pNumerator, eCT eAvgType)
+{
+  _static_
+
+  if (eAvgType != CT_DECIMAL || AM::JOB::bHasTag("<avg_digits_off>"_Stz))
+    return pNumerator;
+  Bcd xOne;
+  xOne.vSet(10000, 4);
+  return MultiplicationExpr::pCreate(pNumerator, DecimalLiteral::pCreate(xOne));
 }
 
 /*----------------------------------------------------------------------------*/
@@ -1007,6 +1032,9 @@ void Expr::vSuperAggregate(QueryNode* pExpr, PlanNode* pRootNode)
         delete pDenominator;
         pDenominator = pCastExpr;
       }
+
+      // four more decimals for the average of an exact numeric
+      pNumerator = pAvgDigits(pNumerator, eAvgType);
 
       // Build the division expression
       QueryNode* pDivExpr = DivisionExpr::pCreate(pNumerator, pDenominator);

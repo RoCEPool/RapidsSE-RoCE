@@ -13,13 +13,13 @@ load ${testName2}_a "../DATA/AggLocals/a.tbl" <field_delimiter> = "|";
 success
 
 select g, sum(p), sum(p * (1 - d)), sum(p * (1 - d) * (1 + t)), avg(d), count(*) from ${testName2}_a group by g order by g;
-rows: ('A', 30.00, 25.0000, 9.450000, 0.20, 3)
-      ('B', 105.50, 55.5000, 66.050000, 0.25, 2)
+rows: ('A',  30.00, 25.0000,  9.450000, 0.200000, 3)
+      ('B', 105.50, 55.5000, 66.050000, 0.250000, 2)
 
 /optimiser_off_agg_locals
 select g, sum(p), sum(p * (1 - d)), sum(p * (1 - d) * (1 + t)), avg(d), count(*) from ${testName2}_a group by g order by g;
-rows: ('A', 30.00, 25.0000, 9.450000, 0.20, 3)
-      ('B', 105.50, 55.5000, 66.050000, 0.25, 2)
+rows: ('A',  30.00, 25.0000,  9.450000, 0.200000, 3)
+      ('B', 105.50, 55.5000, 66.050000, 0.250000, 2)
 
 select g, sum(p * (1 - d)), sum(p * (1 - d)), count(p * (1 - d)) from ${testName2}_a group by g order by g;
 rows: ('A', 25.0000, 25.0000, 2)
