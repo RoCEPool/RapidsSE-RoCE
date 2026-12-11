@@ -1051,9 +1051,8 @@ void Parcel::vSendParcelViaSocket(Op *pSendOp)
 
   //vTrace("vSendParcelViaSocket got a lock, prepared to send %lld Object(s)to Node:%lld Port:%lld \n"_Stz,nObjects, pDstNode->iNodeId(), pDstNode->iPortNo());
 
-  // send the parcel instance (it and its objects as one piece: Port.cpp, vSendMore)
+  // send the parcel instance
   pParcel = this;
-  Port::vSendMore(nObjects > 0);
   bResult = pSocket->bSendObject(pParcel,oSysCall,m_eSendWhy);
 
   //if (!bResult) {
@@ -1087,13 +1086,10 @@ void Parcel::vSendParcelViaSocket(Op *pSendOp)
       );
     }
 
-    if (i_Item == nObjects - 1)
-      Port::vSendMore(false);
     bResult = pSocket->bSendObject(pObject,oSysCall,m_eSendWhy);
     //vTrace("vSendParcelViaSocket SENT %lld bytes class:%s  \n"_Stz,nObjectSize, aCN[pObject->eGetClassNo()]);
 
   }
-  Port::vSendMore(false);
 
   pSocket->vDropWrite();
 
