@@ -54,6 +54,7 @@ namespace BASE
     static void vDump(eCN eClass, Object* pObject, Stz* aTab);
 
     bool bAcceptClient(int& pSocketId, SysCall& SysCall);
+    static void vSendMore(bool bMore);     // (this thread's sends: more follows at once)
     void vAddrInit(sockaddr_in* aAddr, int iPort);
     void vAddrInit(sockaddr_in* aAddr, Stz* sAddr, int iPort);
     

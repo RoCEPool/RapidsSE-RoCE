@@ -11,6 +11,9 @@
 
 //#include <pcap/pcap.h>
 #include <arpa/inet.h>
+#include <netinet/tcp.h>
+
+static void vNoDelay(int iSocketFd);   // (below: small sends leave at once)
 //#include <netinet/in.h>
 
 Stz* C_LOOPBACK_IP  = "127.0.0.1"_Stz;
@@ -213,6 +216,8 @@ bool Port::bAcceptClient(int& iSocketId, SysCall& roSysCall)
     return false;
   }
 
+  vNoDelay(iSocketId);
+
   s256 sServerAddr;
   s256 sClientAddr;
 
@@ -395,6 +400,8 @@ bool Port::bConnectServer(Stz* sAddr, int iPort, SysCall& roSysCall)
     return false;
   }
   
+  vNoDelay(m_iSocketFd);
+
   if (AM::bAttached()) AM::pResources()->vIncSocketOpen();
   
   roSysCall.vSuccess();
@@ -817,6 +824,33 @@ Totup* Port::pWhyTot(void)
 
 
 /*----------------------------------------------------------------------------*/
+/*----------------------------------------------------------------------------*/
+/* Small sends leave at once (TCP_NODELAY), parcels in one piece (MSG_MORE).  */
+/*                                                                            */
+/* A parcel goes out as several small sends (the parcel, then its objects),   */
+/* and the markers at the end of a hash cast are one parcel per pair of       */
+/* partitions. With Nagle's algorithm the kernel holds a small send back      */
+/* while earlier data is not acknowledged, and the receiver delays the        */
+/* acknowledgement of a short segment (40 ms and more): on two AWS machines   */
+/* every stage behind a hash cast between the nodes ended about 0.45 s after   */
+/* its rows were done (TPC-H Q02 at SF100: S10 ends at 883 ms, S11, 99 ms of  */
+/* work summed over 48 partitions, at 1385 ms). The sockets now send at once, */
+/* and the sends of a parcel but the last tell the kernel that more follows,  */
+/* so a parcel still travels as one segment.                                  */
+/*----------------------------------------------------------------------------*/
+static thread_local int st_iSendFlags = 0;
+
+void Port::vSendMore(bool bMore)
+{
+  st_iSendFlags = bMore ? MSG_MORE : 0;
+}
+
+static void vNoDelay(int iSocketFd)
+{
+  int iOn = 1;
+  (void) setsockopt(iSocketFd, IPPROTO_TCP, TCP_NODELAY, (void*)&iOn, sizeof(iOn));
+}
+
 /*-- Private -----------------------------------------------------------------*/
 /*----------------------------------------------------------------------------*/
 
@@ -900,7 +934,7 @@ bool Port::bBytesSend(void* aBytes, i8 nBytes, SysCall& roSysCall)
   i8 nSentBytes = sendto(m_iSocketFd
                          ,aBytes
                          ,nBytes
-                         ,0
+                         ,st_iSendFlags
                          ,(struct sockaddr*)&m_xServerAddr
                          ,sizeof(m_xServerAddr)
                          );
