@@ -57,6 +57,7 @@ namespace BASE
 
     static void* aGetCellArray(Pds* pPdsRowBuffer, i8 iRow);
     static void vPostRecv(void* pvPds);
+    static bool bLiveParts(const void* pvPds, i8* pnFront, i8* piBack);
     static void vRepair(Object* pObject);
     static Pds* pToPds(void* aAddr);
 

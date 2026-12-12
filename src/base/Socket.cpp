@@ -356,6 +356,7 @@ bool Socket::bSendObject(Object* pObject, SysCall& roSysCall, eSY eSendWhy)
   fpSENDFN* fpObjSendFn = gxaSizeHeap[eClass].m_fpObjSendFn;
 
   bool bResult;
+  i8 nPdsFront = 0, iPdsBack = 0;
 
   // Most objects sent do not require any special serialisation, so we
   // can simply send their raw bytes. Other objects are more complicated
@@ -366,6 +367,12 @@ bool Socket::bSendObject(Object* pObject, SysCall& roSysCall, eSY eSendWhy)
     // Custom serialise and send
     bResult = fpObjSendFn(this, pObject, roSysCall);
 
+  } else if (CN_PDS == eClass && Pds::bLiveParts(pObject, &nPdsFront, &iPdsBack)) {
+    // a row buffer: its members and the rows, then the skip list blocks and
+    // the footer; the receiver reads the counters in the first part to know
+    // how much follows (bPdsRecv)
+    bResult = bBytesSend(pObject,nPdsFront,roSysCall) &&
+              bBytesSend(aAdd<void*>(pObject,iPdsBack),nBytes - iPdsBack,roSysCall);
   } else {
     // By default, just send the bytes of the object
     bResult = bBytesSend(pObject,nBytes,roSysCall);
@@ -539,6 +546,29 @@ void Socket::vJobRecv_lowmem(Job* pJob) {
 }
 
 /*----------------------------------------------------------------------------*/
+/* The rest of a row buffer whose header is in pPds (see bSendObject): its    */
+/* members up to the area, with the counters that say how much of the area    */
+/* was sent, the rows at the front, then the blocks at the back and the       */
+/* footer. A sender with SE_ENV_PDS_WHOLE sends all of it: set it on every    */
+/* node or on none.                                                           */
+/*----------------------------------------------------------------------------*/
+bool Socket::bPdsRecv(Object* pPds, SysCall& roSysCall)
+{
+  _precondition_(_MAGIC_,CN_SOCKET,_FOOTER_);
+
+  i8 nSize = gxaSizeHeap[CN_PDS].m_nClassSize;
+  i8 nFront = 0, iBack = 0;
+  i8 iArea = (i8) ((const char*) ((Pds*) pPds)->m_xWsp.m_yaByteArea - (const char*) pPds);
+  if (! bBytesRecv(aAdd<void*>(pPds,sizeof(Object)), iArea - (i8) sizeof(Object), roSysCall))
+    return false;
+  if (! Pds::bLiveParts(pPds, &nFront, &iBack))
+    return bBytesRecv(aAdd<void*>(pPds,iArea), nSize - iArea, roSysCall);
+  if (nFront > iArea && ! bBytesRecv(aAdd<void*>(pPds,iArea), nFront - iArea, roSysCall))
+    return false;
+  return bBytesRecv(aAdd<void*>(pPds,iBack), nSize - iBack, roSysCall);
+}
+
+/*----------------------------------------------------------------------------*/
 /* complete the recv of next object from this socket                          */
 /*----------------------------------------------------------------------------*/
 Object* Socket::pObjectRecv(eCN eClass)
@@ -586,7 +616,8 @@ Object* Socket::pObjectRecv(eCN eClass)
     void *aBody = aAdd<void *>(pReceivedObject, sizeof(Object));
     i8 nRemainingBytes = nSize - sizeof(Object);
 
-    bool bResult = bBytesRecv(aBody, nRemainingBytes, oSysCall);
+    bool bResult = CN_PDS == eClass ? bPdsRecv(pReceivedObject, oSysCall)
+                                    : bBytesRecv(aBody, nRemainingBytes, oSysCall);
     if (!bResult) {
       vTrace("Socket::pRecvObject (body) : bRecvBytes returned false\n"_Stz);
       vSuccess(false);
@@ -663,7 +694,8 @@ Object* Socket::pObjectRecv_lowmem(eCN eClass)
   void* aLowBody = aAdd<void*>(aLowBuff,sizeof(Object));
   i8 nRemainingBytes = gxaSizeHeap[eClass].m_nClassSize - sizeof(Object);
 
-  bool bResult = bBytesRecv(aLowBody,nRemainingBytes,oSysCall);
+  bool bResult = CN_PDS == eClass ? bPdsRecv((Object*) aLowBuff, oSysCall)
+                                  : bBytesRecv(aLowBody,nRemainingBytes,oSysCall);
   UNUSED(bResult);
 
   // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
