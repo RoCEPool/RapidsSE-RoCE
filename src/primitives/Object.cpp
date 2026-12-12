@@ -107,6 +107,8 @@ bool Object::bInspectObject(void)
 /*----------------------------------------------------------------------------*/
 /* memory copy                                                                */
 /*----------------------------------------------------------------------------*/
+LiveParts_T PRIMITIVES::gxLiveParts = { -1, nullptr, nullptr };
+
 Object* Object::pMemoryCopy(void)
 {
   
@@ -122,9 +124,16 @@ Object* Object::pMemoryCopy(void)
   bool bPersistent = pCopy->bGetPersistent();
   // a row buffer: only what it holds (Pds::bLiveParts), not its megabyte
   i8 nFront = 0, iBack = 0;
+  i8 nParts = 0, aiPart[3], anPart[3];
   if (CN_PDS == eClass && Pds::bLiveParts(this, &nFront, &iBack)) {
     MemLib::vCopy(pCopy,this,nFront,eClass);
     MemLib::vCopy(aAdd<void*>(pCopy,iBack),aAdd<void*>(this,iBack),nSize - iBack,eClass);
+  }
+  else if (gxLiveParts.eClass == (int) eClass && (nParts = gxLiveParts.fpParts(this,aiPart,anPart)) > 0) {
+    // a stream definition: what its workspace and its columns hold
+    for (i8 i_Part = 0; i_Part < nParts; i_Part++)
+      MemLib::vCopy(aAdd<void*>(pCopy,aiPart[i_Part]),aAdd<void*>(this,aiPart[i_Part]),anPart[i_Part],eClass);
+    gxLiveParts.fpRest(pCopy);
   }
   else
     MemLib::vCopy(pCopy,this,nSize,eClass);
