@@ -337,6 +337,14 @@ namespace
     return AL_NONE;
   }
 
+  // the groups of the statement must reach the origin (the HAVING over the
+  // groups there, Steps_SqlCompiler.cpp); /optimiser_off_gbyagg_keep_origin:
+  // as before, such a GROUP BY keeps all its merges
+  bool bKeepOrigin(void)
+  {
+    return AM::JOB::bHasTag("<gbyagg_keep_origin>"_Stz);
+  }
+
   // the op after i_Main, or C_UNKNOWN
   i8 iNextOp(Card_Deck* p_deck, i8 i_Main)
   {
@@ -569,6 +577,13 @@ bool Card_Deck::bLocalise_gbyAgg(CardIter* pCI)
         if (p_origin->pSub_level()->pSymbol()->Y_bHas(P_OrderKept))
           break;
 
+        // The groups must reach the origin (HAVING over the groups, job tag
+        // <gbyagg_keep_origin>): the plan stays. Without the merge of the
+        // nodes the origin took the groups of every partition one by one and
+        // was slower than both merges together (TPC-H Q11, measured).
+        if (bKeepOrigin())
+          break;
+
         // drop the merges
         vRemoveChild(p_origin);
         delete p_origin;
@@ -664,6 +679,14 @@ namespace
           pTable = Card_Table::pAccess_Table(p_table->pSub_tableNm()->szFacet(SF_TBL_NM));
       }
       i8 nDistinct = pTable ? STORE::nColumnDistinct(pTable, pSym->iTo_ordinal(SF_TBL_COL) - 1) : -1;
+      // Groups that stay at the origin (bKeepOrigin) and whose key is the
+      // partition column of its table: the rows of a key are in one partition
+      // already (the table was joined where its rows are), so the hash cast
+      // would move every row to where it is. TPC-H Q11 groups partsupp by
+      // ps_partkey; its plan is left as it was.
+      if (bKeepOrigin() && pTable && pTable->pStreamDef() &&
+          pTable->pStreamDef()->pGetColumn(pSym->iTo_ordinal(SF_TBL_COL) - 1)->bIsPtnKey())
+        continue;
       // (job tag /repart_gbyagg_any: any number, for tests on small tables)
       if (nDistinct < 64 * AM::PTNMAP::nPtnsInGrid() && ! AM::JOB::bHasTag("<repart_gbyagg_any>"_Stz))
         continue;
@@ -745,6 +768,18 @@ bool Card_Deck::bRepartition_gbyAgg(CardIter* pCI)
       continue;
     }
     if (bTrace) vTrace("repart_gbyagg: GROUP BY %lld: hash cast on key %lld\n"_Stz, i_Main, i_Key + 1);
+
+    // The groups must reach the origin (job tag <gbyagg_keep_origin>, see
+    // bLocalise_gbyAgg): the origin level stays and reads the final groups of
+    // the partitions. TPC-H Q15 at SF100: each node merged 9 million rows of
+    // the partitions into a million groups in one thread, a second of 1.7.
+    if (bKeepOrigin()) {
+      vRemoveChild(p_node);
+      delete p_node;
+      p_OP->pSub_level()->pSymbol()->Y_vSet(P_Repart, i_Key + 1);
+      bChanged = true;
+      break;
+    }
 
     vRemoveChild(p_origin);
     delete p_origin;

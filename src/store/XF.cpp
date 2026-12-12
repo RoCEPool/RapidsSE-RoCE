@@ -281,7 +281,11 @@ void XF::vTransform(void)
     XF_Optimise_Late_projection::vOptimise(m_pCI);
   if (! bOptimisationOff("duplicate_filter"))
     XF_Optimise_Duplicate_filter::vOptimise(m_pCI);
-  if (! bOptimisationOff("local_gbyagg")) {
+  // (a statement whose groups must reach the origin, <gbyagg_keep_origin>,
+  // had all of this off: /optimiser_off_gbyagg_keep_origin puts that back)
+  bool bLocalOff = bOptimisationOff("local_gbyagg") ||
+                   (AM::JOB::bHasTag("<gbyagg_keep_origin>"_Stz) && bOptimisationOff("gbyagg_keep_origin"));
+  if (! bLocalOff) {
     m_pCI->vTransform(__FILE__, __func__, XF_OPTIMISE_LOCAL_GBYAGG);
     m_pCI->E.p_deck->bLocalise_gbyAgg(m_pCI);   // Card_Deck.cpp
     m_pCI->vEndTransform(__LINE__);
@@ -289,7 +293,7 @@ void XF::vTransform(void)
   // a GROUP BY not partitioned on its keys: hash cast on one, then local
   // (Card_Deck.cpp); one at a time, each followed by the local check of the
   // GROUP BYs behind it
-  if (! bOptimisationOff("repart_gbyagg") && ! bOptimisationOff("local_gbyagg")) {
+  if (! bOptimisationOff("repart_gbyagg") && ! bLocalOff) {
     for (int k = 0; k < 8; k++) {
       m_pCI->vTransform(__FILE__, __func__, XF_OPTIMISE_LOCAL_GBYAGG);
       bool bRepart = m_pCI->E.p_deck->bRepartition_gbyAgg(m_pCI);
