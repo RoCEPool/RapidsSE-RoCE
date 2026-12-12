@@ -120,7 +120,14 @@ Object* Object::pMemoryCopy(void)
 
   Object* pCopy = (Operand*)Heaps::pAllocate(eClass);
   bool bPersistent = pCopy->bGetPersistent();
-  MemLib::vCopy(pCopy,this,nSize,eClass);
+  // a row buffer: only what it holds (Pds::bLiveParts), not its megabyte
+  i8 nFront = 0, iBack = 0;
+  if (CN_PDS == eClass && Pds::bLiveParts(this, &nFront, &iBack)) {
+    MemLib::vCopy(pCopy,this,nFront,eClass);
+    MemLib::vCopy(aAdd<void*>(pCopy,iBack),aAdd<void*>(this,iBack),nSize - iBack,eClass);
+  }
+  else
+    MemLib::vCopy(pCopy,this,nSize,eClass);
   pCopy->vSetPersistent(bPersistent);
 
   //TODO: If Object derives from DataBuffer, we should not overwrite DataBuffer's members
