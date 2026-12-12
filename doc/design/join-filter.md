@@ -59,3 +59,25 @@ and o_orderdate < date '1993-01-01'` (the shape of Q09 at SF100):
 
 Same rows. The 22 TPC-H queries at SF1 keep their plans (Q09 starts from part
 there). Test: `Regression/joinBloom.test`.
+
+## The filter in front of a hash join's lookups
+
+When the join that tests the filter is a hash join in scan mode
+(`hash-join.md`), the rows of the joined table were first looked up in the
+stored rows and decoded, and only then tested: TPC-H Q09 at SF100 on two nodes
+joins lineitem to 3 million stored orders a partition, 600 million rows at
+215 ns each (129 s summed over 48 partitions), and the filter of the green
+parts keeps 5% of them. `CombinedSrc::vJoinPred` now finds the
+`<cell> <code> bloomHas` test in the join's constraint and tells the scan
+(`vExtern_HashJoinScanBloom`): the filter is tested on the cached cells of the
+buffer, a loop with the filter's words fetched ahead, and only the rows it has
+are looked up. Local SF1 (orders, lineitem, part with `/join_bloom_any`): a
+partition looks up 48 thousand of its 1.5 million rows, the stage 188 ms ->
+111 ms summed over 4 partitions, the same rows.
+
+The bytes `vJoinPred` keeps for a buffer hold what a join filter had, so the
+id of a function with a join filter in it also takes a number of the process:
+no other statement's function can read them (the 15-bit mark of the statement
+in the code alone could repeat).
+
+Job tag `/optimiser_off_hash_join_scan_filter`: lookups first, as before.

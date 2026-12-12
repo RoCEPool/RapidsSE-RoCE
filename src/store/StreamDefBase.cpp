@@ -150,6 +150,59 @@ eDM StreamDefBase::eDatum(Stz* szType)
 }
 
 /*----------------------------------------------------------------------------*/
+/* The parts of a StreamDef that hold something, for a copy or a send that    */
+/* leaves the rest out (LiveParts_T): its members with the used front of the  */
+/* workspace; the used back of the workspace, the members after it and the    */
+/* columns in use; the members after the column array. Returns how many       */
+/* parts, 0: copy it all (environment SE_ENV_STREAMDEF_WHOLE=1, or counters   */
+/* that do not fit).                                                          */
+/*----------------------------------------------------------------------------*/
+i8 StreamDefBase::nLiveParts(const void* pvStreamDef, i8* aiFrom, i8* anLen)
+{
+  static const bool st_bWhole = getenv("SE_ENV_STREAMDEF_WHOLE") != nullptr;
+  if (st_bWhole)
+    return 0;
+  StreamDefBase* pDef = (StreamDefBase*) pvStreamDef;
+  WspConvergent_t<C_64KB,void,void>* pWsp = pDef;
+  i8 nSize = (i8) sizeof(StreamDef);
+  i8 iArea = (i8) ((const char*) pWsp - (const char*) pDef);
+  i8 nTail = pWsp->nUsedTail();
+  i8 nFront = C_64KB - pWsp->nFreeBytes() - nTail;
+  i8 nCols = pDef->m_nColumns;
+  if (nTail < 0 || nFront < 0 || nFront + nTail > C_64KB || nCols < 0 || nCols > C_MAX_COLUMNS)
+    return 0;
+  i8 iCol = (i8) ((const char*) pDef->m_xaColumn - (const char*) pDef);
+  aiFrom[0] = 0;
+  anLen[0] = iArea + nFront;
+  aiFrom[1] = iArea + C_64KB - nTail;
+  anLen[1] = iCol + nCols * (i8) sizeof(Column) - aiFrom[1];
+  aiFrom[2] = iCol + C_MAX_COLUMNS * (i8) sizeof(Column);
+  anLen[2] = nSize - aiFrom[2];
+  return 3;
+}
+
+/*----------------------------------------------------------------------------*/
+/* After a copy of the live parts: the columns that are not in use are made   */
+/* as a new StreamDef has them, for a column that is added later.             */
+/*----------------------------------------------------------------------------*/
+void StreamDefBase::vLiveRest(void* pvStreamDef)
+{
+  StreamDefBase* pDef = (StreamDefBase*) pvStreamDef;
+  for (i8 i_Col = pDef->m_nColumns; i_Col < C_MAX_COLUMNS; i_Col++)
+    ::new ((void*) &pDef->m_xaColumn[i_Col]) Column();
+}
+
+namespace {
+  struct LivePartsOfStreamDef {
+    LivePartsOfStreamDef() {
+      PRIMITIVES::gxLiveParts.eClass = (int) CN_STREAMDEF;
+      PRIMITIVES::gxLiveParts.fpParts = &StreamDefBase::nLiveParts;
+      PRIMITIVES::gxLiveParts.fpRest = &StreamDefBase::vLiveRest;
+    }
+  } st_xLivePartsOfStreamDef;
+}
+
+/*----------------------------------------------------------------------------*/
 /*-- Public ------------------------------------------------------------------*/
 /*----------------------------------------------------------------------------*/
 

@@ -38,6 +38,8 @@ namespace STORE
    ~StreamDefBase(void) noexcept(false);
 
     static void vRepair(Object* pObject);
+    static i8 nLiveParts(const void* pvStreamDef, i8* aiFrom, i8* anLen);
+    static void vLiveRest(void* pvStreamDef);
 
     static eCT eColumn(Stz* szType);
     static eDM eDatum(Stz* szType);

@@ -1,0 +1,83 @@
+/*----------------------------------------------------------------------------*/
+/* sumAvgPrecision.test -- a large DECIMAL SUM stays exact, AVG has 4 digits  */
+/*----------------------------------------------------------------------------*/
+
+// A SUM that outgrows the 56-bit mantissa at the scale of its rows drops a
+// digit, and before each row added after that was rounded into the sum
+// (TPC-H Q01 at SF100: sum_charge about 0.03 off). What a rounding drops is
+// now kept beside the sum and put back by the next add (MathMacros.h,
+// bBcd_sumAt). The sums below hold three decimals (two for all rows) of rows
+// with six. The exact sums (Python, decimal) are 9116484398685.957310,
+// 19675248983702.433594, 9129776862514.778869 and 37921510244903.169773: the
+// sums must be within 0.002 of them (0.02 for all rows); rounding every row
+// was up to 0.02 off for a group.
+//
+// AVG of an exact numeric has the scale of its operand plus four
+// (Expr::pAvgDigits): TPC-H Q22 at SF100 compared c_acctbal with an average
+// rounded to two decimals and lost a customer. Here the average of 1.00,
+// 1.01, 1.01 is 1.006667: two rows are above it (none above 1.01).
+
+create table ${testName2}_lineitem (
+  L_ORDERKEY      INTEGER       NOT NULL,
+  L_PARTKEY       INTEGER       NOT NULL,
+  L_SUPPKEY       INTEGER       NOT NULL,
+  L_LINENUMBER    INTEGER       NOT NULL,
+  L_QUANTITY      DECIMAL(15,2) NOT NULL,
+  L_EXTENDEDPRICE DECIMAL(15,2) NOT NULL,
+  L_DISCOUNT      DECIMAL(15,2) NOT NULL,
+  L_TAX           DECIMAL(15,2) NOT NULL,
+  L_RETURNFLAG    CHAR(1)       NOT NULL,
+  L_LINESTATUS    CHAR(1)       NOT NULL,
+  L_SHIPDATE      DATE          NOT NULL,
+  L_COMMITDATE    DATE          NOT NULL,
+  L_RECEIPTDATE   DATE          NOT NULL,
+  L_SHIPINSTRUCT  CHAR(25)      NOT NULL,
+  L_SHIPMODE      CHAR(10)      NOT NULL,
+  L_COMMENT       VARCHAR(44)   NOT NULL
+);
+success
+load ${testName2}_lineitem "../DATA/TPCH/lineitem10k.csv";
+success
+
+select f from (select l_returnflag as f, sum(l_extendedprice * (1 - l_discount) * (1 + l_tax) * 99997) as s from ${testName2}_lineitem group by l_returnflag) x
+where (f = 'A' and s > 9116484398685.955 and s < 9116484398685.959)
+   or (f = 'N' and s > 19675248983702.431 and s < 19675248983702.436)
+   or (f = 'R' and s > 9129776862514.776 and s < 9129776862514.781)
+order by f;
+rows: ('A')
+      ('N')
+      ('R')
+
+select count(*) from (select sum(l_extendedprice * (1 - l_discount) * (1 + l_tax) * 99997) as s from ${testName2}_lineitem) x
+where s > 37921510244903.15 and s < 37921510244903.19;
+rows: (1)
+
+select l_returnflag, avg(l_quantity) from ${testName2}_lineitem group by l_returnflag order by l_returnflag;
+rows: ('A', 25.182416)
+      ('N', 25.706853)
+      ('R', 25.759834)
+
+create table ${testName2}_v (k integer not null, v decimal(12,2));
+success
+create index ${testName2}_IxV_K on ${testName2}_v (k);
+affected: 0
+load ${testName2}_v "../DATA/SumAvg/v.tbl" <field_delimiter> = "|";
+success
+
+select avg(v) from ${testName2}_v;
+rows: (1.006667)
+
+select count(*) from ${testName2}_v where v > (select avg(v) from ${testName2}_v);
+rows: (2)
+
+select k from ${testName2}_v where v < (select avg(v) from ${testName2}_v) order by k;
+rows: (1)
+
+/avg_digits_off
+select avg(v) from ${testName2}_v;
+rows: (1.01)
+
+drop table ${testName2}_v;
+success
+drop table ${testName2}_lineitem;
+success

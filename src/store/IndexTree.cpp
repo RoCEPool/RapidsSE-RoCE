@@ -1976,7 +1976,7 @@ namespace {
     std::vector<u8> auBloom;             // Bloom filter of the keys (walk)
     // scan: the buffers of the joined table partition and the cached cells
     // of its key column, read in place of a walk of the index
-    struct ScanBuf { i8 iBuffer; i8 nHeads; const i8* aiKeys; void* pPin; void* pCrw; std::vector<const i8*> vaiRange; };
+    struct ScanBuf { i8 iBuffer; i8 nHeads; const i8* aiKeys; void* pPin; void* pCrw; std::vector<const i8*> vaiRange; std::vector<const i8*> vaiFilter; };
     std::vector<ScanBuf> vScan;
     // scan: ranges [lo, hi] of columns of the joined table that a row must be
     // in (the filter behind the join, CombinedSrc::vJoinEqPre), tested on the
@@ -1984,6 +1984,13 @@ namespace {
     struct Range { i8 iCol; i8 iLo; i8 iHi; };
     std::vector<Range> vRange;
     std::vector<void*> vRangePin;
+    // scan: join filters (vBloomPlans) that the join's constraint tests on a
+    // column of the joined table (vExtern_HashJoinScanBloom, CombinedSrc::vJoinPred), tested on the
+    // cached cells before the key is looked up
+    struct FilterPre { i8 iCol; i8 iCode; };
+    std::vector<FilterPre> vFilterPre;
+    bool bTrace = false;                 // /hash_join_trace (iExtern_HashJoinMode)
+    i8 nScanRows = 0, nScanLooked = 0;   // scan: rows of the buffers, rows looked up in the stored rows
     std::vector<i8> aiScanHit;           // the hits of the buffer being joined (iExtern_HashJoinScanHits)
     std::vector<unsigned int> aiScanSel;           // its rows in the ranges, then those in the Bloom filter too
     std::vector<unsigned char> abScanIn; // a row of it is in the ranges
@@ -2167,6 +2174,11 @@ extern "C" i8 iExtern_HashJoinScanBuffer(void* aIndexInfo, i8 i, i8* piBuffer, v
 // key up row by row, between its own jumps; here it is one loop over the
 // cached keys of the buffer, and a key equal to the key before it (the lines
 // of an order follow each other) takes that key's answer.
+// the words of join filter iCode for this thread, or null when it lets every
+// row pass (not made, or off): defined with the join filters below
+static const std::atomic<u8>* auJoinFilterWords(i8 iCode, u8* puMask);
+extern "C" i8 iExtern_BloomHas(i8 iKey, i8 iCode);
+
 extern "C" i8 iExtern_HashJoinScanHits(void* aIndexInfo, i8 i, i8* piBuffer, void** paiHits)
 {
   IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
@@ -2200,6 +2212,16 @@ extern "C" i8 iExtern_HashJoinScanHits(void* aIndexInfo, i8 i, i8* piBuffer, voi
       if (pPin)
         pHash->vRangePin.push_back(pPin);
       rBufW.vaiRange.push_back(ai);
+    }
+  }
+  if (rBufW.vaiFilter.size() != pHash->vFilterPre.size()) {
+    rBufW.vaiFilter.clear();
+    for (const HashJoin::FilterPre& x : pHash->vFilterPre) {
+      void* pPin = nullptr;
+      const i8* ai = aColCacheColumn(rBufW.pCrw, x.iCol, &pPin);
+      if (pPin)
+        pHash->vRangePin.push_back(pPin);
+      rBufW.vaiFilter.push_back(ai);
     }
   }
   const HashJoin::Range* axRange = pHash->vRange.data();
@@ -2241,6 +2263,38 @@ extern "C" i8 iExtern_HashJoinScanHits(void* aIndexInfo, i8 i, i8* piBuffer, voi
         nSel += abIn[k];
       }
     }
+    // The join filters on a column of the joined table: TPC-H Q09 at SF100
+    // joins lineitem to the orders stored here, 600 million rows of which the
+    // filter of the green parts behind the join keeps 5%. Every row was
+    // looked up in the stored orders (a table of 3 million keys a partition)
+    // and decoded first, 215 ns a row. Here the filter is tested on the cached
+    // l_partkey cells and only its rows are looked up (job tag
+    // /optimiser_off_hash_join_scan_filter: none set).
+    for (size_t f = 0; f < pHash->vFilterPre.size(); f++) {
+      const i8* __restrict aiV = f < rBufW.vaiFilter.size() ? rBufW.vaiFilter[f] : nullptr;
+      u8 uFilterMask = 0;
+      const std::atomic<u8>* auWords = aiV ? auJoinFilterWords(pHash->vFilterPre[f].iCode, &uFilterMask) : nullptr;
+      if (! auWords)
+        continue;
+      if (bAll) {
+        for (i8 k = 0; k < nHeads; k++)
+          aiSel[k] = (unsigned int) k;
+        nSel = nHeads;
+        bAll = false;
+      }
+      i8 nIn = 0;
+      for (i8 j = 0; j < nSel; j++) {
+        if (j + 16 < nSel)
+          __builtin_prefetch(&auWords[(HashJoin::uHash(aiV[aiSel[j + 16]]) >> 18) & uFilterMask]);
+        unsigned int k = aiSel[j];
+        i8 iV = aiV[k];
+        u8 u = HashJoin::uHash(iV);
+        u8 uBits = (1ull << (u & 63)) | (1ull << ((u >> 6) & 63)) | (1ull << ((u >> 12) & 63));
+        aiSel[nIn] = k;
+        nIn += (i8) ((iV != C_DATUM_NULL) & ((auWords[(u >> 18) & uFilterMask].load(std::memory_order_relaxed) & uBits) == uBits));
+      }
+      nSel = nIn;
+    }
     if (auBloom) {
       i8 nIn = 0;
       if (bAll)
@@ -2261,6 +2315,8 @@ extern "C" i8 iExtern_HashJoinScanHits(void* aIndexInfo, i8 i, i8* piBuffer, voi
       nSel = nIn;
       bAll = false;
     }
+    pHash->nScanRows += nHeads;
+    pHash->nScanLooked += nSel;
     for (i8 j = 0; j < nSel; j++) {
       i8 k = bAll ? j : (i8) aiSel[j];
       if (j + 8 < nSel)
@@ -2299,6 +2355,16 @@ extern "C" i8 iExtern_HashJoinScanHits(void* aIndexInfo, i8 i, i8* piBuffer, voi
           i8 iV = aaiRange[r][k];
           bOut = iV == C_DATUM_NULL || iV < axRange[r].iLo || iV > axRange[r].iHi;
         }
+      if (bOut)
+        continue;
+    }
+    {
+      bool bOut = false;
+      for (size_t f = 0; f < pHash->vFilterPre.size() && ! bOut; f++) {
+        const i8* aiV = f < rBufW.vaiFilter.size() ? rBufW.vaiFilter[f] : nullptr;
+        if (aiV)
+          bOut = aiV[k] == C_DATUM_NULL || ! iExtern_BloomHas(aiV[k], pHash->vFilterPre[f].iCode);
+      }
       if (bOut)
         continue;
     }
@@ -2349,12 +2415,31 @@ extern "C" void vExtern_HashJoinScanRange(void* aIndexInfo, i8 iCol, i8 iLo, i8 
     return;
   if (iCol < 0) {
     pHash->vRange.clear();
-    for (HashJoin::ScanBuf& x : pHash->vScan)
+    pHash->vFilterPre.clear();
+    for (HashJoin::ScanBuf& x : pHash->vScan) {
       x.vaiRange.clear();
+      x.vaiFilter.clear();
+    }
     return;
   }
   if (pHash->vRange.size() < 8)
     pHash->vRange.push_back(HashJoin::Range{iCol, iLo, iHi});
+}
+
+// scan: a row of the joined table is joined only when join filter iCode has
+// the cell of its column iCol (vExtern_HashJoinScanRange with iCol -1 forgets
+// these too). Only a shortcut: the constraint of the join still tests every
+// joined row.
+extern "C" void vExtern_HashJoinScanBloom(void* aIndexInfo, i8 iCol, i8 iCode)
+{
+  IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
+  HashJoin* pHash = (HashJoin*) pIndexInfo->m_aHashJoin;
+  if (! pHash || iCol < 0 || pHash->vFilterPre.size() >= 4)
+    return;
+  for (const HashJoin::FilterPre& x : pHash->vFilterPre)
+    if (x.iCol == iCol && x.iCode == iCode)
+      return;
+  pHash->vFilterPre.push_back(HashJoin::FilterPre{iCol, iCode});
 }
 
 // iFlags (job tags, read when the code was made: the tag set is not read
@@ -2403,6 +2488,7 @@ extern "C" i8 iExtern_HashJoinMode(void* aIndexInfo, i8 iFlags)
   if (! (iFlags & 16) && bHashJoinScanPrepare(pIndexInfo, pHash)) {
     if (iFlags & 8)
       vTrace("hash join: scan of %lld buffers\n"_Stz, (long long) pHash->vScan.size());
+    pHash->bTrace = (iFlags & 8) != 0;
     return 3;
   }
   return 1;
@@ -2847,6 +2933,10 @@ extern "C" void vExtern_HashJoinFree(void* aIndexInfo)
   pIndexInfo->m_aJoinHashPin = nullptr;
   pIndexInfo->m_aJoinHash = nullptr;
   pIndexInfo->m_bJoinHashSmall = 0;
+  if (pIndexInfo->m_aHashJoin && ((HashJoin*) pIndexInfo->m_aHashJoin)->bTrace)
+    vTrace("hash join: scan read %lld rows, looked %lld up (%lld join filters tested first)\n"_Stz,
+           ((HashJoin*) pIndexInfo->m_aHashJoin)->nScanRows, ((HashJoin*) pIndexInfo->m_aHashJoin)->nScanLooked,
+           (i8) ((HashJoin*) pIndexInfo->m_aHashJoin)->vFilterPre.size());
   delete (HashJoin*) pIndexInfo->m_aHashJoin;
   pIndexInfo->m_aHashJoin = nullptr;
   pIndexInfo->m_auHjBloom = nullptr;
@@ -3056,6 +3146,15 @@ extern "C" i8 iExtern_BloomAdd(i8 iKey, i8 iCode)
   if ((uOld & uBits) != uBits && p->nKeys.fetch_add(1, std::memory_order_relaxed) + 1 > p->nMaxKeys)
     p->bOff.store(true, std::memory_order_relaxed);
   return 0;
+}
+
+static const std::atomic<u8>* auJoinFilterWords(i8 iCode, u8* puMask)
+{
+  Bloom* p = pBloomFast(iCode, false);
+  if (! p || p->bOff.load(std::memory_order_relaxed))
+    return nullptr;
+  *puMask = p->uMask;
+  return p->au.data();
 }
 
 extern "C" i8 iExtern_BloomHas(i8 iKey, i8 iCode)

@@ -24,3 +24,4 @@ joinProjectDup.test
 joinIndexPtn.test
 joinBloom.test
 repartGbyAgg.test
+sumAvgPrecision.test

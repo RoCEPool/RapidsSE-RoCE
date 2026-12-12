@@ -1250,6 +1250,42 @@ void Pds::vPostRecv(void* pvPds)
 }
 
 /*----------------------------------------------------------------------------*/
+/* The parts of a row buffer that hold something.                             */
+/*                                                                            */
+/* A Pds is a megabyte (C_SIZE_LARGE_OBJECT): its members, then the area of   */
+/* m_xWsp, where rows grow from the front and skip list blocks from the back, */
+/* then the footer. A buffer was copied whole when it was handed to the next  */
+/* stage (pDuplicateOperand) and sent whole to another node (bSendObject).    */
+/* A hash cast makes one buffer for every pair of partitions, most of them    */
+/* with a few rows: with 48 partitions on two nodes that is 2304 megabytes a  */
+/* cast, half of it through the socket between the nodes, and every stage     */
+/* behind a hash cast ended about 0.5 s after its rows were done (TPC-H at    */
+/* SF100 on two AWS machines; one node with 24 partitions and SF0.1 shows the */
+/* same: Q02 took 615 ms for 40 ms of work). Now the first *pnFront bytes and */
+/* the bytes from offset *piBack on are copied or sent: the rest is free.     */
+/* false: copy it all (environment SE_ENV_PDS_WHOLE=1, or the counters of the */
+/* area are not what they should be).                                         */
+/*----------------------------------------------------------------------------*/
+bool Pds::bLiveParts(const void* pvPds, i8* pnFront, i8* piBack)
+{
+  _static_
+
+  static const bool st_bWhole = getenv("SE_ENV_PDS_WHOLE") != nullptr;
+  if (st_bWhole)
+    return false;
+  const Pds* pPds = (const Pds*) pvPds;
+  i8 nArea = (i8) sizeof(pPds->m_xWsp.m_yaByteArea);
+  i8 nHead = pPds->m_xWsp.m_nUsedHead;
+  i8 nTail = pPds->m_xWsp.m_nUsedTail;
+  if (nHead < 0 || nTail < 0 || nHead + nTail > nArea)
+    return false;
+  i8 iArea = (i8) ((const char*) pPds->m_xWsp.m_yaByteArea - (const char*) pPds);
+  *pnFront = iArea + nHead;
+  *piBack = iArea + nArea - nTail;
+  return true;
+}
+
+/*----------------------------------------------------------------------------*/
 /* print rows                                                                 */
 /*----------------------------------------------------------------------------*/
 void Pds::vPrintRows(StreamDef* pStreamDef, File* pFilePtr, Stz* szLabel)

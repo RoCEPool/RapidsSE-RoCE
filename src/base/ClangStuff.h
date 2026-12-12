@@ -32,6 +32,7 @@ extern unsigned char* aExtern_ColCacheJoinPred(i8 iBuffer, u8 uPredId, i8* pnRow
 extern void vExtern_PotAllotRowPdsDir(void* aDynamicT, i8 iDir, byte* aMixIn, i8 iMixInLen, char** aazStrArea, i8* pnMaxStrAreaLen) __attribute__((weak_import));
 extern i8 iExtern_HashJoinScanHits(void* aIndexInfo, i8 i, i8* piBuffer, void** paiHits) __attribute__((weak_import));
 extern void vExtern_HashJoinScanRange(void* aIndexInfo, i8 iCol, i8 iLo, i8 iHi) __attribute__((weak_import));
+extern void vExtern_HashJoinScanBloom(void* aIndexInfo, i8 iCol, i8 iCode) __attribute__((weak_import));
 extern i8 iExtern_HashJoinMode(void* aIndexInfo, i8 iFlags) __attribute__((weak_import));
 extern i8 iExtern_HashJoinScanBuffer(void* aIndexInfo, i8 i, i8* piBuffer, void** paiKeys) __attribute__((weak_import));
 extern i8 iExtern_BloomAdd(i8 iKey, i8 iCode) __attribute__((weak_import));

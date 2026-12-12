@@ -127,6 +127,7 @@ namespace Parser
     // Replaces every AVG(x) in pExpr with SUM(x) / COUNT(x), for an aggregation
     // that runs at one level only (the execution engine has no AVG).
     static void vExpandAvg(QueryNode* pExpr, PlanNode* pRootNode);
+    static QueryNode* pAvgDigits(QueryNode* pNumerator, eCT eAvgType);
 
     // Modifies subexpressions by promoting/casting data types so that they
     // are type compatible with this expression. Modifies the expression

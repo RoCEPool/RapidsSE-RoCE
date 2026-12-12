@@ -1664,6 +1664,11 @@ void OpSketch::vPushAggCol(TypedStack* pExprStack, ePE ePreExp, eDM eExprType,i8
         // push col on both stacks
         sOperation.vSprint("_PSH_COL(aDynamicT->m_aiPayload[%lld])"_Stz, i_ColPL);
         pExprStack->vPushStr(sOperation);
+        // the cell of a DECIMAL sum (MathMacros.h, bBcd_sumAt)
+        if (eExprType == DM_BCD) {
+          sOperation.vSprint("_SUM_AT(aDynamicT->m_aiPayload[%lld])"_Stz, i_ColPL);
+          pExprStack->vPushStr(sOperation);
+        }
       }
       else {
         RASSERT(m_eSketchKind == SK_AGGREG ||
@@ -1671,6 +1676,10 @@ void OpSketch::vPushAggCol(TypedStack* pExprStack, ePE ePreExp, eDM eExprType,i8
         // push col on both stacks
         sOperation.vSprint("_PSH_COL(%s)"_Stz, sStructColumn.azChar());
         pExprStack->vPushStr(sOperation);
+        if (eExprType == DM_BCD) {
+          sOperation.vSprint("_SUM_AT(%s)"_Stz, sStructColumn.azChar());
+          pExprStack->vPushStr(sOperation);
+        }
       }
 
       sOperation = aFM[eMacro_Sum[eExprType][eExprType]];

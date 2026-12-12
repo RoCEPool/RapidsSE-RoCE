@@ -24,6 +24,8 @@ namespace STORE
     i8   m_nStageRows = 0;
     i8   m_nStageFirstNs = 0;   // wall clock (CLOCK_REALTIME) of the first call, ns
     i8   m_nStageLastNs = 0;    // and of the end of the last
+    i8   m_nStageRowsLastNs = 0;  // wall clock of the end of the last call with rows
+    i8   m_nStageMarkNs = 0;      // the time in the calls without rows (markers: the end of the stream)
     s256 m_sStageName;
 
   private:

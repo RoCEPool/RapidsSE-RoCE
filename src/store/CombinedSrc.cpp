@@ -9,6 +9,9 @@
 #include <cstring>
 #include <vector>
 #include <sstream>
+#include <atomic>
+#include <ctime>
+#include <unistd.h>
 #include "BASE.h"
 
 #include "Stream.hpp"
@@ -2720,12 +2723,82 @@ void CombinedSrc::vJoinPred(void)
     if (! bOk || ! uMask)
       continue;
 
+    // A join filter among the tests ("<cell> <code> bloomHas", put into the
+    // constraint by Stencil::vBloomPlans), with nothing but ANDs behind it: a
+    // row the filter does not have fails the constraint. The scan of a hash
+    // join then tests the filter on the cached cells of the buffer before it
+    // looks a key up in the stored rows (vExtern_HashJoinScanBloom). TPC-H Q09
+    // at SF100 on two nodes: lineitem joined to the stored orders, 600 million
+    // rows looked up and decoded (215 ns a row, 129 s over 48 partitions) for
+    // the 5% whose part is green. Job tag /optimiser_off_hash_join_scan_filter.
+    bool bHasJoinFilter = sBody.find("_BLOOM_HAS(") != std::string::npos;
+    if (bHasJoinFilter && ! AM::JOB::bHasTag("<optimiser_off_hash_join_scan_filter>"_Stz)) {
+      std::vector<std::string> vL;
+      std::istringstream xB(sBody);
+      for (std::string sLine; std::getline(xB, sLine); )
+        vL.push_back(sLine.substr(sLine.find_first_not_of(' ')));
+      std::string sScan;
+      for (size_t i = 2; i < vL.size(); i++) {
+        if (vL[i].compare(0, 11, "_BLOOM_HAS(") != 0)
+          continue;
+        bool bAnds = true;
+        for (size_t j = i + 1; j < vL.size() && bAnds; j++)
+          bAnds = vL[j].compare(0, 12, "_AND_BOLBOL(") == 0 || vL[j].compare(0, 11, "_BLOOM_HAS(") == 0 ||
+                  vL[j].compare(0, 9, "_PSH_COL(") == 0 || vL[j].compare(0, 9, "_PSH_INT(") == 0;
+        const std::string& sC = vL[i - 2];
+        const std::string& sK = vL[i - 1];
+        static const std::string sColPush = "_PSH_COL(aaCcJ[";
+        if (! bAnds || sC.compare(0, sColPush.size(), sColPush) != 0 || sK.compare(0, 9, "_PSH_INT(") != 0 || sK.back() != ')')
+          continue;
+        std::string sCol = sC.substr(sColPush.size(), sC.find(']') - sColPush.size());
+        std::string sKey = sK.substr(9, sK.size() - 10);
+        if (sCol.find_first_not_of("0123456789") != std::string::npos || sKey.find_first_not_of("0123456789") != std::string::npos)
+          continue;
+        sScan += ", " + sCol + ", " + sKey + "LL);\n";
+      }
+      // at the start of the scan of this join: "  L_HJScan<n>:" in front of its "\tL_IndexDeref_<n>:"
+      size_t pD = sCode.rfind("\tL_IndexDeref_", pC);
+      if (! sScan.empty() && pD != std::string::npos) {
+        size_t pN = pD + 14;
+        std::string sN = sCode.substr(pN, sCode.find(':', pN) - pN);
+        std::string sLabel = "  L_HJScan" + sN + ":\n";
+        size_t pH = sCode.rfind(sLabel, pD);
+        size_t pX = sCode.rfind("iIndexBuffer = aDynamicT->m_xIndexInfoJ[", pC);
+        if (pH != std::string::npos && pX != std::string::npos && pX > pD) {
+          std::string sIx = sCode.substr(pX + 40, sCode.find(']', pX) - pX - 40);
+          std::string sCalls;
+          for (size_t a = 0; a < sScan.size(); ) {
+            size_t b = sScan.find('\n', a);
+            sCalls += "  vExtern_HashJoinScanBloom(&aDynamicT->m_xIndexInfoJ[" + sIx + "]" + sScan.substr(a, b + 1 - a);
+            a = b + 1;
+          }
+          // behind the lines vJoinEqPre put there (they forget the ranges first)
+          size_t pIns = pH + sLabel.size();
+          while (sCode.compare(pIns, 28, "  vExtern_HashJoinScanRange(") == 0)
+            pIns = sCode.find('\n', pIns) + 1;
+          sCode.insert(pIns, sCalls);
+          pC += sCalls.size(); pJ += sCalls.size(); pM += sCalls.size(); pA += sCalls.size();
+          pFrom += sCalls.size();
+        }
+      }
+    }
+
     // the function and its id (a hash of its text)
     std::string sFun = "vJoinPred_" + sStage + "_" + std::to_string(nDone);
     u8 uId = 1469598103934665603ull;
     for (char c : sBody)
       uId = (uId ^ (unsigned char) c) * 1099511628211ull;
     uId = (uId ^ uMask) * 1099511628211ull;
+    // The bytes of a buffer are kept by this id for the statements that come
+    // after. With a join filter among the tests they hold what that filter
+    // had: only this code may read them again. (Before the filters had a mark
+    // of their statement, TPC-H Q08 and Q09 at SF100 made the same function,
+    // and Q09 read the bytes of Q08's filter: the wrong rows of #105.) The
+    // mark has 15 bits, so the id takes a number of this process as well.
+    if (bHasJoinFilter) {
+      static std::atomic<u8> st_uJoinPredNo{0};
+      uId = (uId ^ (++st_uJoinPredNo + ((u8) getpid() << 32) + ((u8) time(nullptr) << 44))) * 1099511628211ull;
+    }
     if (uId == 0)
       uId = 1;
     sFuns += "/* join constraint of " + sStage + " over the cached columns of a buffer, in storage order\n"

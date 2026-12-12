@@ -180,6 +180,12 @@ void Step::vDynamicExecute(void)
       if (pDynamic->m_nStageCalls == 0)
         pDynamic->m_nStageFirstNs = nW - nDur;
       pDynamic->m_nStageLastNs = nW;
+      // (a hash join probes at the marker that ends its rows: that time, and
+      // when the last rows came, tell a late marker from a long one)
+      if (pDataBuffer)
+        pDynamic->m_nStageRowsLastNs = nW;
+      else
+        pDynamic->m_nStageMarkNs += nDur;
     }
     pDynamic->m_nStageCalls++;
     if (pDataBuffer)

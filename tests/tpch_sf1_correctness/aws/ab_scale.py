@@ -53,14 +53,20 @@ def stages_of(lines):
     """Per stage, from the "stageTime" lines of one run (every partition of every node):
     [handler ms summed over the partitions, rows, the most ms of one partition, when the stage
     started and ended (ms from the start of the first stage: the first call of any partition,
-    the end of the last call of any partition)]."""
+    the end of the last call of any partition), and with a build that reports them: when
+    the last rows came to any partition (ms), the most ms one partition spent in the calls
+    without rows (the marker at the end of the rows: a hash join probes there)]."""
     st = {}
     for l in lines:
-        m = re.search(r'stageTime (\S+) (\d+) us calls (\d+) rows (\d+)(?: first (\d+) last (\d+))?', l)
+        m = re.search(r'stageTime (\S+) (\d+) us calls (\d+) rows (\d+)(?: first (\d+) last (\d+))?(?: rowslast (\d+) marks (\d+))?', l)
         if not m:
             continue
         us = int(m.group(2))
-        d = st.setdefault(m.group(1), [0.0, 0, 0.0, None, None])
+        d = st.setdefault(m.group(1), [0.0, 0, 0.0, None, None, None, 0.0])
+        if m.group(7):
+            if int(m.group(7)):
+                d[5] = int(m.group(7)) if d[5] is None else max(d[5], int(m.group(7)))
+            d[6] = max(d[6], int(m.group(8)) / 1000.0)
         d[0] += us / 1000.0
         d[1] += int(m.group(4))
         d[2] = max(d[2], us / 1000.0)
@@ -73,6 +79,8 @@ def stages_of(lines):
     for k, v in sorted(st.items()):
         span = [round((v[3] - t0) / 1000.0, 1), round((v[4] - t0) / 1000.0, 1)] if t0 is not None and v[3] is not None else [None, None]
         out[k] = [round(v[0], 1), v[1], round(v[2], 1)] + span
+        if t0 is not None and v[5] is not None:      # the last rows came (ms), the longest marker time of a partition (ms)
+            out[k] += [round((v[5] - t0) / 1000.0, 1), round(v[6], 1)]
     return out
 
 
