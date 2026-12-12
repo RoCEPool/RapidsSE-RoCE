@@ -7,6 +7,17 @@
 
 namespace PRIMITIVES
 {
+  // A class whose objects are copied and sent with only the parts that hold something
+  // (Object::pMemoryCopy, Socket::bSendObject). fpParts gives up to 3 ranges of the object
+  // (offset, length; ascending, the first from 0) and returns how many, 0: all of it.
+  // fpRest makes the parts that were left out valid in the copy.
+  struct LiveParts_T {
+    int eClass;
+    i8 (*fpParts)(const void* pvObject, i8* aiFrom, i8* anLen);
+    void (*fpRest)(void* pvObject);
+  };
+  extern LiveParts_T gxLiveParts;
+
   class Object : public Header
   {
   private:

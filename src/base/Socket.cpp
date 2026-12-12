@@ -373,6 +373,21 @@ bool Socket::bSendObject(Object* pObject, SysCall& roSysCall, eSY eSendWhy)
     // how much follows (bPdsRecv)
     bResult = bBytesSend(pObject,nPdsFront,roSysCall) &&
               bBytesSend(aAdd<void*>(pObject,iPdsBack),nBytes - iPdsBack,roSysCall);
+  } else if (gxLiveParts.eClass == (int) eClass) {
+    // a stream definition: its header, then which parts follow (3 pairs of
+    // offset and length, the count first; 0: all of it), then the parts
+    // (bLivePartsRecv)
+    i8 anHow[7] = { 0, 0, 0, 0, 0, 0, 0 };
+    anHow[0] = gxLiveParts.fpParts(pObject,&anHow[1],&anHow[4]);
+    i8 nHeader = (i8) sizeof(Object);
+    bResult = bBytesSend(pObject,nHeader,roSysCall) && bBytesSend(anHow,sizeof(anHow),roSysCall);
+    if (bResult && anHow[0] <= 0)
+      bResult = bBytesSend(aAdd<void*>(pObject,nHeader),nBytes - nHeader,roSysCall);
+    for (i8 i_Part = 0; bResult && i_Part < anHow[0]; i_Part++) {
+      i8 iFrom = anHow[1 + i_Part], nLen = anHow[4 + i_Part];
+      if (0 == i_Part) { iFrom += nHeader; nLen -= nHeader; }
+      bResult = bBytesSend(aAdd<void*>(pObject,iFrom),nLen,roSysCall);
+    }
   } else {
     // By default, just send the bytes of the object
     bResult = bBytesSend(pObject,nBytes,roSysCall);
@@ -569,6 +584,38 @@ bool Socket::bPdsRecv(Object* pPds, SysCall& roSysCall)
 }
 
 /*----------------------------------------------------------------------------*/
+/* The rest of an object of the class of gxLiveParts whose header is in       */
+/* pObject (see bSendObject): which parts were sent, then the parts. What was */
+/* not sent is made valid (fpRest).                                           */
+/*----------------------------------------------------------------------------*/
+bool Socket::bLivePartsRecv(Object* pObject, eCN eClass, SysCall& roSysCall)
+{
+  _precondition_(_MAGIC_,CN_SOCKET,_FOOTER_);
+
+  i8 nSize = gxaSizeHeap[eClass].m_nClassSize;
+  i8 nHeader = (i8) sizeof(Object);
+  i8 anHow[7];
+  if (! bBytesRecv(anHow, sizeof(anHow), roSysCall))
+    return false;
+  if (anHow[0] <= 0)
+    return bBytesRecv(aAdd<void*>(pObject,nHeader), nSize - nHeader, roSysCall);
+  if (anHow[0] > 3)
+    return false;
+  i8 iEnd = nHeader;
+  for (i8 i_Part = 0; i_Part < anHow[0]; i_Part++) {
+    i8 iFrom = anHow[1 + i_Part], nLen = anHow[4 + i_Part];
+    if (0 == i_Part) { iFrom += nHeader; nLen -= nHeader; }
+    if (iFrom < iEnd || nLen < 0 || iFrom + nLen > nSize)
+      return false;
+    if (nLen && ! bBytesRecv(aAdd<void*>(pObject,iFrom), nLen, roSysCall))
+      return false;
+    iEnd = iFrom + nLen;
+  }
+  gxLiveParts.fpRest(pObject);
+  return true;
+}
+
+/*----------------------------------------------------------------------------*/
 /* complete the recv of next object from this socket                          */
 /*----------------------------------------------------------------------------*/
 Object* Socket::pObjectRecv(eCN eClass)
@@ -617,6 +664,7 @@ Object* Socket::pObjectRecv(eCN eClass)
     i8 nRemainingBytes = nSize - sizeof(Object);
 
     bool bResult = CN_PDS == eClass ? bPdsRecv(pReceivedObject, oSysCall)
+                 : gxLiveParts.eClass == (int) eClass ? bLivePartsRecv(pReceivedObject, eClass, oSysCall)
                                     : bBytesRecv(aBody, nRemainingBytes, oSysCall);
     if (!bResult) {
       vTrace("Socket::pRecvObject (body) : bRecvBytes returned false\n"_Stz);
@@ -695,6 +743,7 @@ Object* Socket::pObjectRecv_lowmem(eCN eClass)
   i8 nRemainingBytes = gxaSizeHeap[eClass].m_nClassSize - sizeof(Object);
 
   bool bResult = CN_PDS == eClass ? bPdsRecv((Object*) aLowBuff, oSysCall)
+               : gxLiveParts.eClass == (int) eClass ? bLivePartsRecv((Object*) aLowBuff, eClass, oSysCall)
                                   : bBytesRecv(aLowBody,nRemainingBytes,oSysCall);
   UNUSED(bResult);
 

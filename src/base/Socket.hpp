@@ -64,6 +64,7 @@ namespace BASE
     bool    bWLHeaderRecv(void);
     Object* pObjectRecv(eCN eClass);
     bool bPdsRecv(Object* pPds, SysCall& roSysCall);
+    bool bLivePartsRecv(Object* pObject, eCN eClass, SysCall& roSysCall);
     Object* pObjectRecv_lowmem(eCN eClass);
     Object* pWLMsgRecv();
     Object* pWLMsgRecv_lowmem();
