@@ -133,6 +133,14 @@ def duckdb_reference(data_dir, out):
             dt = (time.time() - t0) * 1000
             best = dt if best is None or dt < best else best
         TIMES_MS[q] = round(best, 1)
+        # DuckDB's own account of the query, operator by operator (time and rows), to set
+        # against the stage times of RapidsSE: <out>/duckdb_profile/q<NN>.txt
+        try:
+            prof = con.execute('EXPLAIN ANALYZE ' + sql).fetchall()
+            os.makedirs(os.path.join(out, 'duckdb_profile'), exist_ok=True)
+            c.write(os.path.join(out, 'duckdb_profile', 'q%s.txt' % q), '\n'.join(str(r[-1]) for r in prof) + '\n')
+        except Exception as e:
+            print('   DuckDB profile of Q%s not taken: %s' % (q, str(e)[:120]), flush=True)
     con.close()   # frees DuckDB's memory before RapidsSE loads the same data
     return {'engine': 'DuckDB ' + duckdb.__version__, 'numeric_tolerance': '0.01', 'load_seconds': load_s,
             'load_by_table_s': dict(LOAD_BY_TABLE)}
