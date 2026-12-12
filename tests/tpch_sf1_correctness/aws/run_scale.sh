@@ -185,12 +185,14 @@ fi
 phase run "DuckDB reference (this machine), then RapidsSE on $NODES node(s), 22 queries"
 cd "$REPO_DIR/tests/tpch_sf1_correctness/scripts"
 TPCH_SCALE=$SF TPCH_SE_PARTITIONS=$PARTS TPCH_SE_THREADS=$THREADS TPCH_SE_SIZE=$SE_SIZE \
-TPCH_SE_LOAD_TIMEOUT=14400 TPCH_BUILD_NOTE="RapidsSE built with -O2." \
+TPCH_SE_LOAD_TIMEOUT=14400 TPCH_BUILD_NOTE="RapidsSE built with -O2." TPCH_STAGE_TIMES=1 \
   python3 -u run_all.py --reference duckdb --data-dir "$DATA" --timeout "$QTIMEOUT" 2>&1 \
   | while IFS= read -r l; do echo "$l" >> "$WORK/run.log"; case "$l" in *"load:"*|*"count(*)"*|*"did not come up"*|*Q[0-9][0-9]*|*round*|*report:*|*DuckDB*|*Error*|*rror:*) status "$l";; esac; done
 RC=${PIPESTATUS[0]}
 REPORT=$(ls -td "$REPO_DIR"/tests/tpch_sf1_correctness/reports/*/ 2>/dev/null | head -1)
 [ -n "$REPORT" ] && cp -r "$REPORT" "$WORK/report" && cp "$REPORT/matrix.md" "$WORK/matrix.md"
+# DuckDB's operator times and rows of every query (run_reference.py), next to the report
+[ -d "$WORK/report" ] && cp -r "$REPO_DIR/tests/tpch_sf1_correctness/reference/expected_results/duckdb_profile" "$WORK/report/" 2>/dev/null || true
 # the log of node 2 next to the report (it is written on node 2's host)
 [ "$NODES" = 2 ] && [ -n "$REPORT" ] && for f in $(on2 "ls $REPORT/round*/node2.log $NODE2_DIR/se*.log 2>/dev/null"); do
   on2 "tail -c 2000000 $f" > "$WORK/report/node2_$(basename "$f")" 2>/dev/null; done

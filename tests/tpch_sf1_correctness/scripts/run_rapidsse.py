@@ -81,8 +81,11 @@ def alive():
 
 
 def stop():
+    # A killed node with hundreds of GB mapped takes many seconds to go, and it holds its ports
+    # until then: the next node started on them exits at once. So wait until no node is left.
     for i in ([0] if SAME_HOST else range(NODES)):
-        on_node(i, 'pkill -9 -x rapidsse; sleep 1; rm -f /dev/shm/SE_*; true')
+        on_node(i, 'pkill -9 -x rapidsse; for i in $(seq 300); do pgrep -x rapidsse > /dev/null || break; sleep 1; done; '
+                   'sleep 1; rm -f /dev/shm/SE_*; true')
 
 
 def node_command(i):
@@ -186,9 +189,20 @@ def load_schema(data_dir):
 
 
 
-def start_nodes(node_log):
+def start_nodes(node_log, tries=3):
     """Starts TPCH_SE_NODES nodes (default one) with TPCH_SE_PARTITIONS partitions each (default two) and waits
-    until they see each other. No table is made."""
+    until they see each other. No table is made. When they do not come up (a port still held, say)
+    they are stopped and started again, up to `tries` times in all."""
+    for attempt in range(tries):
+        if _start_nodes_once(node_log):
+            return
+        print('  start %d of %d failed%s' % (attempt + 1, tries, attempt + 1 < tries and ': again in 20 s' or ''), flush=True)
+        if attempt + 1 < tries:
+            stop()
+            time.sleep(20)
+
+
+def _start_nodes_once(node_log):
     stop()
     for i in range(NODES):
         log = node_log if i == 0 else node_log.replace('.log', '%d.log' % (i + 1))
@@ -202,9 +216,9 @@ def start_nodes(node_log):
         # every node is listed twice by "nodes" once the cluster has formed
         out = shell('select * from nodes;', 20)[1]
         if '"NodeId"' in out and len(set(l.split(',')[0] for l in out.splitlines()[1:] if l.strip())) >= NODES:
-            break
-    else:
-        print('  the %d node(s) did not come up within 90 s' % NODES, flush=True)
+            return True
+    print('  the %d node(s) did not come up within 90 s' % NODES, flush=True)
+    return False
 
 
 def start(data_dir, node_log):
@@ -323,6 +337,15 @@ def run_query(q, sql, out_dir, timeout, data_dir, node_log):
             # every phase of the best run and the engine time of each run, the first one first:
             # the first run after a load also decodes the columns it reads into the column cache
             r['engine_runs_ms'] = ph.pop('runs', [])
+            # TPCH_STAGE_TIMES=1 (the scale run sets it): one more run with /stageTimes, so that the
+            # report itself holds every stage's work, rows, start, end and gaps (aws/ab_scale.py)
+            if os.environ.get('TPCH_STAGE_TIMES') == '1' and alive():
+                try:
+                    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'aws'))
+                    import ab_scale
+                    r['stages'] = ab_scale.run_with_stages(stmt, timeout)[3]
+                except Exception as e:
+                    r['stages_error'] = str(e)[:200]
             r['phases_ms'] = {k: round(v, 1) for k, v in ph.items()}
     c.write(os.path.join(out_dir, 'logs', 'q%s.log' % q), '\n'.join(log) + '\n')
     return r

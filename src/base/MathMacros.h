@@ -128,6 +128,81 @@ static inline bool bBcd_add(union Bcd_T a, union Bcd_T b, int iSign, union Bcd_T
   return bBcd_fit(iSign > 0 ? xA + xB : xA - xB, iScaleA, pResult);
 }
 
+// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+// A running SUM that has outgrown the mantissa.
+//
+// bBcd_add drops a digit of every row it adds once the sum no longer fits at
+// the scale of the rows, and the rounding of each row stays in the sum:
+// TPC-H Q01 at SF100 adds 3 million rows of scale 6 per group and partition
+// into a sum of scale 5, about 0.004 off per partition and 0.03 over 48,
+// where DuckDB (a 128-bit sum) is exact. The sum has one cell (the payload
+// of the group), so what a rounding dropped is kept beside it: a small table
+// of this thread, by the address of the cell, holds the part of the exact
+// sum that the cell does not (below one unit of the cell's last digit) and
+// the next add puts it back in. A cell whose entry another cell took, or
+// that goes on in another thread, loses at most that one unit, once.
+// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+#define C_BCD_SUM_CELLS 64
+struct BcdSumRest_T { i8* m_pCell; i8 m_iRest; i8 m_iScale; };
+static __thread struct BcdSumRest_T gaxBcdSumRest[C_BCD_SUM_CELLS] __attribute__ ((unused));
+
+// a new sum starts in the cell: what an earlier sum at this address left goes
+static inline void vBcd_sumStart(i8* pCell)
+{
+  struct BcdSumRest_T* pRest = &gaxBcdSumRest[((u8)pCell >> 3) & (C_BCD_SUM_CELLS - 1)];
+  if (pRest->m_pCell == pCell)
+    pRest->m_pCell = 0;
+}
+
+// sum + v into the cell's value; returns false on overflow
+static inline bool bBcd_sumAt(union Bcd_T sum, union Bcd_T v, i8* pCell, union Bcd_T* pResult)
+{
+  // the usual case in 64 bits, as in bBcd_add
+  if (sum.m_iScale == v.m_iScale) {
+    i8 iSum = (i8)sum.m_iMantissa + (i8)v.m_iMantissa;
+    if (iSum <= C_BCD_MAX && iSum >= C_BCD_MIN) {
+      pResult->m_iMantissa = iSum;
+      pResult->m_iScale = sum.m_iScale;
+      return true;
+    }
+  }
+  i8 iScaleA = sum.m_iScale;
+  i8 iScaleB = v.m_iScale;
+  if (iScaleA > iScaleB + 18 || iScaleB > iScaleA + 18)
+    return bBcd_add(sum, v, 1, pResult);
+  __int128 x = sum.m_iMantissa;
+  __int128 xB = v.m_iMantissa;
+  i8 iScale = iScaleA > iScaleB ? iScaleA : iScaleB;     // exact at the finer scale
+  for (; iScaleA < iScale; iScaleA++) x *= 10;
+  for (; iScaleB < iScale; iScaleB++) xB *= 10;
+  x += xB;
+
+  struct BcdSumRest_T* pRest = &gaxBcdSumRest[((u8)pCell >> 3) & (C_BCD_SUM_CELLS - 1)];
+  if (pRest->m_pCell == pCell && pRest->m_iRest != 0) {
+    __int128 xRest = pRest->m_iRest;
+    i8 iScaleRest = pRest->m_iScale;
+    if (iScaleRest > iScale)
+      xRest = xBcd_dropDigits(xRest, (int)(iScaleRest - iScale));
+    else
+      for (; iScaleRest < iScale; iScaleRest++) xRest *= 10;
+    x += xRest;
+  }
+  if (! bBcd_fit(x, iScale, pResult))
+    return false;
+  // what the cell does not hold of the exact sum
+  __int128 xKept = pResult->m_iMantissa;
+  for (i8 i = pResult->m_iScale; i < iScale; i++) xKept *= 10;
+  i8 iRest = (i8)(x - xKept);
+  if (iRest != 0) {
+    pRest->m_pCell = pCell;
+    pRest->m_iRest = iRest;
+    pRest->m_iScale = iScale;
+  }
+  else if (pRest->m_pCell == pCell)
+    pRest->m_pCell = 0;
+  return true;
+}
+
 // a * b, exact (scale s1 + s2); returns false on overflow
 static inline bool bBcd_mul(union Bcd_T a, union Bcd_T b, union Bcd_T* pResult)
 {
@@ -348,16 +423,25 @@ static inline int iBcd_div(union Bcd_T a, union Bcd_T b, union Bcd_T* pResult)
       *paW++ = bcdArg2.m_iAsI8;                                            \
     }                                                                      \
     else if (bcdArg2.m_iAsI8 == C_DATUM_NULL) {                            \
+      if (paBcdSumCell) vBcd_sumStart(paBcdSumCell);                       \
       *paW++ = bcdArg1.m_iAsI8;                                            \
     }                                                                      \
-    else if (! bBcd_add(bcdArg1, bcdArg2, 1, &bcdArg3)) {                  \
+    else if (paBcdSumCell ? ! bBcd_sumAt(bcdArg2, bcdArg1, paBcdSumCell, &bcdArg3) : \
+                            ! bBcd_add(bcdArg1, bcdArg2, 1, &bcdArg3)) {   \
       eErrorCode = EC_ARITHMETIC_OVERFLOW;                                 \
       *paW++ = C_DATUM_NULL;                                               \
     }                                                                      \
     else {                                                                 \
       *paW++ = bcdArg3.m_iAsI8;                                            \
     }                                                                      \
+    paBcdSumCell = 0;                                                      \
   }
+
+// the cell the next _SUM_BCDBCD adds into (its second operand, pushed last):
+// OpSketch::vPushAggCol puts it in front of the sum of a DECIMAL
+#define _SUM_AT(xCell)                                                     \
+  paBcdSumCell = (i8*) &(xCell);
+
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 // DATE
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
