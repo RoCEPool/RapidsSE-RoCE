@@ -370,9 +370,10 @@ Dynamic::~Dynamic(void) noexcept(false)
   vColCacheJoinReaderLeave();
 
   if (m_bStageTimes && m_nStageCalls > 0)
-    vTrace("stageTime %s %lld us calls %lld rows %lld first %lld last %lld\n"_Stz, m_sStageName.szStz(),
+    vTrace("stageTime %s %lld us calls %lld rows %lld first %lld last %lld rowslast %lld marks %lld\n"_Stz, m_sStageName.szStz(),
            (long long) (m_nStageNs / 1000), (long long) m_nStageCalls, (long long) m_nStageRows,
-           (long long) (m_nStageFirstNs / 1000), (long long) (m_nStageLastNs / 1000));
+           (long long) (m_nStageFirstNs / 1000), (long long) (m_nStageLastNs / 1000),
+           (long long) (m_nStageRowsLastNs / 1000), (long long) (m_nStageMarkNs / 1000));
 
   if (m_xDynamicT.m_xIndexInfoPL[0].m_aIndexTree) {
     IndexTree* pIndexTree = _pIndexTree(m_xDynamicT.m_xIndexInfoPL[0].m_aIndexTree);

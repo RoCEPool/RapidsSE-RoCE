@@ -92,6 +92,8 @@ def stage_cell(v):
         s += '; max %.0f' % v[2]
         if v[3] is not None:
             s += '; %.0f-%.0f' % (v[3], v[4])
+        if len(v) >= 7:
+            s += '; rows till %.0f; end work max %.0f' % (v[5], v[6])
     return s
 
 
@@ -144,7 +146,7 @@ def report(r, cfgs):
         if not d or not d.get('differs'):
             continue
         md += ['#### Q%s' % q, '', 'Each cell: handler ms summed over the partitions, rows; the most ms of one partition; '
-               'when the stage ran, ms from the start of the first stage (first call to end of the last call).', '',
+               'when the stage ran, ms from the start of the first stage (first call to end of the last call); when its last rows came; the most ms one partition spent at the end of its rows (a hash join probes there).', '',
                '| Stage | ' + ' | '.join(lab) + ' |', '|---|' + '---:|' * len(lab)]
         names = sorted(set(k for i in range(len(lab)) for k in (d['cfg'][i].get('stages') or {})))
         for k in names:
