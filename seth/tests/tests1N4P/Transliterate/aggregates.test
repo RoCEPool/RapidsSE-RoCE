@@ -153,9 +153,12 @@ SELECT MAX(n_regionkey) * null FROM ${testName2}_nation;
 rows:
   (null)
 
+// (the average is 1.96 only when rounded to two decimals: AVG has four more now)
 SELECT AVG(n_regionkey) FROM ${testName2}_nation having AVG(n_regionkey) = 1.96;
-rows:
- (1.96)
+rows: 0
+
+SELECT AVG(n_regionkey) FROM ${testName2}_nation having AVG(n_regionkey) > 1.95 and AVG(n_regionkey) < 1.97;
+rows: 1
 
 SELECT AVG(n_regionkey) + null FROM ${testName2}_nation;
 rows:

@@ -53,6 +53,7 @@
   union Bcd_T bcdArg3 __attribute__ ((unused));
   union Bcd_T bcdReScale1 __attribute__ ((unused));
   int iBcdDivRc __attribute__ ((unused));
+  i8* paBcdSumCell __attribute__ ((unused));
   union Bcd_T bcdReScale2 __attribute__ ((unused));
   union Bcd_T bcdRound    __attribute__ ((unused));
   union Dte_T xDte1       __attribute__ ((unused));

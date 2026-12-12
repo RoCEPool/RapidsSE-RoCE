@@ -41,11 +41,11 @@ success
 
 // without GROUP BY
 select avg(s) from (select l_orderkey, sum(l_quantity) as s from ${testName2}_lineitem group by l_orderkey) as t;
-rows: (101.72)
+rows: (101.717011)
 
 // inside an expression
 select avg(s) + 1 from (select l_orderkey, sum(l_quantity) as s from ${testName2}_lineitem group by l_orderkey) as t;
-rows: (102.72)
+rows: (102.717011)
 
 // with GROUP BY, next to other aggregates
 select l_returnflag, avg(s), count(*), max(s)
@@ -53,9 +53,9 @@ select l_returnflag, avg(s), count(*), max(s)
  group by l_returnflag
  order by l_returnflag;
 ordered rows:
-  ('A', 56.81, 1079, 209.00)
-  ('N', 99.79, 1327, 303.00)
-  ('R', 57.28, 1086, 215.00)
+  ('A', 56.806302, 1079, 209.00)
+  ('N', 99.785983, 1327, 303.00)
+  ('R', 57.283610, 1086, 215.00)
 
 // in the HAVING and the ORDER BY
 select l_returnflag, count(*)
@@ -79,16 +79,16 @@ ordered rows:
 
 // AVG(DISTINCT x)
 select avg(distinct l_quantity) from ${testName2}_lineitem;
-rows: (25.50)
+rows: (25.500000)
 
 select l_returnflag, avg(distinct l_quantity)
   from ${testName2}_lineitem
  group by l_returnflag
  order by l_returnflag;
 ordered rows:
-  ('A', 25.50)
-  ('N', 25.50)
-  ('R', 25.50)
+  ('A', 25.500000)
+  ('N', 25.500000)
+  ('R', 25.500000)
 
 // the ordinary, partitioned AVG is unchanged
 select l_returnflag, avg(l_quantity)
@@ -96,9 +96,9 @@ select l_returnflag, avg(l_quantity)
  group by l_returnflag
  order by l_returnflag;
 ordered rows:
-  ('A', 25.18)
-  ('N', 25.71)
-  ('R', 25.76)
+  ('A', 25.182416)
+  ('N', 25.706853)
+  ('R', 25.759834)
 
 drop table ${testName2}_lineitem;
 success
