@@ -52,6 +52,29 @@ select count(*) from (select sum(l_extendedprice * (1 - l_discount) * (1 + l_tax
 where s > 37921510244903.15 and s < 37921510244903.19;
 rows: (1)
 
+// Sums that outgrow the mantissa by one or two digits only (times 3000 and
+// 30000): the sum is kept one or two digits coarser than its rows, the path in
+// 64 bits of bBcd_sumAt. Exact sums (Python, decimal): 273502737042.690000,
+// 590275177766.406000, 273901522921.131000 (3000) and 2735027370426.900000,
+// 5902751777664.060000, 2739015229211.310000 (30000).
+select f from (select l_returnflag as f, sum(l_extendedprice * (1 - l_discount) * (1 + l_tax) * 3000) as s from ${testName2}_lineitem group by l_returnflag) x
+where (f = 'A' and s > 273502737042.688 and s < 273502737042.692)
+   or (f = 'N' and s > 590275177766.404 and s < 590275177766.408)
+   or (f = 'R' and s > 273901522921.129 and s < 273901522921.133)
+order by f;
+rows: ('A')
+      ('N')
+      ('R')
+
+select f from (select l_returnflag as f, sum(l_extendedprice * (1 - l_discount) * (1 + l_tax) * 30000) as s from ${testName2}_lineitem group by l_returnflag) x
+where (f = 'A' and s > 2735027370426.898 and s < 2735027370426.902)
+   or (f = 'N' and s > 5902751777664.058 and s < 5902751777664.062)
+   or (f = 'R' and s > 2739015229211.308 and s < 2739015229211.312)
+order by f;
+rows: ('A')
+      ('N')
+      ('R')
+
 select l_returnflag, avg(l_quantity) from ${testName2}_lineitem group by l_returnflag order by l_returnflag;
 rows: ('A', 25.182416)
       ('N', 25.706853)

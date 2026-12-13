@@ -146,28 +146,75 @@ static inline bool bBcd_add(union Bcd_T a, union Bcd_T b, int iSign, union Bcd_T
 struct BcdSumRest_T { i8* m_pCell; i8 m_iRest; i8 m_iScale; };
 static __thread struct BcdSumRest_T gaxBcdSumRest[C_BCD_SUM_CELLS] __attribute__ ((unused));
 
-// a new sum starts in the cell: what an earlier sum at this address left goes
-static inline void vBcd_sumStart(i8* pCell)
+// The table is found once per call of a handler (_SUM_AT keeps its address in
+// paBcdSumRest): generated code is a shared library, where every access to a
+// __thread variable is a call of __tls_get_addr. Made for every row, that call
+// cost Q01 (one sum per row past the mantissa) as much as the rest of its
+// aggregation.
+static inline struct BcdSumRest_T* paxBcdSumRest(void)
 {
-  struct BcdSumRest_T* pRest = &gaxBcdSumRest[((u8)pCell >> 3) & (C_BCD_SUM_CELLS - 1)];
+  return gaxBcdSumRest;
+}
+
+// a new sum starts in the cell: what an earlier sum at this address left goes
+static inline void vBcd_sumStart(i8* pCell, struct BcdSumRest_T* paxRest)
+{
+  struct BcdSumRest_T* pRest = &paxRest[((u8)pCell >> 3) & (C_BCD_SUM_CELLS - 1)];
   if (pRest->m_pCell == pCell)
     pRest->m_pCell = 0;
 }
 
 // sum + v into the cell's value; returns false on overflow
-static inline bool bBcd_sumAt(union Bcd_T sum, union Bcd_T v, i8* pCell, union Bcd_T* pResult)
+// the rest of bBcd_sumAt, out of line: inlined into every sum of a handler
+// (Q01 has five per row) it made the handler's loop too large to be compiled
+// well, and the rows that only take the 64-bit path above paid for it
+static bool bBcd_sumAtSlow(union Bcd_T sum, union Bcd_T v, i8* pCell, struct BcdSumRest_T* paxRest, union Bcd_T* pResult)
 {
-  // the usual case in 64 bits, as in bBcd_add
-  if (sum.m_iScale == v.m_iScale) {
-    i8 iSum = (i8)sum.m_iMantissa + (i8)v.m_iMantissa;
-    if (iSum <= C_BCD_MAX && iSum >= C_BCD_MIN) {
-      pResult->m_iMantissa = iSum;
-      pResult->m_iScale = sum.m_iScale;
-      return true;
-    }
-  }
   i8 iScaleA = sum.m_iScale;
   i8 iScaleB = v.m_iScale;
+  // The usual case once the sum has outgrown the mantissa: the sum one or two
+  // digits coarser than the rows (TPC-H Q01 at SF100: rows of scale 6, about 3
+  // million of them per group and partition, the sum at scale 5) and its rest
+  // kept at the scale of the rows. The same as below, in 64 bits with constant
+  // divisors (|sum| < 2^55, so sum * 100 + v + rest fits); below, every such
+  // row took several 128-bit divisions.
+  if (iScaleB > iScaleA && iScaleB <= iScaleA + 2) {
+    struct BcdSumRest_T* pRest = &paxRest[((u8)pCell >> 3) & (C_BCD_SUM_CELLS - 1)];
+    bool bRest = pRest->m_pCell == pCell && pRest->m_iRest != 0;
+    if (! bRest || pRest->m_iScale == iScaleB) {
+      i8 x = (i8)sum.m_iMantissa * (iScaleB == iScaleA + 1 ? 10 : 100) + (i8)v.m_iMantissa;
+      if (bRest)
+        x += pRest->m_iRest;
+      // the digits to drop, as bBcd_fit counts them
+      int nDrop = 0;
+      for (i8 y = x; (y > C_BCD_MAX || y < C_BCD_MIN) && nDrop < iScaleB; y /= 10)
+        nDrop++;
+      for (int iTry = 0; iTry < 2 && nDrop <= 2; iTry++, nDrop++) {
+        i8 p = nDrop == 0 ? 1 : nDrop == 1 ? 10 : 100;
+        i8 q = nDrop == 0 ? x : nDrop == 1 ? x / 10 : x / 100;
+        i8 r = nDrop == 0 ? 0 : nDrop == 1 ? x % 10 : x % 100;
+        i8 rAbs = r < 0 ? -r : r;
+        if (2 * rAbs > p || (2 * rAbs == p && (q & 1)))   // half to even, as xBcd_dropDigits
+          q += x < 0 ? -1 : 1;
+        if (q > C_BCD_MAX || q < C_BCD_MIN) {
+          if (nDrop < iScaleB)
+            continue;                         // rounded up past the limit: one digit more
+          break;
+        }
+        pResult->m_iMantissa = q;
+        pResult->m_iScale = iScaleB - nDrop;
+        i8 iRest = x - q * p;
+        if (iRest != 0) {
+          pRest->m_pCell = pCell;
+          pRest->m_iRest = iRest;
+          pRest->m_iScale = iScaleB;
+        }
+        else if (pRest->m_pCell == pCell)
+          pRest->m_pCell = 0;
+        return true;
+      }
+    }
+  }
   if (iScaleA > iScaleB + 18 || iScaleB > iScaleA + 18)
     return bBcd_add(sum, v, 1, pResult);
   __int128 x = sum.m_iMantissa;
@@ -177,7 +224,7 @@ static inline bool bBcd_sumAt(union Bcd_T sum, union Bcd_T v, i8* pCell, union B
   for (; iScaleB < iScale; iScaleB++) xB *= 10;
   x += xB;
 
-  struct BcdSumRest_T* pRest = &gaxBcdSumRest[((u8)pCell >> 3) & (C_BCD_SUM_CELLS - 1)];
+  struct BcdSumRest_T* pRest = &paxRest[((u8)pCell >> 3) & (C_BCD_SUM_CELLS - 1)];
   if (pRest->m_pCell == pCell && pRest->m_iRest != 0) {
     __int128 xRest = pRest->m_iRest;
     i8 iScaleRest = pRest->m_iScale;
@@ -200,6 +247,35 @@ static inline bool bBcd_sumAt(union Bcd_T sum, union Bcd_T v, i8* pCell, union B
   }
   else if (pRest->m_pCell == pCell)
     pRest->m_pCell = 0;
+  return true;
+}
+
+// the call from the handler: values in and out, so that no local of the
+// handler has its address taken (one that has is kept in memory in the whole
+// handler, and the handler's loop slowed to half its speed)
+static i8 __attribute__((noinline, unused)) iBcd_sumAtSlow(i8 iSum, i8 iV, i8* pCell, struct BcdSumRest_T* paxRest)
+{
+  union Bcd_T sum, v, r;
+  sum.m_iAsI8 = iSum;
+  v.m_iAsI8 = iV;
+  return bBcd_sumAtSlow(sum, v, pCell, paxRest, &r) ? r.m_iAsI8 : C_DATUM_NULL;
+}
+
+static inline __attribute__((always_inline)) bool bBcd_sumAt(union Bcd_T sum, union Bcd_T v, i8* pCell, struct BcdSumRest_T* paxRest, union Bcd_T* pResult)
+{
+  // the usual case in 64 bits, as in bBcd_add
+  if (sum.m_iScale == v.m_iScale) {
+    i8 iSum = (i8)sum.m_iMantissa + (i8)v.m_iMantissa;
+    if (iSum <= C_BCD_MAX && iSum >= C_BCD_MIN) {
+      pResult->m_iMantissa = iSum;
+      pResult->m_iScale = sum.m_iScale;
+      return true;
+    }
+  }
+  i8 iResult = iBcd_sumAtSlow(sum.m_iAsI8, v.m_iAsI8, pCell, paxRest);
+  if (iResult == C_DATUM_NULL)
+    return false;
+  pResult->m_iAsI8 = iResult;
   return true;
 }
 
@@ -423,10 +499,10 @@ static inline int iBcd_div(union Bcd_T a, union Bcd_T b, union Bcd_T* pResult)
       *paW++ = bcdArg2.m_iAsI8;                                            \
     }                                                                      \
     else if (bcdArg2.m_iAsI8 == C_DATUM_NULL) {                            \
-      if (paBcdSumCell) vBcd_sumStart(paBcdSumCell);                       \
+      if (paBcdSumCell) vBcd_sumStart(paBcdSumCell, (struct BcdSumRest_T*)paBcdSumRest); \
       *paW++ = bcdArg1.m_iAsI8;                                            \
     }                                                                      \
-    else if (paBcdSumCell ? ! bBcd_sumAt(bcdArg2, bcdArg1, paBcdSumCell, &bcdArg3) : \
+    else if (paBcdSumCell ? ! bBcd_sumAt(bcdArg2, bcdArg1, paBcdSumCell, (struct BcdSumRest_T*)paBcdSumRest, &bcdArg3) : \
                             ! bBcd_add(bcdArg1, bcdArg2, 1, &bcdArg3)) {   \
       eErrorCode = EC_ARITHMETIC_OVERFLOW;                                 \
       *paW++ = C_DATUM_NULL;                                               \
@@ -440,7 +516,8 @@ static inline int iBcd_div(union Bcd_T a, union Bcd_T b, union Bcd_T* pResult)
 // the cell the next _SUM_BCDBCD adds into (its second operand, pushed last):
 // OpSketch::vPushAggCol puts it in front of the sum of a DECIMAL
 #define _SUM_AT(xCell)                                                     \
-  paBcdSumCell = (i8*) &(xCell);
+  paBcdSumCell = (i8*) &(xCell);                                           \
+  if (! paBcdSumRest) paBcdSumRest = (void*) paxBcdSumRest();
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 // DATE
