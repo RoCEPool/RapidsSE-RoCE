@@ -69,10 +69,10 @@ def duck_operators_json(prof):
     def walk(n):
         name = n.get('operator_name') or n.get('name') or n.get('operator_type')
         t = n.get('operator_timing', n.get('timing'))
-        rows = n.get('operator_cardinality', n.get('cardinality'))
+        rows = n.get('operator_cardinality', n.get('cardinality', n.get('intermediate_rows')))
         if name and t is not None and name.strip().upper() not in ('QUERY', 'RESULT_COLLECTOR', 'EXPLAIN_ANALYZE'):
             ops.append((name.strip().replace('_', ' ').title(), rows, float(t) * 1000.0))
-        for ch in n.get('children', []):
+        for ch in n.get('children', []) + n.get('operator', []):    # the root: {"operator": [...]}
             walk(ch)
     walk(prof)
     return ops
