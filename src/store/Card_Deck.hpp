@@ -28,6 +28,7 @@ namespace STORE
     bool bDropNodeMerge_gbyAgg(void);
     bool bRepartition_gbyAgg(CardIter* pCI);
     bool bTopN_toPartitions(void);
+    bool bSplitOrigin_gbyAgg(CardIter* pCI);
     static i8 iRepartKey(Card* p_OP);
     static void vAddEmittedKey(CardIter* pCI, Card_StreamPtn* p_streamPtn, Card_OP* p_OP, i8 i_Key);
     void vMarkReplicatedScanOnce(void);

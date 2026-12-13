@@ -305,6 +305,13 @@ void XF::vTransform(void)
       m_pCI->vEndTransform(__LINE__);
     }
   }
+  // a GROUP BY at the origin behind final groups of the partitions (the
+  // COUNT of a COUNT(DISTINCT)): in the partitions, then merged (Card_Deck.cpp)
+  if (! bOptimisationOff("split_origin_gbyagg") && ! bLocalOff) {
+    m_pCI->vTransform(__FILE__, __func__, XF_OPTIMISE_LOCAL_GBYAGG);
+    m_pCI->E.p_deck->bSplitOrigin_gbyAgg(m_pCI);   // Card_Deck.cpp
+    m_pCI->vEndTransform(__LINE__);
+  }
   // an ORDER BY ... LIMIT at the origin behind final groups of the
   // partitions: sort and keep the first rows in each partition first
   if (! bOptimisationOff("topn_partitions")) {
