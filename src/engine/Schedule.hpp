@@ -56,6 +56,16 @@ namespace ENGINE
    ~Schedule(void) noexcept(false);
   
     static void vThreadsReport(void);
+
+    // the write grabs and collisions of the locks every task transition takes
+    // (idle threads, ready queue, executing set), summed over the three
+    void vLockStats(i8* piGrabs, i8* piCollisions);
+
+    // counts of the task transitions by kind (eTR), and of the yields of the
+    // scripts: [task].yield (the waits, e.g. op__pipelineJobWait) and
+    // [task].yield_opLoop (every so many operands); written with the phase marks
+    static i8 gaiTrans[8];
+    static i8 gaiYields[2];
   
     void vOutline(s4K& sOutline);
 

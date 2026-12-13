@@ -521,6 +521,7 @@ void Step::vTaskWait(void)
 void Step::vTaskYield(void)
 {
   ENTRY();
+  __sync_fetch_and_add(&ENGINE::Schedule::gaiYields[0], 1);   // scheduler statistics (Schedule.hpp)
     
   vGrabTaskLock((Stz*)__func__);
   vScheduleYield();
@@ -534,6 +535,7 @@ void Step::vTaskYield(void)
 void Step::vTaskYield_opLoop(void)
 {
   ENTRY();
+  __sync_fetch_and_add(&ENGINE::Schedule::gaiYields[1], 1);
     
   vGrabTaskLock((Stz*)__func__);
   RASSERT(bIsLocked());

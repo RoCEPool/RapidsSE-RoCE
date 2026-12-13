@@ -36,16 +36,26 @@ def marks_since(n0):
         for i, l in enumerate(f):
             if i < n0:
                 continue
-            for m in re.finditer(r'\[phase\] \S+ (J\d+\.\d+) (\w+) ([\d.]+)', l):
-                out.append((m.group(1), m.group(2), float(m.group(3))))
+            for m in re.finditer(r'\[phase\] \S+ (J\d+\.\d+) (\w+) ([\d.]+)((?: [\w]+)*)', l):
+                # with a build that writes them: the scheduler's statistics of the node so far
+                # (sched <lock grabs> <collisions> bide <n> yield <n> ... yieldOpLoop <n>)
+                st = {}
+                toks = m.group(4).split()
+                if toks[:1] == ['sched'] and len(toks) >= 3:
+                    st = {'sched_grabs': int(toks[1]), 'sched_collisions': int(toks[2])}
+                    for k, v in zip(toks[3::2], toks[4::2]):
+                        st[k] = int(v)
+                out.append((m.group(1), m.group(2), float(m.group(3)), st))
     return out
 
 
 def phases(marks, wall_ms):
     """The pipeline job is the one with optimise_start; the C compile runs in jobs of its own."""
-    by = {}
-    for job, p, t in marks:
+    by, stats = {}, {}
+    for job, p, t, *st in marks:
         by.setdefault(job, {}).setdefault(p, []).append(t)
+        if st and st[0]:
+            stats[(job, p)] = st[0]
     pipe = next((j for j, d in by.items() if 'optimise_start' in d), None)
     sqlj = next((j for j, d in by.items() if 'sqlcompile_start' in d), None)
     if not pipe or not sqlj:
@@ -62,6 +72,11 @@ def phases(marks, wall_ms):
     r['other'] = span - sum(r.values())
     r['client'] = wall_ms - span
     r['wall'] = wall_ms
+    # the scheduler's work while the pipeline executed (node 1): lock grabs and collisions of
+    # the ready/idle/executing queues, task transitions, yields of the waits and operator loops
+    a, b = stats.get((pipe, 'executing')), stats.get((pipe, 'executed'))
+    if a and b:
+        r['sched'] = {k: b[k] - a.get(k, 0) for k in b}
     return r
 
 

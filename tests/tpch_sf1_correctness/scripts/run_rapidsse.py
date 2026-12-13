@@ -346,6 +346,7 @@ def run_query(q, sql, out_dir, timeout, data_dir, node_log):
                     r['stages'] = ab_scale.run_with_stages(stmt, timeout)[3]
                 except Exception as e:
                     r['stages_error'] = str(e)[:200]
+            r['sched'] = ph.pop('sched', None)          # the scheduler's statistics (phase_times.py)
             r['phases_ms'] = {k: round(v, 1) for k, v in ph.items()}
     c.write(os.path.join(out_dir, 'logs', 'q%s.log' % q), '\n'.join(log) + '\n')
     return r

@@ -122,6 +122,7 @@ def run_tree(name, tree, tree2, data_dir, out, timeout):
             ph = {}
             d['best_ms'] = se.engine_time(stmt, timeout, ph)
             d['runs_ms'] = ph.pop('runs', [])
+            d['sched'] = ph.pop('sched', None)          # the scheduler's statistics (phase_times.py)
             d['phases_ms'] = {k: round(v, 1) for k, v in ph.items()}
             if os.environ.get('TPCH_STAGE_TIMES', '1') != '0' and se.alive():
                 d['stages'] = stage_times(stmt, timeout)

@@ -939,6 +939,21 @@ void Schedule::vDumpWaitingSet(void)
 }
 
 /*----------------------------------------------------------------------------*/
+/* the grabs and collisions of the locks of the task transitions              */
+/*----------------------------------------------------------------------------*/
+i8 Schedule::gaiTrans[8];
+i8 Schedule::gaiYields[2];
+
+void Schedule::vLockStats(i8* piGrabs, i8* piCollisions)
+{
+  _precondition_(_ADDRESS_,_MAGIC_,CN_SCHEDULE,_FOOTER_);
+
+  *piGrabs = m_pIdleThreadQueue->iLockGrabs() + m_pReadyQueue->iLockGrabs() + m_pExecutingSet->iLockGrabs();
+  *piCollisions = m_pIdleThreadQueue->iLockCollisions() + m_pReadyQueue->iLockCollisions() +
+                  m_pExecutingSet->iLockCollisions();
+}
+
+/*----------------------------------------------------------------------------*/
 /* grab idle queue lock                                                       */
 /*----------------------------------------------------------------------------*/
 void Schedule::vGrabThreadIdleQueue(void)
