@@ -25,6 +25,7 @@ extern void* aExtern_PLBeginAnyOrder(void* aIndexInfo) __attribute__((weak_impor
 extern void vExtern_GbyHashPrefetchInt(void* aIndexInfo, const i8* aiKeys, i8 iRow, i8 nRows) __attribute__((weak_import));
 extern void* aExtern_PLNext(void* aIndexInfo, void* aPrevEntry) __attribute__((weak_import));
 extern void* aExtern_HashJoinInsert(void* aIndexInfo, i8 iKey, i8 nRowBytes) __attribute__((weak_import));
+extern i8 iExtern_IndexKeyHere(void* aIndexInfo) __attribute__((weak_import));
 extern char* aExtern_HashJoinStr(void* aIndexInfo, const char* szStr) __attribute__((weak_import));
 extern void* aExtern_HashJoinFirst(void* aIndexInfo, i8 iKey) __attribute__((weak_import));
 extern void vExtern_JoinHashAttach(void* aIndexInfo) __attribute__((weak_import));

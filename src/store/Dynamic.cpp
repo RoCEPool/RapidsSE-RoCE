@@ -267,6 +267,11 @@ Dynamic::Dynamic(LogicUnit* pLogicUnit)
     m_xDynamicT.m_xIndexInfoJ[iIndex].m_uHjBloomMask = 0;
     m_xDynamicT.m_xIndexInfoJ[iIndex].m_iHjEntries = 0;
     m_xDynamicT.m_xIndexInfoJ[iIndex].m_iHjSeen = 0;
+    m_xDynamicT.m_xIndexInfoJ[iIndex].m_iKeysHere = 0;
+    m_xDynamicT.m_xIndexInfoJ[iIndex].m_auKeysHere = nullptr;
+    m_xDynamicT.m_xIndexInfoJ[iIndex].m_uKeysHereMask = 0;
+    m_xDynamicT.m_xIndexInfoJ[iIndex].m_nKhSeen = 0;
+    m_xDynamicT.m_xIndexInfoJ[iIndex].m_nKhPass = 0;
     m_xDynamicT.m_xIndexInfoJ[iIndex].m_aEntInt = (Ent_int *) pLogicUnit->m_oEntWrkJ.aEnt();
 
     // payload (gby/srt/top)

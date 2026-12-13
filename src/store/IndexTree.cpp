@@ -2461,6 +2461,10 @@ extern "C" i8 iExtern_HashJoinMode(void* aIndexInfo, i8 iFlags)
   if (iFlags & 8)
     vTrace("hash join: %lld rows stored, %lld index entries: %s\n"_Stz,
            (long long) pHash->nRows, (long long) nEntries, bWalk ? "walk" : "replay");
+  if ((iFlags & 8) && pIndexInfo->m_nKhSeen)
+    vTrace("hash join: %lld of %lld arriving rows tested were not of this partition and not stored%s\n"_Stz,
+           (long long) (pIndexInfo->m_nKhSeen - pIndexInfo->m_nKhPass), (long long) pIndexInfo->m_nKhSeen,
+           pIndexInfo->m_iKeysHere < 0 ? " (test dropped)" : "");
   if (! bWalk)
     return 2;
   if (! pHash->bBuilt)
@@ -3386,6 +3390,111 @@ namespace {
       if (! fKey(((Ent_int*) aEnt)->m_iIntElm0))
         return;
   }
+}
+
+/*----------------------------------------------------------------------------*/
+/* an inner join: arriving rows that have no match in this partition of the   */
+/* joined table are dropped before the lookup                                 */
+/*----------------------------------------------------------------------------*/
+// A join on a column the joined table is not partitioned by gets its rows by
+// broadcast: every partition gets every row and looks it up (an index join)
+// or stores it (a hash join), although about one row in the number of
+// partitions can match there. TPC-H Q12 at SF100 on 48 partitions sent 3.1
+// million lineitem rows to each partition of orders (joined by o_orderkey,
+// partitioned by o_custkey): 150 million lookups, 44 CPU seconds, the
+// largest stage of the query.
+// Each partition keeps a filter of the keys of its part of the index (two
+// bits a key in one 64-bit word, 16 bits a key; from the keys of the index,
+// once per table data epoch, STORE::iColCacheDataEpoch, and kept between
+// queries) and drops an arriving row whose key is not in it: the join is an
+// inner or a semi join, so such a row had no result here.
+// Only when the index is on one integer column that is not the partition
+// column of its table, and has 4096 entries or more. When more than half of
+// the first 4096 rows pass, the test is dropped (the rows came by a hash cast
+// of the partition directory, or most keys are here).
+// Job tag /optimiser_off_join_keys_here: no test.
+namespace {
+  struct KeysHere {
+    i8 iEpoch = -1;
+    bool bUsable = false;
+    std::vector<u8> au;
+    u8 uMask = 0;
+  };
+  std::mutex goKeysHereLock;
+  std::map<IndexTree*, KeysHere*> gmKeysHere;
+  std::vector<KeysHere*> gapKeysHereRetired;   // a running stage may still read one: freed one replacement later
+
+  KeysHere* pKeysHere(IndexTree* pTree)
+  {
+    i8 iEpoch = STORE::iColCacheDataEpoch();
+    {
+      std::lock_guard<std::mutex> oGuard(goKeysHereLock);
+      auto it = gmKeysHere.find(pTree);
+      if (it != gmKeysHere.end() && it->second->iEpoch == iEpoch)
+        return it->second;
+    }
+    KeysHere* p = new KeysHere;
+    p->iEpoch = iEpoch;
+    Index* pIndex = pTree->pIndex();
+    IndexDef* pIndexDef = pIndex ? pIndex->pIndexDef() : nullptr;
+    Table* pTable = pIndex ? pIndex->pTable() : nullptr;
+    i8 nEntries = pTree->nEntriesNow();
+    Column* pKey = pIndexDef && pTable && pIndexDef->nColumns() == 1 && pIndexDef->eKeyKind() == KE_INT
+                     ? pTable->pStreamDef()->pFindColumn(pIndexDef->pGetColumn(0)->szColNm()) : nullptr;
+    if (pKey && ! pKey->bIsPtnKey() && AM::PTNMAP::nPtnsInGrid() > 1 &&
+        nEntries >= 4096 && nEntries <= ((i8) 1 << 28)) {
+      u8 nBits = 4096;
+      while (nBits < (u8) nEntries * 16)
+        nBits <<= 1;
+      p->au.assign(nBits / 64, 0);
+      p->uMask = nBits - 1;
+      vForEachIndexKey(pTree, [&](i8 iKey) {
+        u8 u = (u8) iKey * 0x9E3779B97F4A7C15ull;
+        u ^= u >> 29;
+        p->au[(u & p->uMask) >> 6] |= (1ull << ((u >> 40) & 63)) | (1ull << ((u >> 46) & 63));
+        return true;
+      });
+      p->bUsable = true;
+    }
+    std::lock_guard<std::mutex> oGuard(goKeysHereLock);
+    auto it = gmKeysHere.find(pTree);
+    if (it != gmKeysHere.end()) {
+      for (KeysHere* q : gapKeysHereRetired)
+        delete q;
+      gapKeysHereRetired.assign(1, it->second);
+    }
+    gmKeysHere[pTree] = p;
+    return p;
+  }
+}
+
+// the key of the arriving row (m_aEntKey): 1 it may be in this partition of
+// the joined index, 0 it is not
+extern "C" i8 iExtern_IndexKeyHere(void* aIndexInfo)
+{
+  IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
+  if (pIndexInfo->m_iKeysHere < 0)
+    return 1;
+  if (0 == pIndexInfo->m_iKeysHere) {
+    IndexTree* pTree = (IndexTree*) pIndexInfo->m_aIndexTree;
+    KeysHere* p = pTree ? pKeysHere(pTree) : nullptr;
+    if (! p || ! p->bUsable) {
+      pIndexInfo->m_iKeysHere = -1;
+      return 1;
+    }
+    pIndexInfo->m_auKeysHere = p->au.data();
+    pIndexInfo->m_uKeysHereMask = p->uMask;
+    pIndexInfo->m_iKeysHere = 1;
+  }
+  u8 u = (u8) *(i8*) pIndexInfo->m_aEntKey * 0x9E3779B97F4A7C15ull;
+  u ^= u >> 29;
+  u8 uBits = (1ull << ((u >> 40) & 63)) | (1ull << ((u >> 46) & 63));
+  i8 bPass = (pIndexInfo->m_auKeysHere[(u & pIndexInfo->m_uKeysHereMask) >> 6] & uBits) == uBits;
+  pIndexInfo->m_nKhSeen++;
+  pIndexInfo->m_nKhPass += bPass;
+  if (4096 == pIndexInfo->m_nKhSeen && pIndexInfo->m_nKhPass * 2 > pIndexInfo->m_nKhSeen)
+    pIndexInfo->m_iKeysHere = -1;
+  return bPass;
 }
 
 namespace {
