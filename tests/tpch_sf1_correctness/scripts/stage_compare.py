@@ -61,6 +61,23 @@ def duck_operators(text):
     return ops
 
 
+def duck_operators_json(prof):
+    """[(name, rows, ms)] of DuckDB's JSON profile (PRAGMA enable_profiling='json'), every
+    operator of the tree; the key names differ between DuckDB versions."""
+    ops = []
+
+    def walk(n):
+        name = n.get('operator_name') or n.get('name') or n.get('operator_type')
+        t = n.get('operator_timing', n.get('timing'))
+        rows = n.get('operator_cardinality', n.get('cardinality'))
+        if name and t is not None and name.strip().upper() not in ('QUERY', 'RESULT_COLLECTOR', 'EXPLAIN_ANALYZE'):
+            ops.append((name.strip().replace('_', ' ').title(), rows, float(t) * 1000.0))
+        for ch in n.get('children', []):
+            walk(ch)
+    walk(prof)
+    return ops
+
+
 def duck_kind(name):
     n = name.upper().replace(' ', '_')
     if 'SCAN' in n:
@@ -92,6 +109,12 @@ def compare(tiers, profiles):
             d = out.setdefault(q, {'duckdb_ms': duck_ms.get(q), 'duck': {k: [0.0, 0] for k in KINDS},
                                    'duck_ops': [], 'se': {}})
             pf = os.path.join(profiles, 'q%s.txt' % q)
+            pj = os.path.join(profiles, 'q%s.json' % q)
+            if not d['duck_ops'] and os.path.exists(pj):
+                try:
+                    d['duck_ops'] = duck_operators_json(json.load(open(pj)))
+                except ValueError:
+                    pass
             if os.path.exists(pf) and not d['duck_ops']:
                 d['duck_ops'] = duck_operators(open(pf).read())
                 for name, rows, ms in d['duck_ops']:
