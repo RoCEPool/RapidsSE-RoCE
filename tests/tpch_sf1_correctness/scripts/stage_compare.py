@@ -112,7 +112,9 @@ def compare(tiers, profiles):
             pj = os.path.join(profiles, 'q%s.json' % q)
             if not d['duck_ops'] and os.path.exists(pj):
                 try:
-                    d['duck_ops'] = duck_operators_json(json.load(open(pj)))
+                    ops_j = duck_operators_json(json.load(open(pj)))
+                    if sum(ms for _, _, ms in ops_j) > 0:      # a profile without operator times: the text
+                        d['duck_ops'] = ops_j
                 except ValueError:
                     pass
             if os.path.exists(pf) and not d['duck_ops']:
@@ -218,7 +220,7 @@ def main():
     cmp = compare(tiers, a.profiles)
     json.dump(cmp, open(os.path.splitext(a.out)[0] + '.json', 'w'), indent=1)
     md = report(cmp, list(tiers['configs']), a.out)
-    print('\n'.join(md[:80]))
+    print('\n'.join(md))
 
 
 if __name__ == '__main__':

@@ -511,6 +511,7 @@ jobs:
           python3 tests/tpch_sf1_correctness/scripts/stage_compare.py --tiers "$RUNNER_TEMP/tiers/tiers.json" \
             --profiles tests/tpch_sf1_correctness/reference/duckdb_profile --out "$RUNNER_TEMP/tiers/STAGES.md"
           { cat "$RUNNER_TEMP/tiers/tiers.md"; echo; cat "$RUNNER_TEMP/tiers/STAGES.md"; } >> "$GITHUB_STEP_SUMMARY"
+          echo "== DuckDB's JSON profile of Q09 (the start)"; head -c 3000 tests/tpch_sf1_correctness/reference/duckdb_profile/q09.json || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
