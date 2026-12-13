@@ -54,6 +54,7 @@
   union Bcd_T bcdReScale1 __attribute__ ((unused));
   int iBcdDivRc __attribute__ ((unused));
   i8* paBcdSumCell __attribute__ ((unused));
+  void* paBcdSumRest __attribute__ ((unused));      // this thread's rests of DECIMAL sums (MathMacros.h)
   union Bcd_T bcdReScale2 __attribute__ ((unused));
   union Bcd_T bcdRound    __attribute__ ((unused));
   union Dte_T xDte1       __attribute__ ((unused));
@@ -78,6 +79,10 @@
   void *aEntInserted  __attribute__ ((unused));
   void *aEntFound     __attribute__ ((unused));
   void *aCrwJ         __attribute__ ((unused));
+
+  // set, not initialised: the handlers jump over initialisations (labels)
+  paBcdSumCell = 0;
+  paBcdSumRest = 0;
 
 /*============================================================================*/
 /* end                                                                        */
