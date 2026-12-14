@@ -25,6 +25,9 @@ on:
       tiers:
         description: "RapidsSE against DuckDB stage by stage on one runner, configs <nodes>x<partitions>, e.g. 1x4,2x2 (empty: not run)"
         default: ""
+      tiers_threads:
+        description: "Threads of RapidsSE in the tiers run, all nodes together (empty: the runner's cores)"
+        default: ""
   schedule:
     - cron: "17 18 * * *"        # daily, 03:17 JST
   push:
@@ -504,7 +507,7 @@ jobs:
       - name: RapidsSE, every config on this runner, stage by stage
         run: |
           python3 -u tests/tpch_sf1_correctness/aws/tiers.py --data-dir "$TPCH_SF1_DATA" --out "$RUNNER_TEMP/tiers" \
-            --configs "${{ github.event.inputs.tiers }}" --threads "$(nproc)" --size-gb 10
+            --configs "${{ github.event.inputs.tiers }}" --threads "${{ github.event.inputs.tiers_threads || '$(nproc)' }}" --size-gb 10
       - name: Stage by stage against DuckDB
         if: always()
         run: |
