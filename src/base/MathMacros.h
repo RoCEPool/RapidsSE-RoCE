@@ -250,6 +250,40 @@ static bool bBcd_sumAtSlow(union Bcd_T sum, union Bcd_T v, i8* pCell, struct Bcd
   return true;
 }
 
+// The steady state of a sum past the mantissa, in line: the sum one digit
+// coarser than its rows, its rest (if any) at the scale of the rows. The same
+// result and rest as bBcd_sumAtSlow gives; C_DATUM_NULL: not this case.
+static inline __attribute__((always_inline)) i8 iBcd_sumAtCoarse(i8 iSum, i8 iV, i8* pCell, struct BcdSumRest_T* paxRest)
+{
+  union Bcd_T sum, v, r;
+  sum.m_iAsI8 = iSum;
+  v.m_iAsI8 = iV;
+  struct BcdSumRest_T* pRest = &paxRest[((u8)pCell >> 3) & (C_BCD_SUM_CELLS - 1)];
+  bool bRest = pRest->m_pCell == pCell && pRest->m_iRest != 0;
+  if ((i8)v.m_iScale != (i8)sum.m_iScale + 1 || (bRest && pRest->m_iScale != v.m_iScale))
+    return C_DATUM_NULL;
+  i8 x = (i8)sum.m_iMantissa * 10 + (i8)v.m_iMantissa + (bRest ? pRest->m_iRest : 0);
+  i8 q = x / 10;
+  i8 iRem = x % 10;
+  i8 iRemAbs = iRem < 0 ? -iRem : iRem;
+  if (iRemAbs > 5 || (iRemAbs == 5 && (q & 1)))         // half to even
+    q += x < 0 ? -1 : 1;
+  // one digit to drop, no more and no less
+  if ((x <= C_BCD_MAX && x >= C_BCD_MIN) || q > C_BCD_MAX || q < C_BCD_MIN)
+    return C_DATUM_NULL;
+  r.m_iMantissa = q;
+  r.m_iScale = sum.m_iScale;
+  i8 iRest = x - q * 10;
+  if (iRest != 0) {
+    pRest->m_pCell = pCell;
+    pRest->m_iRest = iRest;
+    pRest->m_iScale = v.m_iScale;
+  }
+  else if (pRest->m_pCell == pCell)
+    pRest->m_pCell = 0;
+  return r.m_iAsI8;
+}
+
 // the call from the handler: values in and out, so that no local of the
 // handler has its address taken (one that has is kept in memory in the whole
 // handler, and the handler's loop slowed to half its speed)
@@ -518,6 +552,73 @@ static inline int iBcd_div(union Bcd_T a, union Bcd_T b, union Bcd_T* pResult)
 #define _SUM_AT(xCell)                                                     \
   paBcdSumCell = (i8*) &(xCell);                                           \
   if (! paBcdSumRest) paBcdSumRest = (void*) paxBcdSumRest();
+
+// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+// Fixed precision in locals (CombinedSrc::vAggFixed): the aggregates of a
+// GROUP BY in straight-line code on values that are known not to be NULL,
+// with the arithmetic of the 64-bit paths of bBcd_add and bBcd_mul and
+// nothing else. Whatever those paths do not cover (a NULL, operands of
+// different scales, a result past the mantissa) jumps to xLabel, where the
+// macros above compute the row as before. Nothing is stored before the last
+// test of a row has passed.
+#define _FX_BCD(xBcd, iCell, xLabel)                                       \
+  xBcd.m_iAsI8 = (iCell);                                                  \
+  if (xBcd.m_iAsI8 == C_DATUM_NULL) goto xLabel;
+
+#define _FX_NOTNULL(iCell, xLabel)                                         \
+  if ((iCell) == C_DATUM_NULL) goto xLabel;
+
+#define _FX_ADD(xResult, xA, xB, xLabel)                                   \
+  {                                                                        \
+    i8 iFxSum = (i8)xA.m_iMantissa + (i8)xB.m_iMantissa;                   \
+    if (xA.m_iScale != xB.m_iScale || iFxSum > C_BCD_MAX || iFxSum < C_BCD_MIN) goto xLabel; \
+    xResult.m_iMantissa = iFxSum;                                          \
+    xResult.m_iScale = xA.m_iScale;                                        \
+  }
+
+#define _FX_SUB(xResult, xA, xB, xLabel)                                   \
+  {                                                                        \
+    i8 iFxSum = (i8)xA.m_iMantissa - (i8)xB.m_iMantissa;                   \
+    if (xA.m_iScale != xB.m_iScale || iFxSum > C_BCD_MAX || iFxSum < C_BCD_MIN) goto xLabel; \
+    xResult.m_iMantissa = iFxSum;                                          \
+    xResult.m_iScale = xA.m_iScale;                                        \
+  }
+
+// xCell + xV into a payload cell. A sum the 64-bit path does not cover (the
+// sum past the mantissa and so of a coarser scale than its rows: TPC-H Q01 at
+// SF100, every row of sum_charge) is noted in uSlow and made by
+// iBcd_sumAtSlow after every other test of the row has passed, since that
+// one keeps the rest of the sum in a table of its own.
+#define _FX_SUM(xResult, xCell, xV, uSlow, uBit)                           \
+  {                                                                        \
+    i8 iFxSum = (i8)xCell.m_iMantissa + (i8)xV.m_iMantissa;                \
+    if (xCell.m_iScale == xV.m_iScale && iFxSum <= C_BCD_MAX && iFxSum >= C_BCD_MIN) { \
+      xResult.m_iMantissa = iFxSum;                                        \
+      xResult.m_iScale = xCell.m_iScale;                                   \
+    }                                                                      \
+    else                                                                   \
+      uSlow |= (uBit);                                                     \
+  }
+
+#define _FX_SUM_SLOW(xResult, xCell, xV, xCellRef, uSlow, uBit, xLabel)    \
+  if (uSlow & (uBit)) {                                                    \
+    if (! paBcdSumRest) paBcdSumRest = (void*) paxBcdSumRest();            \
+    xResult.m_iAsI8 = iBcd_sumAtCoarse(xCell.m_iAsI8, xV.m_iAsI8, (i8*) &(xCellRef), (struct BcdSumRest_T*) paBcdSumRest); \
+    if (xResult.m_iAsI8 == C_DATUM_NULL)                                   \
+      xResult.m_iAsI8 = iBcd_sumAtSlow(xCell.m_iAsI8, xV.m_iAsI8, (i8*) &(xCellRef), (struct BcdSumRest_T*) paBcdSumRest); \
+    if (xResult.m_iAsI8 == C_DATUM_NULL) goto xLabel;                      \
+  }
+
+#define _FX_MUL(xResult, xA, xB, xLabel)                                   \
+  {                                                                        \
+    i8 iFxProduct;                                                         \
+    i8 iFxScale = (i8)xA.m_iScale + (i8)xB.m_iScale;                       \
+    if (iFxScale > C_BCD_SCALE_MAX_SYNTH || iFxScale < -128 ||             \
+        __builtin_mul_overflow((i8)xA.m_iMantissa, (i8)xB.m_iMantissa, &iFxProduct) || \
+        iFxProduct > C_BCD_MAX || iFxProduct < C_BCD_MIN) goto xLabel;     \
+    xResult.m_iMantissa = iFxProduct;                                      \
+    xResult.m_iScale = iFxScale;                                           \
+  }
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 // DATE
