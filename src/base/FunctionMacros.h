@@ -90,11 +90,17 @@
     *paW++ = C_DATUM_NULL;                      \
   }                                             \
   else {                                        \
-    nSrcSize = strlen(szArg1);                  \
     char *d = szDstArea;                        \
     const char *s = szArg1;                     \
-                                                \
-    memmove(d, s, (size_t)nSrcSize);  \
+    /* a string of one byte or none (a flag, a status): no calls */ \
+    if (s[0] == '\0' || s[1] == '\0') {         \
+      nSrcSize = s[0] != '\0';                  \
+      d[0] = s[0];                              \
+    }                                           \
+    else {                                      \
+      nSrcSize = strlen(szArg1);                \
+      memmove(d, s, (size_t)nSrcSize);          \
+    }                                           \
     d[nSrcSize] = '\0';              \
                                                 \
     *paW++ = (i8)szDstArea;                     \

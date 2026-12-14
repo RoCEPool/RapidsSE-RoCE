@@ -27,3 +27,4 @@ repartGbyAgg.test
 sumAvgPrecision.test
 joinKeysHere.test
 splitOriginGbyAgg.test
+gbyDirectFixed.test
