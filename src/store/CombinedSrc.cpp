@@ -5,6 +5,7 @@
 
 #include <climits>
 #include <map>
+#include <set>
 #include <string>
 #include <cstring>
 #include <vector>
@@ -2082,6 +2083,32 @@ void CombinedSrc::vGbyKeyCache(void)
   for (size_t k = 0; k < nWords; k++)
     sStore += "    axGk[uGkSlot].auKey[" + std::to_string((long long) k) + "] = auGkKey[" + std::to_string((long long) k) + "];\n";
   sStore += "    axGk[uGkSlot].aiPayload = aDynamicT->m_aiPayload;\n  }\n";
+  // Direct addressing of low-cardinality keys. One or two string keys of a
+  // single byte each (TPC-H Q01: l_returnflag, l_linestatus) need no packing,
+  // hashing or comparing: each byte has a small code, given when the byte is
+  // first seen (a dictionary of the handler, as StarRocks does for
+  // low-cardinality columns), and the codes index a table of the groups'
+  // payloads. Up to 255 values of one key, 15 of each of two; a longer, empty
+  // or NULL key, or a value past these: the cache above. Job tag
+  // /optimiser_off_gby_direct.
+  bool bDirect = vsCell.size() <= 2 && ! AM::JOB::bHasTag("<optimiser_off_gby_direct>"_Stz);
+  for (size_t k = 0; k < vbInt.size(); k++)
+    if (vbInt[k])
+      bDirect = false;
+  const std::string sGdMax = vsCell.size() == 1 ? "255" : "15";
+  if (bDirect) {
+    sStore += "  // the group of single-byte keys into the table of direct addressing (CombinedSrc::vGbyKeyCache)\n";
+    sStore += "  if (bGdTry && (u8)aDynamicT->m_xIndexInfoPL[0].m_aGbyHash > 1) {\n    u8 uGd = 0;\n    int bGd = 1;\n";
+    for (size_t k = 0; k < vsCell.size(); k++) {
+      std::string sK = std::to_string((long long) k);
+      sStore += "    {\n      unsigned char yGd = *(const unsigned char*)(" + vsCell[k] + ");\n";
+      sStore += "      if (! ayGdCode[" + sK + "][yGd] && anGdCodes[" + sK + "] < " + sGdMax + ")\n";
+      sStore += "        ayGdCode[" + sK + "][yGd] = ++anGdCodes[" + sK + "];\n";
+      sStore += "      if (! ayGdCode[" + sK + "][yGd]) bGd = 0;\n";
+      sStore += "      uGd = (uGd << 4) | ayGdCode[" + sK + "][yGd];\n    }\n";
+    }
+    sStore += "    if (bGd)\n      apGd[uGd] = aDynamicT->m_aiPayload;\n  }\n";
+  }
   sStore += "  L_GbyKeyCached_" + sStage + ":;\n";
   sCode.insert(pAgg, sStore);
   //  - before the key is built: pack the keys and try the cache
@@ -2114,6 +2141,35 @@ void CombinedSrc::vGbyKeyCache(void)
   for (size_t k = 0; k < nWords; k++)
     sTry += " && axGk[uGkSlot].auKey[" + std::to_string((long long) k) + "] == auGkKey[" + std::to_string((long long) k) + "]";
   sTry += ") {\n      aDynamicT->m_aiPayload = axGk[uGkSlot].aiPayload;\n      goto L_GbyKeyCached_" + sStage + ";\n    }\n  }\n";
+  if (bDirect) {
+    std::string sGd;
+    sGd += "  // the group of single-byte keys by direct addressing (CombinedSrc::vGbyKeyCache)\n";
+    sGd += "  bGdTry = 0;\n  {\n";
+    std::string sTest, sIdx = "0";
+    for (size_t k = 0; k < vsCell.size(); k++) {
+      std::string sK = std::to_string((long long) k);
+      sGd += "    i8 iGd" + sK + " = " + vsCell[k] + ";\n";
+      sTest += std::string(k ? " && " : "") + "iGd" + sK + " != C_DATUM_NULL && iGd" + sK + " != 0";
+    }
+    sGd += "    if (" + sTest + ") {\n";
+    sTest.clear();
+    for (size_t k = 0; k < vsCell.size(); k++) {
+      std::string sK = std::to_string((long long) k);
+      sGd += "      const unsigned char* ayGd" + sK + " = (const unsigned char*)iGd" + sK + ";\n";
+      sTest += std::string(k ? " && " : "") + "ayGd" + sK + "[0] && ! ayGd" + sK + "[1]";
+      sIdx = "((" + sIdx + ") << 4 | ayGdCode[" + sK + "][ayGd" + sK + "[0]])";
+    }
+    sGd += "      if (" + sTest + ") {\n";
+    sTest.clear();
+    for (size_t k = 0; k < vsCell.size(); k++) {
+      std::string sK = std::to_string((long long) k);
+      sTest += std::string(k ? " && " : "") + "ayGdCode[" + sK + "][ayGd" + sK + "[0]]";
+    }
+    sGd += "        i8* aiGd = (" + sTest + ") ? apGd[" + sIdx + "] : 0;\n";
+    sGd += "        if (aiGd) {\n          aDynamicT->m_aiPayload = aiGd;\n          goto L_GbyKeyCached_" + sStage + ";\n        }\n";
+    sGd += "        bGdTry = 1;\n      }\n    }\n  }\n";
+    sTry = sGd + sTry;
+  }
   sCode.insert(pKey, sTry);
   //  - its locals
   size_t pBrace = sCode.find("{\n");
@@ -2121,6 +2177,9 @@ void CombinedSrc::vGbyKeyCache(void)
     return;
   sCode.insert(pBrace + 2, "  u8 auGkKey[" + sN + "]; int bGkShort = 0; u8 uGkSlot = 0;\n"
                            "  struct { u8 auKey[" + sN + "]; i8* aiPayload; } axGk[16] = {{{0}, 0}};\n");
+  if (bDirect)
+    sCode.insert(pBrace + 2, "  unsigned char ayGdCode[2][256] = {{0}}; unsigned char anGdCodes[2] = {0, 0};\n"
+                             "  i8* apGd[256] = {0}; int bGdTry = 0;\n");
 
   RASSERT(azHandler + sCode.size() < m_caCode + sizeof(m_caCode));
   memcpy(azHandler, sCode.data(), sCode.size());
@@ -2445,6 +2504,183 @@ void CombinedSrc::vGbyPrefetch(void)
 }
 
 /*----------------------------------------------------------------------------*/
+/* The aggregates of a GROUP BY in fixed precision (called by vAggLocals).    */
+/*                                                                            */
+/* The macros of an aggregate work on a stack in memory, and each tests the   */
+/* error code, both operands for NULL and the scales again: TPC-H Q01 runs    */
+/* some thirty of them for every row of lineitem. DuckDB adds DECIMALs as     */
+/* integers of a scale it knows. Here the block of macros is run once at      */
+/* compile time on a stack of names, and what comes out is straight-line code */
+/* on locals: every row cell loaded and tested for NULL once, the sums,       */
+/* differences and products as 64-bit integers with their scales (the macros  */
+/* _FX_... of MathMacros.h, the 64-bit paths of bBcd_add and bBcd_mul), the   */
+/* new payload cells stored at the end. A row that needs anything else (a     */
+/* NULL, the first row of a group, operands of different scales, a sum past   */
+/* the mantissa) jumps to the macros, which follow unchanged, before anything */
+/* is stored; the results are the same digit for digit.                       */
+/* Only SUM, COUNT and AVG over +, - and * of DECIMALs; anything else in the   */
+/* block: no fast path. rsBlock: the macros (locals of vAggLocals); sId: for  */
+/* the labels. Job tag /optimiser_off_agg_fixed.                              */
+/*----------------------------------------------------------------------------*/
+static bool bAggFixed(const std::string& rsBlock, const std::string& sId, std::string* psFast)
+{
+  enum { V_RAW, V_CELL, V_BCD, V_INT, V_SUM };
+  struct Val { int eKind; std::string s; };
+  std::vector<Val> vStack;
+  std::map<std::string, std::string> mLoaded;        // row cell -> its BCD local
+  std::map<std::string, Val> mCse;                   // iAggCse<n> -> its value
+  std::vector<std::pair<std::string, std::string>> vStore;
+  std::set<std::string> setStored;
+  std::string sCode, sDecl;
+  const std::string sL = "L_AggFxGen_" + sId;
+  int nBcd = 0, nInt = 0, nOps = 0, nSum = 0;
+  std::string sSlow;
+  auto sNewBcd = [&]() { std::string x = "xFx" + std::to_string(nBcd++); sDecl += "    union Bcd_T " + x + ";\n"; return x; };
+  // a value as a BCD local: a row cell is loaded and tested once
+  auto bBcd = [&](Val& r) {
+    if (r.eKind == V_BCD)
+      return true;
+    if (r.eKind != V_RAW)
+      return false;
+    auto it = mLoaded.find(r.s);
+    if (it == mLoaded.end()) {
+      std::string x = sNewBcd();
+      sCode += "    _FX_BCD(" + x + ", " + r.s + ", " + sL + ")\n";
+      it = mLoaded.emplace(r.s, x).first;
+    }
+    r = {V_BCD, it->second};
+    return true;
+  };
+  for (size_t a = 0; a < rsBlock.size(); ) {
+    size_t e = rsBlock.find('\n', a);
+    if (e == std::string::npos) e = rsBlock.size();
+    std::string sLine = rsBlock.substr(a, e - a);
+    a = e + 1;
+    if (sLine.find_first_not_of(" \t") == std::string::npos)
+      continue;
+    size_t o = sLine.find('(');
+    if (sLine.compare(0, 3, "  _") != 0 || o == std::string::npos || sLine.back() != ')')
+      return false;
+    std::string sOp = sLine.substr(2, o - 2);
+    std::string sArg = sLine.substr(o + 1, sLine.size() - o - 2);
+    if (sOp == "_PSH_COL") {
+      if (sArg.compare(0, 8, "aiAggPl[") == 0) {
+        if (setStored.count(sArg))
+          return false;                         // a cell read after it was written
+        vStack.push_back({V_CELL, sArg});
+      }
+      else if (sArg.compare(0, 7, "iAggCse") == 0) {
+        auto it = mCse.find(sArg);
+        if (it == mCse.end())
+          return false;
+        vStack.push_back(it->second);
+      }
+      else if (sArg.compare(0, 3, "pSR") == 0 && sArg.size() > 9 && sArg.compare(sArg.size() - 8, 8, ".m_iAsI8") == 0 &&
+               sArg.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_->.") == std::string::npos)
+        vStack.push_back({V_RAW, sArg});
+      else
+        return false;
+    }
+    else if (sOp == "_PSH_BCD") {
+      if (sArg.empty() || sArg.find_first_not_of("-0123456789") != std::string::npos)
+        return false;
+      std::string x = sNewBcd();
+      sCode += "    " + x + ".m_iAsI8 = (i8)" + sArg + "LL;\n";
+      vStack.push_back({V_BCD, x});
+    }
+    else if (sOp == "_SUM_AT")
+      ;                                         // the cell of the sum that follows: it is on the stack
+    else if (sOp == "_ADD_BCDBCD" || sOp == "_SUB_BCDBCD" || sOp == "_MUL_BCDBCD") {
+      if (sArg != "iAggErr" || vStack.size() < 2)
+        return false;
+      Val b = vStack.back(); vStack.pop_back();
+      Val a2 = vStack.back(); vStack.pop_back();
+      if (! bBcd(a2) || ! bBcd(b))
+        return false;
+      std::string x = sNewBcd();
+      sCode += std::string("    ") + (sOp == "_ADD_BCDBCD" ? "_FX_ADD(" : sOp == "_SUB_BCDBCD" ? "_FX_SUB(" : "_FX_MUL(") +
+               x + ", " + a2.s + ", " + b.s + ", " + sL + ")\n";
+      vStack.push_back({V_BCD, x});
+      nOps++;
+    }
+    else if (sOp == "_SUM_BCDBCD") {
+      if (sArg != "iAggErr" || vStack.size() < 2)
+        return false;
+      Val c = vStack.back(); vStack.pop_back();     // the payload cell, pushed last
+      Val v = vStack.back(); vStack.pop_back();
+      if (c.eKind != V_CELL || ! bBcd(v))
+        return false;
+      // (a sum is only stored: its value may come late, from _FX_SUM_SLOW)
+      if (nSum == 64)
+        return false;
+      std::string xC = sNewBcd(), x = sNewBcd();
+      std::string sBit = "(u8)1 << " + std::to_string(nSum++);
+      sCode += "    _FX_BCD(" + xC + ", " + c.s + ", " + sL + ")\n";
+      sCode += "    _FX_SUM(" + x + ", " + xC + ", " + v.s + ", uFxSlow, " + sBit + ")\n";
+      sSlow += "    _FX_SUM_SLOW(" + x + ", " + xC + ", " + v.s + ", " + c.s + ", uFxSlow, " + sBit + ", " + sL + ")\n";
+      vStack.push_back({V_SUM, x});
+      nOps++;
+    }
+    else if (sOp == "_INC_IFNOTNULL" || sOp == "_INC_INT") {
+      if (sArg != "iAggErr" || vStack.empty())
+        return false;
+      Val c = vStack.back(); vStack.pop_back();     // the count
+      if (c.eKind != V_CELL)
+        return false;
+      if (sOp == "_INC_IFNOTNULL") {
+        if (vStack.empty())
+          return false;
+        Val v = vStack.back(); vStack.pop_back();
+        if (v.eKind == V_RAW) {
+          if (! mLoaded.count(v.s))                 // (a loaded cell is tested already)
+            sCode += "    _FX_NOTNULL(" + v.s + ", " + sL + ")\n";
+        }
+        else if (v.eKind != V_BCD)
+          return false;
+      }
+      else
+        sCode += "    _FX_NOTNULL(" + c.s + ", " + sL + ")\n";
+      std::string x = "iFx" + std::to_string(nInt++);
+      sDecl += "    i8 " + x + ";\n";
+      sCode += "    " + x + " = " + c.s + " + 1;\n";
+      vStack.push_back({V_INT, x});
+    }
+    else if (sOp == "_ASSIGN") {
+      if (vStack.empty())
+        return false;
+      Val v = vStack.back(); vStack.pop_back();
+      if (sArg.compare(0, 7, "iAggCse") == 0) {
+        if (! bBcd(v))
+          return false;
+        mCse[sArg] = v;
+      }
+      else if (sArg.compare(0, 8, "aiAggPl[") == 0) {
+        if (v.eKind != V_BCD && v.eKind != V_INT && v.eKind != V_SUM)
+          return false;
+        if (! setStored.insert(sArg).second)
+          return false;
+        vStore.push_back({sArg, v.eKind == V_INT ? v.s : v.s + ".m_iAsI8"});
+      }
+      else
+        return false;
+    }
+    else
+      return false;
+  }
+  if (! vStack.empty() || vStore.empty() || nOps == 0)
+    return false;
+  std::string sOut = "  // fixed precision in locals; a row that needs more: the macros below (CombinedSrc bAggFixed)\n";
+  sOut += "  if (iAggErr == (i8)EC_NONE) {\n" + sDecl + "    u8 uFxSlow = 0;\n" + sCode;
+  if (nSum > 0)
+    sOut += "    if (uFxSlow) {\n" + sSlow + "    }\n";
+  for (const auto& x : vStore)
+    sOut += "    " + x.first + " = " + x.second + ";\n";
+  sOut += "    goto L_AggFxDone_" + sId + ";\n  }\n  " + sL + ":;\n";
+  *psFast = sOut;
+  return true;
+}
+
+/*----------------------------------------------------------------------------*/
 /* The aggregates of a GROUP BY, computed with fewer loads and once.          */
 /*                                                                            */
 /* The macros of the aggregates read and write the error code and the payload */
@@ -2586,7 +2822,19 @@ void CombinedSrc::vAggLocals(void)
     std::string sHead = "  {\n  i8 iAggErr = aDynamicT->m_iErrorCode;\n  i8* aiAggPl = aDynamicT->m_aiPayload;\n";
     for (int k = 0; k < nCse; k++)
       sHead += "  i8 iAggCse" + std::to_string(k) + ";\n";
-    sBlock = sHead + sBlock + "  aDynamicT->m_iErrorCode = iAggErr;\n  }\n";
+    // the same in fixed precision first (bAggFixed)
+    std::string sFast, sFastEnd;
+    if (! AM::JOB::bHasTag("<optimiser_off_agg_fixed>"_Stz)) {
+      size_t u = sCode.find('_'), o = sCode.find('(');
+      std::string sId = (u != std::string::npos && o != std::string::npos && u < o ? sCode.substr(u + 1, o - u - 1) : std::string("X")) +
+                        "_" + std::to_string(nBlock);
+      if (sId.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_") == std::string::npos &&
+          bAggFixed(sBlock, sId, &sFast))
+        sFastEnd = "  L_AggFxDone_" + sId + ":;\n";
+      else
+        sFast.clear();
+    }
+    sBlock = sHead + sFast + sBlock + sFastEnd + "  aDynamicT->m_iErrorCode = iAggErr;\n  }\n";
     sCode.replace(b, z - b, sBlock);
     bChanged = true;
     nBlock++;

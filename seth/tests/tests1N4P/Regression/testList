@@ -25,3 +25,4 @@ joinIndexPtn.test
 joinBloom.test
 repartGbyAgg.test
 sumAvgPrecision.test
+gbyDirectFixed.test
