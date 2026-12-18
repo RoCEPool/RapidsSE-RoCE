@@ -739,6 +739,57 @@ void Scheduler::vThread_AddGeneralThread(Thread* pThread)
 }
 
 /*----------------------------------------------------------------------------*/
+/* A general thread is about to wait in the operating system.                 */
+/*                                                                            */
+/* A job that forks a child job waits for the child's signal in a mutex wait  */
+/* (Api::eForkJobChild): its thread is gone from the scheduler until the      */
+/* child, which needs a general thread itself, has compiled or ended. With as */
+/* many statements at that point as there are general threads no thread was   */
+/* left to run a child and the node stood still (two sessions on two threads: */
+/* both threads in Job::vMutexWait, no CPU used); short of that, every        */
+/* waiting session took a thread from the queries.                            */
+/* So each thread that waits is made up for by a spare general thread: one    */
+/* is spawned whenever more threads wait than spares exist. Spares are kept   */
+/* (a general thread's loop does not end); there are never more than the      */
+/* largest number of threads that waited at one time.                         */
+/* Called by general threads only; others return at once.                     */
+/*----------------------------------------------------------------------------*/
+static i8 gnGeneralBlocked = 0;       // general threads in such a wait now
+static i8 gnGeneralSpares = 0;        // spare general threads spawned for them
+
+void Scheduler::vThread_BlockingBegin(void)
+{
+  _static_
+
+  Thread* pThread = Thread::pThisTLSThread();
+  if (! pThread || CN_NONE != pThread->eDedicated())
+    return;
+
+  i8 nBlocked = __sync_add_and_fetch(&gnGeneralBlocked, 1);
+  for (;;) {
+    i8 nSpares = gnGeneralSpares;
+    if (nSpares >= nBlocked)
+      break;
+    if (__sync_bool_compare_and_swap(&gnGeneralSpares, nSpares, nSpares + 1)) {
+      Thread* pSpare = AM::THREAD::pNewThread();
+      pSpare->vSpawnPsxThd_general();
+      break;
+    }
+  }
+}
+
+void Scheduler::vThread_BlockingEnd(void)
+{
+  _static_
+
+  Thread* pThread = Thread::pThisTLSThread();
+  if (! pThread || CN_NONE != pThread->eDedicated())
+    return;
+
+  __sync_sub_and_fetch(&gnGeneralBlocked, 1);
+}
+
+/*----------------------------------------------------------------------------*/
 /* beginning of thread loop                                                   */
 /*----------------------------------------------------------------------------*/
 void Scheduler::vThread_BeginThreadLoop(Thread* pThread)

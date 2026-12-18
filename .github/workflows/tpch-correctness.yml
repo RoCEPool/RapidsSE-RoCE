@@ -102,6 +102,10 @@ jobs:
         run: |
           python3 tests/tpch_sf1_correctness/scripts/run_all.py --reference duckdb \
             --rounds "${{ github.event.inputs.rounds || '1' }}"
+      - name: More sessions than engine threads (every statement ends, with the rows of one session)
+        run: |
+          cd tests/tpch_sf1_correctness/scripts
+          TPCH_SE_THREADS=2 python3 run_sessions.py --data-dir "$TPCH_SF1_DATA" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Where the time goes (SQL compile, optimiser, C compile, execution)
         if: success() || steps.correctness.conclusion == 'failure'
         continue-on-error: true
