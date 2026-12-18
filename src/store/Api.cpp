@@ -655,7 +655,11 @@ eEC Api::eForkJobChild(JobId& rtChildJobId,
   // if C_TAG_WAIT parent gets signalled when child job completes
   // if C_TAG_NOWAIT parent gets signalled when pretests/ compilation are done
 
+  // (this thread waits in the operating system: a spare one stands in, see
+  // Scheduler::vThread_BlockingBegin)
+  Scheduler::vThread_BlockingBegin();
   pParentJob->vMutexWait();
+  Scheduler::vThread_BlockingEnd();
   pParentJob->vMutexUnlock();
 
   // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -847,7 +851,11 @@ eEC Api::eForkJobChildNested(JobId& rtChildJobId,
   // if C_TAG_WAIT parent gets signalled when child job completes
   // if C_TAG_NOWAIT parent gets signalled when pretests/ compilation are done
 
+  // (this thread waits in the operating system: a spare one stands in, see
+  // Scheduler::vThread_BlockingBegin)
+  Scheduler::vThread_BlockingBegin();
   pParentJob->vMutexWait();
+  Scheduler::vThread_BlockingEnd();
   pParentJob->vMutexUnlock();
 
   // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

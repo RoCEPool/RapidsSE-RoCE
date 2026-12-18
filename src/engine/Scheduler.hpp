@@ -59,6 +59,8 @@ namespace ENGINE
   public:
     static void vThread_AddDedicatedThread(Thread* pThread);
     static void vThread_AddGeneralThread(Thread* pThread);
+    static void vThread_BlockingBegin(void);
+    static void vThread_BlockingEnd(void);
     static void vThread_BeginThreadLoop(Thread* pThread);
     static void vThread_EndThreadLoop(Thread* pThread);
     static void vThread_NapTillGeneralThreads(void);
