@@ -10,7 +10,8 @@ in time or returns other rows than a single session did.
 
   TPCH_SE_THREADS=2 run_sessions.py --data-dir DIR [--sessions 2,4,8] [--queries 01,06] [--repeat 3]
 
-Prints the statements per second of each number of sessions (one session = 1.00).
+Prints the statements per second of each number of sessions (one session = 1.00), the start of
+the clients included: a guide only, the run is a test that every session ends.
 """
 import argparse
 import hashlib
@@ -36,7 +37,7 @@ def main():
     ap.add_argument('--data-dir', required=True)
     ap.add_argument('--sessions', default='1,2,4,8')
     ap.add_argument('--queries', default='01,06')
-    ap.add_argument('--repeat', type=int, default=3, help='statements of a session')
+    ap.add_argument('--repeat', type=int, default=10, help='statements of a session')
     ap.add_argument('--timeout', type=int, default=240, help='seconds for one number of sessions')
     a = ap.parse_args()
 
@@ -70,7 +71,7 @@ def main():
                     t.join()
                 wall = time.time() - t0
                 wrong = [g for g in got if g != want]
-                rate = n * a.repeat / max(wall - 0.5, 0.01)      # (about half a second is the client's start)
+                rate = n * a.repeat / wall                        # (with the clients' start, about 0.5 s each)
                 base = base or rate
                 print('Q%s, %2d sessions: %6.1f s, %6.2f statements/s (%.2f of one session)%s' % (
                     q, n, wall, rate, rate / base, '  FAILED: %s' % wrong[0] if wrong else ''), flush=True)
