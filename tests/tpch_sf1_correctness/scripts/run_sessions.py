@@ -4,8 +4,8 @@
 A job that forks a child job (every statement does) waits for the child in the operating system,
 and its general thread with it. With as many statements at that point as the node has general
 threads there was no thread left to run a child, and the node stood still: two sessions on two
-threads stalled about every third run. The scheduler now spawns a spare general thread for each
-thread that waits (Scheduler::vThread_BlockingBegin). This run fails if a session does not end
+threads stalled about every third run. A spare general thread now runs whenever no general
+thread would otherwise be left (Scheduler::vThread_BlockingBegin). This run fails if a session does not end
 in time or returns other rows than a single session did.
 
   TPCH_SE_THREADS=2 run_sessions.py --data-dir DIR [--sessions 2,4,8] [--queries 01,06] [--repeat 3]
