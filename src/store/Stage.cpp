@@ -26,6 +26,8 @@
 #include "NodeSS.hpp"
 #include "NodeCR.hpp"
 
+extern "C" void vExtern_HashJoinSharedFree(void* aShared);
+
 extern AttachMap gxAttachMap;
 
 /*----------------------------------------------------------------------------*/
@@ -44,6 +46,8 @@ __aFooterFunction(Stage)
 Stage::Stage(Deck* pDeck, StageSpec *pStageSpec)
 {
   _precondition_(_ADDRESS_, _MAGIC_, CN_STAGE, _FOOTER_);
+
+  m_aHjShared = nullptr;
 
   m_pDeck      = pDeck;
   m_pStageSpec = pStageSpec;
@@ -76,6 +80,9 @@ Stage::~Stage(void) noexcept(false)
   while (Stream* pStream = pPop())
     delete pStream;
   vCheckEmpty();
+
+  vExtern_HashJoinSharedFree(m_aHjShared);
+  m_aHjShared = nullptr;
 }
 
 /*----------------------------------------------------------------------------*/

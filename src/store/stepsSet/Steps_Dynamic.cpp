@@ -12,6 +12,8 @@
 
 #include "LogicUnit.hpp"
 
+extern "C" void vExtern_HashJoinShareStored(void* aDynamicT);
+
 /*----------------------------------------------------------------------------*/
 /* add primitives                                                             */
 /*----------------------------------------------------------------------------*/
@@ -89,6 +91,14 @@ void Step::vDynamicExecute(void)
   aDynamicT->m_pTub = * m_pLogicUnit->m_xpTub;
   aDynamicT->m_iErrorCode = (i8)EC_NONE;
   aDynamicT->m_iOpLglPtn = m_pOp ? m_pOp->tLglPtn().iAsI8() : 0;
+  // hash join of a broadcast: the broadcast this buffer is a copy of, when it
+  // was copied for this stage (IndexTree.cpp, HjShared)
+  aDynamicT->m_iHjCall++;
+  aDynamicT->m_iHjBufferId = 0;
+  aDynamicT->m_paHjShared = m_pOp && m_pOp->pStage() ? m_pOp->pStage()->paHjShared() : nullptr;
+  if (pDataBuffer && pDataBuffer->eGetClassNo() == CN_PDS && m_pOp &&
+      _pPds(pDataBuffer)->m_pBroadcastStage == (void*) m_pOp->pStage())
+    aDynamicT->m_iHjBufferId = _pPds(pDataBuffer)->m_iBroadcastId;
   aDynamicT->m_eStrInflateRule = SI_STRAREA_ADR;
   aDynamicT->m_bTrace     = bTrace;
 
@@ -193,6 +203,10 @@ void Step::vDynamicExecute(void)
   }
   else
     iResult = afFun(aDynamicT);
+
+  // (the rows this call stored for the node are all stored now)
+  if (aDynamicT->m_aHjStoring)
+    vExtern_HashJoinShareStored(aDynamicT);
 
   // EOS marker handler done ?
   if ( afFun ==  m_pLogicUnit->m_afEosHandler ) {

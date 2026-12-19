@@ -34,6 +34,13 @@ namespace BASE
     // ---------------------------
     i8    m_iSynthRowKey;     // Synthetic key for rows added to Pds
 
+    // A buffer that a broadcast copies to every partition of a node: the
+    // copies carry one number, and the stage they are copies for (Parcel.cpp,
+    // Steps_Parcel.cpp). A hash join stage stores the rows of such a buffer
+    // once for the node (IndexTree.cpp, HjShared). 0: not such a copy.
+    i8    m_iBroadcastId;
+    void* m_pBroadcastStage;
+
     // temporary variables
     Row* m_aRowCur;     // current dst row
     i8   m_i_RowCrs;    // current logical row number

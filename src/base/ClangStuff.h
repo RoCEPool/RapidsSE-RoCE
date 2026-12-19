@@ -40,6 +40,8 @@ extern i8 iExtern_BloomAdd(i8 iKey, i8 iCode) __attribute__((weak_import));
 extern i8 iExtern_BloomHas(i8 iKey, i8 iCode) __attribute__((weak_import));
 extern i8 iExtern_HashJoinEntries(void* aIndexInfo) __attribute__((weak_import));
 extern void* aExtern_HashJoinAll(void* aIndexInfo) __attribute__((weak_import));
+extern i8 iExtern_HashJoinShareBuffer(void* aIndexInfo, void* aDynamicT) __attribute__((weak_import));
+extern i8 iExtern_HashJoinShareEnd(void* aIndexInfo) __attribute__((weak_import));
 extern void* aExtern_IndexTreeInsertEntTop(void* aIndexTree, void* aEnt, void** aaEntBottom, i8 iTopCount, i8* piErrorCode)
 __attribute__((weak_import));
 extern void vExtern_IndexTreeTop(void* aDynamic, i8 iTopCol, i8 iTopCount) __attribute__((weak_import));

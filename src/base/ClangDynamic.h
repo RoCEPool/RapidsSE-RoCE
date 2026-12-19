@@ -56,6 +56,11 @@ struct IndexInfo {
   u8    m_uHjBloomMask;  // its bits - 1
   i8    m_iHjEntries;    // entries of the joined index (0: not looked up yet)
   i8    m_iHjSeen;       // rows joined straight through the index so far
+  // hash join of a broadcast (IndexTree.cpp, HjShared): 0 not decided, 1 this
+  // partition stores its own rows, 2 the rows are stored once for the node
+  i8    m_iHjShare;
+  i8    m_iHjCallSeen;   // the handler call (Dynamic_T.m_iHjCall) m_bHjSkip was decided for
+  i8    m_bHjSkip;       // the rows of the buffer of that call are stored by another partition
   // join hash (IndexTree.cpp, JoinHash): the row references of the joined
   // index by key, kept between queries; PositionGE_int hands out the range of
   // the key from it instead of descending the index. Null: the index.
@@ -80,6 +85,11 @@ struct Dynamic_T
   i8 m_bTrace;
   i8 m_iErrorCode;
   i8 m_iOpLglPtn;     // logical partition of the running operator (Steps_Dynamic.cpp)
+  // hash join of a broadcast (Steps_Dynamic.cpp sets these for every call)
+  i8 m_iHjBufferId;   // the number of the broadcast the buffer is a copy of (0: none)
+  i8 m_iHjCall;       // the handler calls so far
+  void** m_paHjShared; // where the stage keeps the rows stored once for the node
+  void* m_aHjStoring; // those rows, while this call stores rows of its buffer into them
   i8 m_iRowsProcessed;
   i8 m_iLimitRows;
 

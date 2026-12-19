@@ -265,6 +265,11 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
                           (AM::JOB::bHasTag("<optimiser_off_hash_join_scan>"_Stz) ? 16 : 0) |
                           (AM::JOB::bHasTag("<optimiser_off_hash_join_scan_batch>"_Stz) ? 32 : 0);
             std::string sProbe =
+                "  if (aDynamicT->m_xIndexInfoJ[0].m_iHjShare == 2 &&\n"
+                "      iExtern_HashJoinShareEnd(&aDynamicT->m_xIndexInfoJ[0]) < 0) {\n"
+                "    aDynamicT->m_iErrorCode = (i8)EC_INTERNAL_ERROR;\n"
+                "    return 0;\n"
+                "  }\n"
                 "  if (aDynamicT->m_xIndexInfoJ[0].m_aHashJoin &&\n"
                 "      (aDynamicT->m_bHashProbe = iExtern_HashJoinMode(&aDynamicT->m_xIndexInfoJ[0], " +
                 std::to_string((long long)iHjFlags) + ")) != 0) {\n"
@@ -1313,6 +1318,12 @@ void CombinedSrc::vAppendCodeHashJoin(OpSketch* pOpSketch, File* pOperatorFile)
     sCode.replace(p, 10, sVch);
   for (size_t p; (p = sCode.find("__HJ_N__")) != std::string::npos; )
     sCode.replace(p, 8, sNo);
+  // the rows of a broadcast are stored once for the node (IndexTree.cpp,
+  // HjShared); job tag /optimiser_off_hash_join_share: by every partition
+  const char* szShare = AM::JOB::bHasTag("<optimiser_off_hash_join_share>"_Stz) ||
+                        AM::JOB::bHasTag("<optimiser_off_all>"_Stz) ? "0" : "1";
+  for (size_t p; (p = sCode.find("__HJ_SHARE__")) != std::string::npos; )
+    sCode.replace(p, 12, szShare);
   m_azCodeCrs = azStart;
   *m_azCodeCrs = '\0';
   vAppendText(sCode.c_str());
