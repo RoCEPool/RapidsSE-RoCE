@@ -9,6 +9,10 @@
 #include "Node.hpp"
 #include "Grid.hpp"
 #include "CmdLineArgs.hpp"
+#include "ObjectSnapshot.hpp"
+#include <pthread.h>
+#include <time.h>
+#include <stdlib.h>
 
 extern CmdLineArgs gxCmdLineArgs;
 
@@ -738,6 +742,124 @@ void Scheduler::vThread_AddGeneralThread(Thread* pThread)
 }
 
 /*----------------------------------------------------------------------------*/
+/* A general thread is about to wait in the operating system.                 */
+/*                                                                            */
+/* A job that forks a child job waits for the child's signal in a mutex wait  */
+/* (Api::eForkJobChild): its thread is gone from the scheduler until the      */
+/* child, which needs a general thread itself, has compiled or ended. With as */
+/* many statements at that point as there are general threads no thread was   */
+/* left to run a child and the node stood still (two sessions on two threads: */
+/* both threads in Job::vMutexWait, no CPU used).                             */
+/* So a spare general thread runs whenever fewer than one general thread      */
+/* would otherwise be left (the floor; environment SE_GENERAL_FLOOR, 1 to the */
+/* number of threads, sets another): spares are spawned as needed and kept (a */
+/* general thread's loop does not end), and a spare that is not needed parks  */
+/* when it has no task (vThread_SparePark). With the floor at one nothing     */
+/* changes for a node that did not stand still: a first version ran a spare   */
+/* for every waiting thread, and one more running thread than before made the */
+/* 22 TPC-H queries 5 to 8% slower on the 4-CPU CI runner (three A/B runs).   */
+/* Called by general threads only; others return at once.                     */
+/*----------------------------------------------------------------------------*/
+static i8 gnGeneralBlocked = 0;       // general threads in such a wait now
+static i8 gnGeneralSpares = 0;        // spare general threads spawned so far
+static i8 gnSparesParked = 0;         // of them, parked now
+static const i8 C_MAX_SPARES = 256;
+static Thread* gapSpare[C_MAX_SPARES];
+static pthread_mutex_t gxSpareMutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t gxSpareCond = PTHREAD_COND_INITIALIZER;
+
+// the spares that should run with this many general threads waiting
+static i8 nSparesWanted(i8 nBlocked)
+{
+  static i8 nFloor = 0;
+  i8 nThreads = gxCmdLineArgs.m_xSysArgs.m_nThreads;
+  if (0 == nFloor) {
+    const char* sz = getenv("SE_GENERAL_FLOOR");
+    i8 n = sz ? atoll(sz) : 1;
+    nFloor = n < 1 ? 1 : n > nThreads ? (nThreads > 0 ? nThreads : 1) : n;
+  }
+  i8 nWanted = nBlocked - (nThreads - nFloor);
+  return nWanted > 0 ? nWanted : 0;
+}
+
+void Scheduler::vThread_BlockingBegin(void)
+{
+  _static_
+
+  Thread* pThread = Thread::pThisTLSThread();
+  if (! pThread || CN_NONE != pThread->eDedicated())
+    return;
+
+  i8 nBlocked = __sync_add_and_fetch(&gnGeneralBlocked, 1);
+  if (0 == nSparesWanted(nBlocked))
+    return;
+
+  pthread_mutex_lock(&gxSpareMutex);
+  while (gnGeneralSpares < nSparesWanted(gnGeneralBlocked) && gnGeneralSpares < C_MAX_SPARES) {
+    Thread* pSpare = AM::THREAD::pNewThread();
+    gapSpare[gnGeneralSpares] = pSpare;
+    __sync_add_and_fetch(&gnGeneralSpares, 1);
+    pSpare->vSpawnPsxThd_general();
+    // (a spare stays for good, like the threads of the boot: it is not a
+    // leak of the statement that needed it. MemoryLeaks reported its three
+    // objects after the first statement on a new node: Limit/limit.test
+    // run alone)
+    if (ObjectSnapshot* pThen = AM::MEMORY::pSnapshotAtTrackingMemory()) {
+      __sync_add_and_fetch(&pThen->m_nObjects[CN_THREAD], 1);
+      __sync_add_and_fetch(&pThen->m_nObjects[CN_PSXTHD], 1);
+      __sync_add_and_fetch(&pThen->m_nObjects[CN_THREADSCRATCH], 1);
+    }
+  }
+  pthread_cond_broadcast(&gxSpareCond);       // parked spares look again
+  pthread_mutex_unlock(&gxSpareMutex);
+}
+
+void Scheduler::vThread_BlockingEnd(void)
+{
+  _static_
+
+  Thread* pThread = Thread::pThisTLSThread();
+  if (! pThread || CN_NONE != pThread->eDedicated())
+    return;
+
+  __sync_sub_and_fetch(&gnGeneralBlocked, 1);
+}
+
+/*----------------------------------------------------------------------------*/
+/* A general thread without a task is about to look for one: a spare that is  */
+/* not needed now parks here until it is (see vThread_BlockingBegin; it looks */
+/* again every 50 ms, so a missed signal costs no more than that).            */
+/*----------------------------------------------------------------------------*/
+void Scheduler::vThread_SparePark(Thread* pThread)
+{
+  _static_
+
+  i8 nSpares = gnGeneralSpares;
+  if (0 == nSpares)
+    return;
+  bool bSpare = false;
+  for (i8 i = 0; i < nSpares && ! bSpare; i++)
+    bSpare = gapSpare[i] == pThread;
+  if (! bSpare)
+    return;
+
+  pthread_mutex_lock(&gxSpareMutex);
+  while (gnGeneralSpares - gnSparesParked > nSparesWanted(gnGeneralBlocked) && AM::PROCESS::bSeRunning()) {
+    gnSparesParked++;
+    struct timespec xUntil;
+    clock_gettime(CLOCK_REALTIME, &xUntil);
+    xUntil.tv_nsec += 50 * 1000 * 1000;
+    if (xUntil.tv_nsec >= 1000000000) {
+      xUntil.tv_sec++;
+      xUntil.tv_nsec -= 1000000000;
+    }
+    pthread_cond_timedwait(&gxSpareCond, &gxSpareMutex, &xUntil);
+    gnSparesParked--;
+  }
+  pthread_mutex_unlock(&gxSpareMutex);
+}
+
+/*----------------------------------------------------------------------------*/
 /* beginning of thread loop                                                   */
 /*----------------------------------------------------------------------------*/
 void Scheduler::vThread_BeginThreadLoop(Thread* pThread)
@@ -900,6 +1022,9 @@ void Scheduler::vThread_WaitAssignment(Thread* pThread)
   // mutex-based loop waiting for
 //for (;;) {
   while (! pThread->pTask()) {
+
+    // (a spare thread that is not needed parks here)
+    vThread_SparePark(pThread);
     
     // attempt to po a task from one of the ready queues
     
