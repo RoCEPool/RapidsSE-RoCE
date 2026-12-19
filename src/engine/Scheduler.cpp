@@ -9,6 +9,7 @@
 #include "Node.hpp"
 #include "Grid.hpp"
 #include "CmdLineArgs.hpp"
+#include "ObjectSnapshot.hpp"
 
 extern CmdLineArgs gxCmdLineArgs;
 
@@ -772,6 +773,15 @@ void Scheduler::vThread_BlockingBegin(void)
     if (__sync_bool_compare_and_swap(&gnGeneralSpares, nSpares, nSpares + 1)) {
       Thread* pSpare = AM::THREAD::pNewThread();
       pSpare->vSpawnPsxThd_general();
+      // (a spare stays for good, like the threads of the boot: it is not a
+      // leak of the statement that needed it. MemoryLeaks reported its three
+      // objects after the first statement on a new node: Limit/limit.test
+      // run alone)
+      if (ObjectSnapshot* pThen = AM::MEMORY::pSnapshotAtTrackingMemory()) {
+        __sync_add_and_fetch(&pThen->m_nObjects[CN_THREAD], 1);
+        __sync_add_and_fetch(&pThen->m_nObjects[CN_PSXTHD], 1);
+        __sync_add_and_fetch(&pThen->m_nObjects[CN_THREADSCRATCH], 1);
+      }
       break;
     }
   }
