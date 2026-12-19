@@ -25,8 +25,6 @@
 #include "Job.hpp"
 #include "LogicUnit.hpp"
 
-extern "C" void vExtern_HashJoinShareTag(void* aOperand, void* aStage);
-
 extern SizeHeap gxaSizeHeap[];
 
 /*----------------------------------------------------------------------------*/
@@ -304,10 +302,6 @@ void Step::vParcelPipeOut(void)
 //        pRowBuffer_shared->vDeciderCopies(nCopies);
       
       
-      // every partition of this node gets a copy of the same rows: the copies
-      // carry one number (a hash join stores such rows once for the node)
-      vExtern_HashJoinShareTag(pOperand, pDstStage);
-
       for (i8 i_Stream = 0; i_Stream < nStreamPtns; i_Stream++) {
         Stream* pDstStream = pDstStage->pGet(i_Stream);
 

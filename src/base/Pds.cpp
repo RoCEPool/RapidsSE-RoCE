@@ -127,8 +127,6 @@ Pds::Pds(StreamDef* pStreamDef, eBT eBufferType)
   }
 
   m_iSynthRowKey  = 0;
-  m_iBroadcastId = 0;
-  m_pBroadcastStage = nullptr;
   m_eBufferType = eBufferType;
 
   // Init temp variables -------------------------------
@@ -196,8 +194,6 @@ Pds::Pds(i8 nBytes, CompareFunc fpCompare, bool bAddToHashMap)
   }
 
   m_iSynthRowKey  = 0;
-  m_iBroadcastId = 0;
-  m_pBroadcastStage = nullptr;
   m_eBufferType = BT_BUFFERID;
 
   // Init temp variables -------------------------------

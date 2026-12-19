@@ -294,7 +294,6 @@ void vHashJoinPosition_int(Dynamic_T* aDynamicT) {
   i8* hjScanKeys;
   struct Ent_int hjScanEnt[2];
 #define __HJ_VCH__ {-1}
-#define __HJ_SHARE__ 0
 
 	__L_LABEL_OUTER_LOOP__:
 
@@ -304,49 +303,24 @@ void vHashJoinPosition_int(Dynamic_T* aDynamicT) {
   // - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
   // hash join, build: store the arriving row under its key
   if ( ! aDynamicT->m_bHashProbe) {
+    // a row with no match in this partition of the joined table is neither
+    // looked up nor stored
+    if (__KEYS_HERE__ && ! iExtern_IndexKeyHere(&__INDEX_INFO__[CURRENT_DUP_OP])) {
+      aDynamicT->m_bProcessRow = false;
+      goto __L_LABEL_OUTER_LOOP__;
+    }
     // (with a join hash that fits the cache each row is joined as it
     // arrives and none is stored; with a larger one the rows are stored and
     // the probe is chosen as before, a replay then takes its ranges from it)
-    if (__INDEX_INFO__[CURRENT_DUP_OP].m_bJoinHashSmall) {
-      if (__KEYS_HERE__ && ! iExtern_IndexKeyHere(&__INDEX_INFO__[CURRENT_DUP_OP])) {
-        aDynamicT->m_bProcessRow = false;
-        goto __L_LABEL_OUTER_LOOP__;
-      }
+    if (__INDEX_INFO__[CURRENT_DUP_OP].m_bJoinHashSmall)
       goto L_HJPosition__HJ_N__;
-    }
-    // the rows of a broadcast are stored once for the node, by the partition
-    // whose handler gets to a buffer first: the others skip its rows
-    // (IndexTree.cpp, HjShared; asked once per handler call)
-    if (__HJ_SHARE__ && __INDEX_INFO__[CURRENT_DUP_OP].m_iHjShare != 1) {
-      if (__INDEX_INFO__[CURRENT_DUP_OP].m_iHjCallSeen != aDynamicT->m_iHjCall) {
-        __INDEX_INFO__[CURRENT_DUP_OP].m_iHjCallSeen = aDynamicT->m_iHjCall;
-        __INDEX_INFO__[CURRENT_DUP_OP].m_bHjSkip = iExtern_HashJoinShareBuffer(&__INDEX_INFO__[CURRENT_DUP_OP], aDynamicT);
-        if (__INDEX_INFO__[CURRENT_DUP_OP].m_bHjSkip < 0) {
-          aDynamicT->m_iErrorCode = (i8)EC_INTERNAL_ERROR;
-          return 0;
-        }
-      }
-      if (__INDEX_INFO__[CURRENT_DUP_OP].m_bHjSkip) {
-        aDynamicT->m_bProcessRow = false;
-        goto __L_LABEL_OUTER_LOOP__;
-      }
-    }
-    if (__INDEX_INFO__[CURRENT_DUP_OP].m_iHjShare != 2) {
-      // a row with no match in this partition of the joined table is neither
-      // looked up nor stored (rows stored for the node are tested when they
-      // are replayed)
-      if (__KEYS_HERE__ && ! iExtern_IndexKeyHere(&__INDEX_INFO__[CURRENT_DUP_OP])) {
-        aDynamicT->m_bProcessRow = false;
-        goto __L_LABEL_OUTER_LOOP__;
-      }
-      // the first rows, one per 1000 entries of the index, go straight to the
-      // index as in an index join: a join of few rows (TPC-H Q17) stays one
-      if (__INDEX_INFO__[CURRENT_DUP_OP].m_iHjEntries == 0)
-        __INDEX_INFO__[CURRENT_DUP_OP].m_iHjEntries = iExtern_HashJoinEntries(&__INDEX_INFO__[CURRENT_DUP_OP]);
-      if (__INDEX_INFO__[CURRENT_DUP_OP].m_iHjSeen * 1000 < __INDEX_INFO__[CURRENT_DUP_OP].m_iHjEntries) {
-        __INDEX_INFO__[CURRENT_DUP_OP].m_iHjSeen++;
-        goto L_HJPosition__HJ_N__;
-      }
+    // the first rows, one per 1000 entries of the index, go straight to the
+    // index as in an index join: a join of few rows (TPC-H Q17) stays one
+    if (__INDEX_INFO__[CURRENT_DUP_OP].m_iHjEntries == 0)
+      __INDEX_INFO__[CURRENT_DUP_OP].m_iHjEntries = iExtern_HashJoinEntries(&__INDEX_INFO__[CURRENT_DUP_OP]);
+    if (__INDEX_INFO__[CURRENT_DUP_OP].m_iHjSeen * 1000 < __INDEX_INFO__[CURRENT_DUP_OP].m_iHjEntries) {
+      __INDEX_INFO__[CURRENT_DUP_OP].m_iHjSeen++;
+      goto L_HJPosition__HJ_N__;
     }
     char* aHjRow = (char*)aExtern_HashJoinInsert(&__INDEX_INFO__[CURRENT_DUP_OP],
         *(i8*)__INDEX_INFO__[CURRENT_DUP_OP].m_aEntKey, sizeof(struct __STRUCT_FROM___PREV_OP));
@@ -486,11 +460,6 @@ void vHashJoinPosition_int(Dynamic_T* aDynamicT) {
   __ROW_INFO_TO__[CURRENT_DUP_OP].m_acStrArea = __ROW_INFO_TO__[CURRENT_DUP_OP].m_acStrAreaSav;
   szStrArea = __ROW_INFO_TO__[CURRENT_DUP_OP].m_acStrArea;
   *(i8*)__INDEX_INFO__[CURRENT_DUP_OP].m_aEntKey = *(i8*)(hjNode + 16);
-  // (rows stored for the node: one with no match in this partition of the
-  // joined table is not looked up)
-  if (__KEYS_HERE__ && __INDEX_INFO__[CURRENT_DUP_OP].m_iHjShare == 2 &&
-      ! iExtern_IndexKeyHere(&__INDEX_INFO__[CURRENT_DUP_OP]))
-    goto L_HJReplayNext__HJ_N__;
 
   L_HJPosition__HJ_N__:
   __INDEX_POSITION_LOWER__(&__INDEX_INFO__[CURRENT_DUP_OP]);

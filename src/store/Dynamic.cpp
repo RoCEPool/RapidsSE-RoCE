@@ -236,10 +236,6 @@ Dynamic::Dynamic(LogicUnit* pLogicUnit)
     // index join with J
     m_xDynamicT.m_iJoinedRows = 0;
     m_xDynamicT.m_bHashProbe = 0;
-    m_xDynamicT.m_iHjBufferId = 0;
-    m_xDynamicT.m_iHjCall = 0;
-    m_xDynamicT.m_paHjShared = nullptr;
-    m_xDynamicT.m_aHjStoring = nullptr;
     m_xDynamicT.m_xIndexInfoJ[iIndex].m_bInitialize = true;
 
 #ifdef WITH_CHECK_INITIALISED
@@ -271,9 +267,6 @@ Dynamic::Dynamic(LogicUnit* pLogicUnit)
     m_xDynamicT.m_xIndexInfoJ[iIndex].m_uHjBloomMask = 0;
     m_xDynamicT.m_xIndexInfoJ[iIndex].m_iHjEntries = 0;
     m_xDynamicT.m_xIndexInfoJ[iIndex].m_iHjSeen = 0;
-    m_xDynamicT.m_xIndexInfoJ[iIndex].m_iHjShare = 0;
-    m_xDynamicT.m_xIndexInfoJ[iIndex].m_iHjCallSeen = 0;
-    m_xDynamicT.m_xIndexInfoJ[iIndex].m_bHjSkip = 0;
     m_xDynamicT.m_xIndexInfoJ[iIndex].m_iKeysHere = 0;
     m_xDynamicT.m_xIndexInfoJ[iIndex].m_auKeysHere = nullptr;
     m_xDynamicT.m_xIndexInfoJ[iIndex].m_uKeysHereMask = 0;

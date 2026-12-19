@@ -18,10 +18,6 @@ namespace STORE
   
     i8   m_i_Stage;     // [stage] in pipeline
 
-    // hash join of a broadcast: the rows stored once for this node
-    // (IndexTree.cpp, HjShared); freed with the stage
-    void* m_aHjShared;
-
   
     // -- -- -- -- -- --
 
@@ -51,7 +47,6 @@ namespace STORE
     Stz* szStageNm(void);
     Stream* pStream0(void);
     StageSpec* pStageSpec(void);
-    void** paHjShared(void) { return &m_aHjShared; }
 
 
   private:

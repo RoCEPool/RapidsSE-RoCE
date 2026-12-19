@@ -49,8 +49,6 @@
 #include "MY.hpp"
 #include "Job.hpp"
 #include <stdlib.h>
-#include <sched.h>
-#include <unistd.h>
 extern "C" void* aExtern_EntBufferNextEntry(void** ppEntBuffer, void* aPrevEntry);
 extern "C" void vExtern_GbyHashFree(void* aIndexInfo);
 namespace STORE {
@@ -1964,8 +1962,7 @@ namespace
 /* Bloom filter the entries whose key has no stored row.                       */
 /*----------------------------------------------------------------------------*/
 namespace {
-  // the stored rows of a hash join and the slots that find them by key
-  struct HjBuild {
+  struct HashJoin {
     struct Slot { i8 iKey; char* aFirst; char* aLast; };
     std::vector<Slot> axSlot;            // aFirst null: empty
     u8 uMask = 0;
@@ -1977,7 +1974,27 @@ namespace {
     char* aAllLast = nullptr;
     i8 nRows = 0;
     std::vector<u8> auBloom;             // Bloom filter of the keys (walk)
-    bool bBloom = false;                 // it is made
+    // scan: the buffers of the joined table partition and the cached cells
+    // of its key column, read in place of a walk of the index
+    struct ScanBuf { i8 iBuffer; i8 nHeads; const i8* aiKeys; void* pPin; void* pCrw; std::vector<const i8*> vaiRange; std::vector<const i8*> vaiFilter; };
+    std::vector<ScanBuf> vScan;
+    // scan: ranges [lo, hi] of columns of the joined table that a row must be
+    // in (the filter behind the join, CombinedSrc::vJoinEqPre), tested on the
+    // cached cells before its key is looked up; the pins of those cells
+    struct Range { i8 iCol; i8 iLo; i8 iHi; };
+    std::vector<Range> vRange;
+    std::vector<void*> vRangePin;
+    // scan: join filters (vBloomPlans) that the join's constraint tests on a
+    // column of the joined table (vExtern_HashJoinScanBloom, CombinedSrc::vJoinPred), tested on the
+    // cached cells before the key is looked up
+    struct FilterPre { i8 iCol; i8 iCode; };
+    std::vector<FilterPre> vFilterPre;
+    bool bTrace = false;                 // /hash_join_trace (iExtern_HashJoinMode)
+    i8 nScanRows = 0, nScanLooked = 0;   // scan: rows of the buffers, rows looked up in the stored rows
+    std::vector<i8> aiScanHit;           // the hits of the buffer being joined (iExtern_HashJoinScanHits)
+    std::vector<unsigned int> aiScanSel;           // its rows in the ranges, then those in the Bloom filter too
+    std::vector<unsigned char> abScanIn; // a row of it is in the ranges
+    bool bScanBatch = true;              // the buffer is joined a test at a time (iExtern_HashJoinScanHits)
     bool bBuilt = true;                  // axSlot holds every stored row
 
     static u8 uHash(i8 iKey) { u8 u = (u8) iKey * 0x9E3779B97F4A7C15ull; return u ^ (u >> 29); }
@@ -2048,6 +2065,8 @@ namespace {
 
     char* aFirst(i8 iKey)
     {
+      if (! bBuilt)
+        vBuild();
       if (axSlot.empty())
         return nullptr;
       u8 u = uHash(iKey) & uMask;
@@ -2059,85 +2078,10 @@ namespace {
       return nullptr;
     }
 
-    ~HjBuild()
+    ~HashJoin()
     {
       for (char* a : aaBlock)
         free(a);
-    }
-  };
-
-  // The rows of a hash join whose input is a broadcast, stored once for the
-  // node. A broadcast hands every partition of a node a copy of each buffer,
-  // and each partition stored every row and built its own slots: with 24
-  // partitions a node held the same rows 24 times (TPC-H Q9, lineitem joined
-  // by part key). The copies of a buffer carry one number (Pds::
-  // m_iBroadcastId); the first partition whose handler reaches a buffer's rows
-  // claims the number and stores them, the others skip the buffer. A partition
-  // at the end of its input has seen every buffer, so each was claimed; it
-  // waits for the handler calls that still store (nStoring; they only store,
-  // they do not wait for anything), then all rows are there. The slots and the
-  // Bloom filter are built once, by the first partition that needs them. The
-  // stage owns this (Stage::m_aHjShared) and frees it when the job ends: a
-  // partition's own HashJoin may go earlier.
-  struct HjShared {
-    std::mutex xMutex;
-    std::unordered_map<i8, HjBuild*> xClaimed;   // broadcast number: the store that has its rows
-    std::vector<HjBuild*> vpStore;               // one per partition that stores
-    std::atomic<i8> nStoring{0};                 // handler calls that store rows now
-    bool bJoined = false;                        // xAll lists every row
-    HjBuild xAll;                                // the rows of all stores as one list, their slots (no memory of its own)
-
-    ~HjShared()
-    {
-      for (HjBuild* p : vpStore)
-        delete p;
-    }
-  };
-
-  struct HashJoin {
-    typedef HjBuild::Slot Slot;
-    HjBuild xOwn;                        // the rows of this partition alone
-    HjBuild* pStore = &xOwn;             // where this partition stores rows
-    HjBuild* pB = &xOwn;                 // the rows it probes
-    HjShared* pS = nullptr;              // they are the node's (pB is &pS->xAll)
-    // scan: the buffers of the joined table partition and the cached cells
-    // of its key column, read in place of a walk of the index
-    struct ScanBuf { i8 iBuffer; i8 nHeads; const i8* aiKeys; void* pPin; void* pCrw; std::vector<const i8*> vaiRange; std::vector<const i8*> vaiFilter; };
-    std::vector<ScanBuf> vScan;
-    // scan: ranges [lo, hi] of columns of the joined table that a row must be
-    // in (the filter behind the join, CombinedSrc::vJoinEqPre), tested on the
-    // cached cells before its key is looked up; the pins of those cells
-    struct Range { i8 iCol; i8 iLo; i8 iHi; };
-    std::vector<Range> vRange;
-    std::vector<void*> vRangePin;
-    // scan: join filters (vBloomPlans) that the join's constraint tests on a
-    // column of the joined table (vExtern_HashJoinScanBloom, CombinedSrc::vJoinPred), tested on the
-    // cached cells before the key is looked up
-    struct FilterPre { i8 iCol; i8 iCode; };
-    std::vector<FilterPre> vFilterPre;
-    bool bTrace = false;                 // /hash_join_trace (iExtern_HashJoinMode)
-    i8 nScanRows = 0, nScanLooked = 0;   // scan: rows of the buffers, rows looked up in the stored rows
-    std::vector<i8> aiScanHit;           // the hits of the buffer being joined (iExtern_HashJoinScanHits)
-    std::vector<unsigned int> aiScanSel;           // its rows in the ranges, then those in the Bloom filter too
-    std::vector<unsigned char> abScanIn; // a row of it is in the ranges
-    bool bScanBatch = true;              // the buffer is joined a test at a time (iExtern_HashJoinScanHits)
-
-    static u8 uHash(i8 iKey) { return HjBuild::uHash(iKey); }
-
-    // the slots, made when first needed (the node's: by one partition)
-    void vBuilt(void)
-    {
-      if (pS) {
-        std::lock_guard<std::mutex> xLock(pS->xMutex);
-        if (! pB->bBuilt)
-          pB->vBuild();
-      }
-      else if (! pB->bBuilt)
-        pB->vBuild();
-    }
-
-    ~HashJoin()
-    {
       for (const ScanBuf& x : vScan)
         vColCacheUnpin(x.pPin);
       for (void* pPin : vRangePin)
@@ -2250,8 +2194,8 @@ extern "C" i8 iExtern_HashJoinScanHits(void* aIndexInfo, i8 i, i8* piBuffer, voi
   const i8* aiKeys = rBuf.aiKeys;
   const u8* auBloom = pIndexInfo->m_auHjBloom;
   const u8 uBloomMask = pIndexInfo->m_uHjBloomMask;
-  const HashJoin::Slot* axSlot = pHash->pB->axSlot.data();
-  const u8 uMask = pHash->pB->uMask;
+  const HashJoin::Slot* axSlot = pHash->axSlot.data();
+  const u8 uMask = pHash->uMask;
   i8 nHits = 0;
   i8 iPrevKey = 0;
   char* aPrev = nullptr;
@@ -2507,52 +2451,41 @@ extern "C" i8 iExtern_HashJoinMode(void* aIndexInfo, i8 iFlags)
 {
   IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
   HashJoin* pHash = (HashJoin*) pIndexInfo->m_aHashJoin;
-  if (! pHash || pHash->pB->nRows == 0)
+  if (! pHash || pHash->nRows == 0)
     return 0;
   IndexTree* pIndexTree = (IndexTree*) pIndexInfo->m_aIndexTree;
   i8 nEntries = pIndexTree->nEntriesNow();
   bool bWalk = (iFlags & 1) ||
                (! (iFlags & 2) &&
-                (pHash->pB->nRows + pIndexInfo->m_iHjSeen) * HJ_ENTRIES_PER_ROW >= nEntries);
+                (pHash->nRows + pIndexInfo->m_iHjSeen) * HJ_ENTRIES_PER_ROW >= nEntries);
   if (iFlags & 8)
     vTrace("hash join: %lld rows stored, %lld index entries: %s\n"_Stz,
-           (long long) pHash->pB->nRows, (long long) nEntries, bWalk ? "walk" : "replay");
-  if ((iFlags & 8) && pHash->pS)
-    vTrace("hash join: the rows are stored once for the node, %lld of them by this partition\n"_Stz,
-           (long long) pHash->pStore->nRows);
+           (long long) pHash->nRows, (long long) nEntries, bWalk ? "walk" : "replay");
   if ((iFlags & 8) && pIndexInfo->m_nKhSeen)
     vTrace("hash join: %lld of %lld arriving rows tested were not of this partition and not stored%s\n"_Stz,
            (long long) (pIndexInfo->m_nKhSeen - pIndexInfo->m_nKhPass), (long long) pIndexInfo->m_nKhSeen,
            pIndexInfo->m_iKeysHere < 0 ? " (test dropped)" : "");
   if (! bWalk)
     return 2;
-  pHash->vBuilt();
+  if (! pHash->bBuilt)
+    pHash->vBuild();
   // the Bloom filter: 16 bits per key, two bits per key (job tag
   // /optimiser_off_hash_join_bloom: none, every entry looks in the hash)
   if (iFlags & 4)
     return 1;
-  {
-    HjBuild* pB = pHash->pB;
-    std::unique_lock<std::mutex> xLock;
-    if (pHash->pS)
-      xLock = std::unique_lock<std::mutex>(pHash->pS->xMutex);
-    if (! pB->bBloom) {
-      u8 nBits = 64;
-      while (nBits < (u8) pB->nUsed * 16)
-        nBits <<= 1;
-      pB->auBloom.assign(nBits / 64, 0);
-      for (const HashJoin::Slot& x : pB->axSlot)
-        if (x.aFirst) {
-          u8 u = HashJoin::uHash(x.iKey);
-          pB->auBloom[(u & (nBits - 1)) >> 6] |= 1ull << (u & 63);
-          u8 v = u >> 32;
-          pB->auBloom[(v & (nBits - 1)) >> 6] |= 1ull << (v & 63);
-        }
-      pB->bBloom = true;
+  u8 nBits = 64;
+  while (nBits < (u8) pHash->nUsed * 16)
+    nBits <<= 1;
+  pHash->auBloom.assign(nBits / 64, 0);
+  for (const HashJoin::Slot& x : pHash->axSlot)
+    if (x.aFirst) {
+      u8 u = HashJoin::uHash(x.iKey);
+      pHash->auBloom[(u & (nBits - 1)) >> 6] |= 1ull << (u & 63);
+      u8 v = u >> 32;
+      pHash->auBloom[(v & (nBits - 1)) >> 6] |= 1ull << (v & 63);
     }
-    pIndexInfo->m_auHjBloom = pB->auBloom.data();
-    pIndexInfo->m_uHjBloomMask = pB->auBloom.size() * 64 - 1;
-  }
+  pIndexInfo->m_auHjBloom = pHash->auBloom.data();
+  pIndexInfo->m_uHjBloomMask = nBits - 1;
   // scan the key column of the joined table instead of walking its index
   // (job tag /optimiser_off_hash_join_scan: walk)
   pHash->bScanBatch = ! (iFlags & 32);
@@ -2579,7 +2512,7 @@ extern "C" void* aExtern_HashJoinAll(void* aIndexInfo)
 {
   IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
   HashJoin* pHash = (HashJoin*) pIndexInfo->m_aHashJoin;
-  return pHash ? pHash->pB->aAllFirst : nullptr;
+  return pHash ? pHash->aAllFirst : nullptr;
 }
 
 // a place for the cells of a row with the key (nRowBytes of them)
@@ -2588,7 +2521,7 @@ extern "C" void* aExtern_HashJoinInsert(void* aIndexInfo, i8 iKey, i8 nRowBytes)
   IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
   if (! pIndexInfo->m_aHashJoin)
     pIndexInfo->m_aHashJoin = new HashJoin;
-  return ((HashJoin*) pIndexInfo->m_aHashJoin)->pStore->aInsert(iKey, nRowBytes);
+  return ((HashJoin*) pIndexInfo->m_aHashJoin)->aInsert(iKey, nRowBytes);
 }
 
 // a copy of a string of a stored row
@@ -2597,7 +2530,7 @@ extern "C" char* aExtern_HashJoinStr(void* aIndexInfo, const char* szStr)
   IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
   HashJoin* pHash = (HashJoin*) pIndexInfo->m_aHashJoin;
   size_t n = strlen(szStr) + 1;
-  char* a = pHash->pStore->aAlloc(n);
+  char* a = pHash->aAlloc(n);
   memcpy(a, szStr, n);
   return a;
 }
@@ -2608,143 +2541,7 @@ extern "C" void* aExtern_HashJoinFirst(void* aIndexInfo, i8 iKey)
   IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
   if (! pIndexInfo->m_aHashJoin)
     return nullptr;
-  HashJoin* pHash = (HashJoin*) pIndexInfo->m_aHashJoin;
-  if (! pHash->pB->bBuilt)
-    pHash->vBuilt();
-  return pHash->pB->aFirst(iKey);
-}
-
-// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
-// hash join of a broadcast: the rows stored once for the node (HjShared)
-
-static std::atomic<i8> gnHjBroadcastId{0};
-
-// the copies that a broadcast makes of this buffer for the partitions of this
-// node carry one number, and the stage they are made for
-extern "C" void vExtern_HashJoinShareTag(void* aOperand, void* aStage)
-{
-  Operand* pOperand = (Operand*) aOperand;
-  if (! pOperand || CN_PDS != pOperand->eGetClassNo())
-    return;
-  Pds* pPds = (Pds*) pOperand;
-  pPds->m_iBroadcastId = ++gnHjBroadcastId;
-  pPds->m_pBroadcastStage = aStage;
-}
-
-// The first row of a handler call that is to be stored. Decides, at the first
-// such row of the partition, whether the rows are stored once for the node (the
-// buffer is a copy of a broadcast) or by this partition alone. Returns 0: store
-// the rows of this call; 1: another partition has the rows of this buffer, skip
-// them; -1: a buffer that is no copy of a broadcast, or rows that come after a
-// partition found all rows stored (neither can be: an error, not a wrong
-// result).
-extern "C" i8 iExtern_HashJoinShareBuffer(void* aIndexInfo, void* aDynamicT)
-{
-  IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
-  Dynamic_T* pDynamicT = (Dynamic_T*) aDynamicT;
-  if (0 == pIndexInfo->m_iHjShare) {
-    if (! pDynamicT->m_iHjBufferId || ! pDynamicT->m_paHjShared || pIndexInfo->m_aHashJoin) {
-      pIndexInfo->m_iHjShare = 1;
-      return 0;
-    }
-    HjShared* pS = (HjShared*) __atomic_load_n(pDynamicT->m_paHjShared, __ATOMIC_SEQ_CST);
-    if (! pS) {
-      HjShared* pNew = new HjShared;
-      void* pSeen = nullptr;
-      if (__atomic_compare_exchange_n(pDynamicT->m_paHjShared, &pSeen, (void*) pNew, false,
-                                      __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
-        pS = pNew;
-      else {
-        delete pNew;
-        pS = (HjShared*) pSeen;
-      }
-    }
-    HashJoin* pHash = new HashJoin;
-    pHash->pS = pS;
-    pHash->pB = &pS->xAll;
-    pHash->pStore = new HjBuild;
-    {
-      std::lock_guard<std::mutex> xLock(pS->xMutex);
-      pS->vpStore.push_back(pHash->pStore);
-    }
-    pIndexInfo->m_aHashJoin = pHash;
-    pIndexInfo->m_iHjShare = 2;
-  }
-  if (2 != pIndexInfo->m_iHjShare)
-    return 0;
-  HashJoin* pHash = (HashJoin*) pIndexInfo->m_aHashJoin;
-  HjShared* pS = pHash->pS;
-  if (! pDynamicT->m_iHjBufferId)
-    return -1;
-  std::lock_guard<std::mutex> xLock(pS->xMutex);
-  auto it = pS->xClaimed.find(pDynamicT->m_iHjBufferId);
-  if (it != pS->xClaimed.end() && it->second != pHash->pStore)
-    return 1;
-  if (pS->bJoined)
-    return -1;
-  if (it == pS->xClaimed.end())
-    pS->xClaimed[pDynamicT->m_iHjBufferId] = pHash->pStore;
-  if (! pDynamicT->m_aHjStoring) {
-    pS->nStoring++;
-    pDynamicT->m_aHjStoring = pS;
-  }
-  return 0;
-}
-
-// the handler call that stored rows for the node has returned (Steps_Dynamic.cpp)
-extern "C" void vExtern_HashJoinShareStored(void* aDynamicT)
-{
-  Dynamic_T* pDynamicT = (Dynamic_T*) aDynamicT;
-  HjShared* pS = (HjShared*) pDynamicT->m_aHjStoring;
-  pDynamicT->m_aHjStoring = nullptr;
-  if (pS)
-    pS->nStoring--;
-}
-
-// The end of the input of a partition whose rows are stored for the node:
-// every buffer was claimed by now (this partition saw them all), so the rows
-// are complete once the handler calls that still store have returned. The
-// stores are then made one list, once. Returns -1 when the node is stopping
-// or a storing call has not returned after about a minute.
-extern "C" i8 iExtern_HashJoinShareEnd(void* aIndexInfo)
-{
-  IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
-  HashJoin* pHash = (HashJoin*) pIndexInfo->m_aHashJoin;
-  if (! pHash || ! pHash->pS)
-    return 0;
-  HjShared* pS = pHash->pS;
-  // (a call stores the rows of one buffer: a minute means it will not return)
-  for (i8 i = 0; pS->nStoring.load() > 0; i++) {
-    if (! AM::PROCESS::bSeRunning() || i > 200 + 60 * 1000000 / 100)
-      return -1;
-    if (i < 200)
-      sched_yield();
-    else
-      usleep(50);
-  }
-  std::lock_guard<std::mutex> xLock(pS->xMutex);
-  if (! pS->bJoined) {
-    HjBuild& rAll = pS->xAll;
-    for (HjBuild* p : pS->vpStore) {
-      if (! p->aAllFirst)
-        continue;
-      if (rAll.aAllLast)
-        *(char**) (rAll.aAllLast + 8) = p->aAllFirst;
-      else
-        rAll.aAllFirst = p->aAllFirst;
-      rAll.aAllLast = p->aAllLast;
-      rAll.nRows += p->nRows;
-    }
-    rAll.bBuilt = false;
-    pS->bJoined = true;
-  }
-  return 0;
-}
-
-// the stage that owns the rows stored for the node goes (Stage.cpp)
-extern "C" void vExtern_HashJoinSharedFree(void* aShared)
-{
-  delete (HjShared*) aShared;
+  return ((HashJoin*) pIndexInfo->m_aHashJoin)->aFirst(iKey);
 }
 
 /*----------------------------------------------------------------------------*/
