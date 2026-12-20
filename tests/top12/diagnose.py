@@ -39,8 +39,14 @@ def edge(folder):
     more=['insert into edge_a values (NULL, 9999999999999.99)','insert into edge_b values (NULL)',
           'insert into edge_b values (0)','insert into edge_b values (0)','insert into edge_b values (8192)']
     for stmt in more:db.execute(stmt)
-    send(';\n'.join(more)+';')
+    extra=folder/'nullable.tbl'
+    extra.write_text('null|9999999999999.99|\n')
+    right=folder/'b.tbl'
+    right.write_text('null|\n0|\n0|\n8192|\n')
+    send('load edge_a "'+str(extra)+'" <field_delimiter> = "|";')
+    send('load edge_b "'+str(right)+'" <field_delimiter> = "|";')
     for name,sql in {
+      'loaded_null': 'select count(*) from edge_a where k is null',
       'nulls':'select count(*) from edge_a a join edge_b b on a.k=b.k where a.k is null',
       'duplicates':'select count(*) from edge_a a join edge_b b on a.k=b.k',
       'skew':'select k,count(*) from edge_a group by k order by count(*) desc limit 1',
