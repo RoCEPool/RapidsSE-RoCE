@@ -226,8 +226,8 @@ def _start_nodes_once(node_log):
         if NODES > 1:
             try:
                 new_log = open(node_log, errors='replace').read()[log_from:]
-                if any('Node n%d has been added' % (i + 1) not in new_log for i in range(1, NODES)):
-                    continue
+                if second < 30 and any('Node n%d has been added' % (i + 1) not in new_log for i in range(1, NODES)):
+                    continue                                   # (no such line after 30 s: ask the nodes anyway)
             except OSError:
                 if second < 20:
                     continue
