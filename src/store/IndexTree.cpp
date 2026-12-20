@@ -2,6 +2,7 @@
 /* IndexTree.cpp -- Index Partition                                            */
 /*============================================================================*/
 
+#include "ScaleCost.hpp"
 #include <algorithm>
 #include <vector>
 #include <cstdlib>
@@ -2101,7 +2102,7 @@ namespace {
 // walking pays when the join's rows (those that went straight to the index
 // too) are at least one per HJ_ENTRIES_PER_ROW entries: Q3, Q7 (1 per 41-50)
 // and Q9 (1 per 75) are faster walking, Q19 (1 per 423) slower.
-static const i8 HJ_ENTRIES_PER_ROW = 150;
+
 
 // The probe of a walk without the index: each row of the joined table
 // partition, read from the cached cells of the index's key column, buffer by
@@ -2460,7 +2461,7 @@ extern "C" i8 iExtern_HashJoinMode(void* aIndexInfo, i8 iFlags)
   i8 nEntries = pIndexTree->nEntriesNow();
   bool bWalk = (iFlags & 1) ||
                (! (iFlags & 2) &&
-                (pHash->nRows + pIndexInfo->m_iHjSeen) * HJ_ENTRIES_PER_ROW >= nEntries);
+                ScaleCost::model().walk(pHash->nRows, pIndexInfo->m_iHjSeen, nEntries, sizeof(HashJoin::Slot)));
   if (iFlags & 8)
     vTrace("hash join: %lld rows stored, %lld index entries: %s\n"_Stz,
            (long long) pHash->nRows, (long long) nEntries, bWalk ? "walk" : "replay");

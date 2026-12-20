@@ -2,6 +2,7 @@
 /* Card_StreamSet.cpp -- Join Permutation Set (of lists)                    */
 /*============================================================================*/
 
+#include "ScaleCost.hpp"
 #include "Card_StreamSet.hpp"
 
 #include "Card_Predicate.hpp"
@@ -205,7 +206,7 @@ namespace
     if (bHead)
       x.dSum = x.dRows + C_SCAN_WEIGHT * dRead;
     else
-      x.dSum += dProbes + dRead;
+      x.dSum += ScaleCost::model().step(G.adRows[iTable], dProbes, dRead, x.dRows);
     return x;
   }
 
