@@ -2,6 +2,7 @@
 /* Card_CONJ.cpp -- Abstract Conjunction                               */
 /*============================================================================*/
 
+#include "ScaleCost.hpp"
 #include "Card_CONJ.hpp"
 #include "Card_Term.hpp"
 #include "Card_OrConj.hpp"
@@ -328,7 +329,11 @@ void Card_CONJ::vMorph_sqlOp_To_EQ(CardIter* pCI, Card_Term* p_term)
     RASSERT(pCI->m_pBench->bKnown_sqy(p_term1->pSymbol())); //temp
 
     Symbol x_Symbol_expCol1;
-    if (p_term) {
+    // EXISTS tests presence only. A projected integer literal is not
+    // a join key. Applying SF_INT_LIT to the subquery call would violate
+    // the symbol invariant. Use the ordinary projection-slot fallback;
+    // vInto_KEYnotEXISTS still binds the correlated outer columns.
+    if (p_term && !(ScaleCost::model().on && p_term->pSymbol()->bHasFacet(SF_INT_LIT))) {
       x_Symbol_expCol1.vApplyCastFacets(p_term->pSymbol());
       p_term1->pSymbol()->vApplyCastFacets(&x_Symbol_expCol1);
     }
