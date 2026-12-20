@@ -2,6 +2,7 @@
 /* Card_StreamPer.cpp -- Join Permutation Sequence                          */
 /*============================================================================*/
 
+#include "ScaleCost.hpp"
 #include "Card_StreamPer.hpp"
 #include <math.h>
 
@@ -311,7 +312,7 @@ d8 Card_StreamPer::dEstRows(Card_TableList* p_tableList,
     if (xStreamPer.pChild()->bIsCard(CK_STREAMHEAD))
       dSumRead += dRows + C_SCAN_WEIGHT * dRead;
     else
-      dSumRead += dProbes + dRead;
+      dSumRead += ScaleCost::model().step(dTableRows, dProbes, dRead, dRows);
 
     if (nJoined < (i8)sizeof(acJoined))
       acJoined[nJoined++] = cTblSyn;

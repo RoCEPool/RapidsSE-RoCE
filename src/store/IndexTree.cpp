@@ -2,6 +2,7 @@
 /* IndexTree.cpp -- Index Partition                                            */
 /*============================================================================*/
 
+#include "BatchSelect.hpp"
 #include <algorithm>
 #include <vector>
 #include <cstdlib>
@@ -2043,7 +2044,8 @@ namespace {
     void vBuild(void)
     {
       u8 n = 1024;
-      while (n < (u8) nRows * 2)
+      const auto& cfg = BatchSelect::config();
+      while (cfg.on ? n*cfg.load < nRows : n < (u8) nRows * 2)
         n <<= 1;
       axSlot.assign(n, Slot{0, nullptr, nullptr});
       uMask = n - 1;
@@ -2101,7 +2103,7 @@ namespace {
 // walking pays when the join's rows (those that went straight to the index
 // too) are at least one per HJ_ENTRIES_PER_ROW entries: Q3, Q7 (1 per 41-50)
 // and Q9 (1 per 75) are faster walking, Q19 (1 per 423) slower.
-static const i8 HJ_ENTRIES_PER_ROW = 150;
+
 
 // The probe of a walk without the index: each row of the joined table
 // partition, read from the cached cells of the index's key column, buffer by
@@ -2237,7 +2239,9 @@ extern "C" i8 iExtern_HashJoinScanHits(void* aIndexInfo, i8 i, i8* piBuffer, voi
   // of the row eight ahead fetched meanwhile. Row by row each of these tests
   // was a jump the processor could not predict (job tag
   // /optimiser_off_hash_join_scan_batch: row by row).
-  if (pHash->bScanBatch && rBuf.nHeads > 0) {
+  const auto& cfg = BatchSelect::config();
+  const i8 ahead = cfg.on ? cfg.ahead : 8;
+  if (pHash->bScanBatch && (!cfg.on || cfg.filter) && rBuf.nHeads > 0) {
     const i8 nHeads = rBuf.nHeads;
     if ((i8) pHash->aiScanSel.size() < nHeads + 16) {
       pHash->aiScanSel.resize(nHeads + 16);
@@ -2259,7 +2263,9 @@ extern "C" i8 iExtern_HashJoinScanHits(void* aIndexInfo, i8 i, i8* piBuffer, voi
             abIn[k] &= (unsigned char) ((aiV[k] != C_DATUM_NULL) & (aiV[k] >= iLo) & (aiV[k] <= iHi));
         bAll = false;
       }
-    if (! bAll) {
+    if (!bAll && cfg.on && nHeads <= 0x7fffffff)
+      nSel = BatchSelect::selectRows(abIn, (unsigned)nHeads, aiSel, cfg);
+    else if (! bAll) {
       nSel = 0;
       for (i8 k = 0; k < nHeads; k++) {
         aiSel[nSel] = (unsigned int) k;
@@ -2322,8 +2328,8 @@ extern "C" i8 iExtern_HashJoinScanHits(void* aIndexInfo, i8 i, i8* piBuffer, voi
     pHash->nScanLooked += nSel;
     for (i8 j = 0; j < nSel; j++) {
       i8 k = bAll ? j : (i8) aiSel[j];
-      if (j + 8 < nSel)
-        __builtin_prefetch(&axSlot[HashJoin::uHash(aiKeys[bAll ? j + 8 : (i8) aiSel[j + 8]]) & uMask]);
+      if (ahead && j + ahead < nSel)
+        __builtin_prefetch(&axSlot[HashJoin::uHash(aiKeys[bAll ? j + ahead : (i8) aiSel[j + ahead]]) & uMask]);
       i8 iKey = aiKeys[k];
       char* aFirst;
       if (bPrev && iKey == iPrevKey)
@@ -2460,7 +2466,7 @@ extern "C" i8 iExtern_HashJoinMode(void* aIndexInfo, i8 iFlags)
   i8 nEntries = pIndexTree->nEntriesNow();
   bool bWalk = (iFlags & 1) ||
                (! (iFlags & 2) &&
-                (pHash->nRows + pIndexInfo->m_iHjSeen) * HJ_ENTRIES_PER_ROW >= nEntries);
+                ScaleCost::model().walk(pHash->nRows, pIndexInfo->m_iHjSeen, nEntries, sizeof(HashJoin::Slot)));
   if (iFlags & 8)
     vTrace("hash join: %lld rows stored, %lld index entries: %s\n"_Stz,
            (long long) pHash->nRows, (long long) nEntries, bWalk ? "walk" : "replay");
@@ -3200,6 +3206,9 @@ extern "C" void vExtern_GbyHashPrefetchInt(void* aIndexInfo, const i8* aiKeys, i
   IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
   GbyHash* pHash = (GbyHash*) pIndexInfo->m_aGbyHash;
   if (! pHash || pIndexInfo->m_aGbyHash == C_GBYHASH_OFF || pHash->bGen || pHash->axSlot.empty() || ! aiKeys)
+    return;
+  const auto& cfg = BatchSelect::config();
+  if (cfg.on && !cfg.ahead)
     return;
   i8 a = iRow == 0 ? 0 : iRow + 64, z = iRow + 128;
   if (z > nRows)
