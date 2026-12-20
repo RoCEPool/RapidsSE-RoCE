@@ -1,0 +1,361 @@
+/*----------------------------------------------------------------------------*/
+/* broadcastKeyed.test -- a broadcast that goes by key                        */
+/*----------------------------------------------------------------------------*/
+
+// b is partitioned by g and joined by id, and every id is in one partition.
+// The rows of a are broadcast to the partitions of b. On one node the plan
+// turns that into a cast by the partition directory; with
+// /optimiser_off_ptn_directory the plan keeps the broadcast, as it does on two
+// nodes, and each buffer is then split where it is handed to the partitions:
+// every row goes to the partition that holds its key, by the directory of the
+// node's own partitions (IndexTree.cpp, bExtern_BroadcastKeyed). a has rows
+// whose key is NULL, rows whose key b does not have, strings and NULL strings.
+// Each query runs by the directory (default), by key, by key with the join
+// hash off (the rows are stored by the hash join), and as a broadcast to every
+// partition (/optimiser_off_broadcast_keyed). Expected rows from SQLite.
+
+create table ${testName2}_b (id integer not null, g integer not null, w integer) partition by (g);
+success
+create index ${testName2}_b_Ix on ${testName2}_b (id);
+affected: 0
+create table ${testName2}_a (k integer not null, x integer, s varchar(30), t varchar(4)) partition by (k);
+success
+create index ${testName2}_a_Ix on ${testName2}_a (x);
+affected: 0
+load ${testName2}_b "../DATA/BcKeyed/b.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_a "../DATA/BcKeyed/a.tbl" <field_delimiter> = "|";
+success
+
+// by the partition directory (the plan of one node)
+select count(*), sum(b.w), sum(a.k), count(a.s) from ${testName2}_a a, ${testName2}_b b where a.x = b.id;
+rows: (2570, 124205, 7581202, 2336)
+
+select a.s, a.t, count(*), sum(b.w), min(b.g) from ${testName2}_a a, ${testName2}_b b where a.x = b.id group by a.s, a.t;
+rows: (NULL, NULL, 19, 750, 0)
+      (NULL, 'n0', 45, 2268, 1)
+      (NULL, 'n1', 44, 2217, 0)
+      (NULL, 'n2', 41, 1927, 0)
+      (NULL, 'n3', 43, 2173, 1)
+      (NULL, 'n4', 42, 1993, 0)
+      ('e', NULL, 61, 3123, 0)
+      ('e', 'n0', 143, 6949, 4)
+      ('e', 'n1', 144, 6749, 0)
+      ('e', 'n2', 143, 7022, 1)
+      ('e', 'n3', 144, 6962, 2)
+      ('e', 'n4', 144, 6900, 3)
+      ('green', NULL, 60, 2954, 0)
+      ('green', 'n0', 144, 6791, 1)
+      ('green', 'n1', 142, 6569, 2)
+      ('green', 'n2', 146, 7253, 3)
+      ('green', 'n3', 144, 6884, 4)
+      ('green', 'n4', 143, 6863, 0)
+      ('x', NULL, 58, 2938, 0)
+      ('x', 'n0', 143, 6988, 3)
+      ('x', 'n1', 145, 7242, 4)
+      ('x', 'n2', 145, 6742, 0)
+      ('x', 'n3', 143, 6940, 1)
+      ('x', 'n4', 144, 7008, 2)
+
+select b.g, count(*), count(a.s), max(a.s), min(a.t), sum(b.w) from ${testName2}_a a, ${testName2}_b b where a.x = b.id and b.w > 50 group by b.g;
+rows: (0, 120, 110, 'x', 'n1', 9042)
+      (1, 125, 112, 'x', 'n0', 9223)
+      (2, 125, 113, 'x', 'n1', 9556)
+      (3, 126, 117, 'x', 'n0', 9566)
+      (4, 124, 111, 'x', 'n0', 9235)
+      (5, 120, 109, 'x', 'n1', 9035)
+      (6, 123, 113, 'x', 'n0', 9439)
+      (7, 123, 111, 'x', 'n1', 9176)
+      (8, 122, 111, 'x', 'n0', 9194)
+      (9, 123, 113, 'x', 'n0', 9410)
+
+select a.k, a.x, a.s, a.t, b.g, b.w from ${testName2}_a a, ${testName2}_b b where a.x = b.id and a.k < 60 order by a.k;
+ordered rows: (1, 38, 'green', 'n1', 2, 90)
+              (3, 112, 'e', 'n3', 2, 42)
+              (5, 186, 'x', 'n0', 3, 95)
+              (7, 260, 'green', 'n2', 3, 47)
+              (9, 334, 'e', 'n4', 3, 100)
+              (11, 408, NULL, 'n1', 4, 52)
+              (13, 482, 'green', NULL, 4, 4)
+              (15, 556, 'e', 'n0', 4, 57)
+              (19, 704, 'green', 'n4', 5, 62)
+              (21, 778, 'e', 'n1', 5, 14)
+              (23, 852, 'x', 'n3', 6, 67)
+              (25, 926, 'green', 'n0', 6, 19)
+              (27, 1000, 'e', 'n2', 6, 72)
+              (29, 1074, 'x', 'n4', 7, 24)
+              (31, 1148, 'green', 'n1', 7, 77)
+              (33, 1222, NULL, 'n3', 7, 29)
+              (35, 1296, 'x', 'n0', 8, 82)
+              (37, 1370, 'green', 'n2', 8, 34)
+              (39, 1444, 'e', NULL, 8, 87)
+              (41, 1518, 'x', 'n1', 9, 39)
+              (43, 1592, 'green', 'n3', 9, 92)
+              (45, 1666, 'e', 'n0', 9, 44)
+              (47, 1740, 'x', 'n2', 0, NULL)
+              (49, 1814, 'green', 'n4', 0, 49)
+              (53, 1962, 'x', 'n3', 1, 54)
+              (55, 2036, NULL, 'n0', 1, 6)
+              (57, 2110, 'e', 'n2', 1, 59)
+              (59, 2184, 'x', 'n4', 2, 11)
+
+select count(*) from ${testName2}_a a, ${testName2}_b b where a.x = b.id and a.s = 'none';
+rows: (0)
+
+
+// by key: the plan keeps the broadcast
+/optimiser_off_ptn_directory
+select count(*), sum(b.w), sum(a.k), count(a.s) from ${testName2}_a a, ${testName2}_b b where a.x = b.id;
+rows: (2570, 124205, 7581202, 2336)
+
+/optimiser_off_ptn_directory
+select a.s, a.t, count(*), sum(b.w), min(b.g) from ${testName2}_a a, ${testName2}_b b where a.x = b.id group by a.s, a.t;
+rows: (NULL, NULL, 19, 750, 0)
+      (NULL, 'n0', 45, 2268, 1)
+      (NULL, 'n1', 44, 2217, 0)
+      (NULL, 'n2', 41, 1927, 0)
+      (NULL, 'n3', 43, 2173, 1)
+      (NULL, 'n4', 42, 1993, 0)
+      ('e', NULL, 61, 3123, 0)
+      ('e', 'n0', 143, 6949, 4)
+      ('e', 'n1', 144, 6749, 0)
+      ('e', 'n2', 143, 7022, 1)
+      ('e', 'n3', 144, 6962, 2)
+      ('e', 'n4', 144, 6900, 3)
+      ('green', NULL, 60, 2954, 0)
+      ('green', 'n0', 144, 6791, 1)
+      ('green', 'n1', 142, 6569, 2)
+      ('green', 'n2', 146, 7253, 3)
+      ('green', 'n3', 144, 6884, 4)
+      ('green', 'n4', 143, 6863, 0)
+      ('x', NULL, 58, 2938, 0)
+      ('x', 'n0', 143, 6988, 3)
+      ('x', 'n1', 145, 7242, 4)
+      ('x', 'n2', 145, 6742, 0)
+      ('x', 'n3', 143, 6940, 1)
+      ('x', 'n4', 144, 7008, 2)
+
+/optimiser_off_ptn_directory
+select b.g, count(*), count(a.s), max(a.s), min(a.t), sum(b.w) from ${testName2}_a a, ${testName2}_b b where a.x = b.id and b.w > 50 group by b.g;
+rows: (0, 120, 110, 'x', 'n1', 9042)
+      (1, 125, 112, 'x', 'n0', 9223)
+      (2, 125, 113, 'x', 'n1', 9556)
+      (3, 126, 117, 'x', 'n0', 9566)
+      (4, 124, 111, 'x', 'n0', 9235)
+      (5, 120, 109, 'x', 'n1', 9035)
+      (6, 123, 113, 'x', 'n0', 9439)
+      (7, 123, 111, 'x', 'n1', 9176)
+      (8, 122, 111, 'x', 'n0', 9194)
+      (9, 123, 113, 'x', 'n0', 9410)
+
+/optimiser_off_ptn_directory
+select a.k, a.x, a.s, a.t, b.g, b.w from ${testName2}_a a, ${testName2}_b b where a.x = b.id and a.k < 60 order by a.k;
+ordered rows: (1, 38, 'green', 'n1', 2, 90)
+              (3, 112, 'e', 'n3', 2, 42)
+              (5, 186, 'x', 'n0', 3, 95)
+              (7, 260, 'green', 'n2', 3, 47)
+              (9, 334, 'e', 'n4', 3, 100)
+              (11, 408, NULL, 'n1', 4, 52)
+              (13, 482, 'green', NULL, 4, 4)
+              (15, 556, 'e', 'n0', 4, 57)
+              (19, 704, 'green', 'n4', 5, 62)
+              (21, 778, 'e', 'n1', 5, 14)
+              (23, 852, 'x', 'n3', 6, 67)
+              (25, 926, 'green', 'n0', 6, 19)
+              (27, 1000, 'e', 'n2', 6, 72)
+              (29, 1074, 'x', 'n4', 7, 24)
+              (31, 1148, 'green', 'n1', 7, 77)
+              (33, 1222, NULL, 'n3', 7, 29)
+              (35, 1296, 'x', 'n0', 8, 82)
+              (37, 1370, 'green', 'n2', 8, 34)
+              (39, 1444, 'e', NULL, 8, 87)
+              (41, 1518, 'x', 'n1', 9, 39)
+              (43, 1592, 'green', 'n3', 9, 92)
+              (45, 1666, 'e', 'n0', 9, 44)
+              (47, 1740, 'x', 'n2', 0, NULL)
+              (49, 1814, 'green', 'n4', 0, 49)
+              (53, 1962, 'x', 'n3', 1, 54)
+              (55, 2036, NULL, 'n0', 1, 6)
+              (57, 2110, 'e', 'n2', 1, 59)
+              (59, 2184, 'x', 'n4', 2, 11)
+
+/optimiser_off_ptn_directory
+select count(*) from ${testName2}_a a, ${testName2}_b b where a.x = b.id and a.s = 'none';
+rows: (0)
+
+
+// by key, the rows stored by the hash join
+/optimiser_off_ptn_directory
+/optimiser_off_join_hash
+select count(*), sum(b.w), sum(a.k), count(a.s) from ${testName2}_a a, ${testName2}_b b where a.x = b.id;
+rows: (2570, 124205, 7581202, 2336)
+
+/optimiser_off_ptn_directory
+/optimiser_off_join_hash
+select a.s, a.t, count(*), sum(b.w), min(b.g) from ${testName2}_a a, ${testName2}_b b where a.x = b.id group by a.s, a.t;
+rows: (NULL, NULL, 19, 750, 0)
+      (NULL, 'n0', 45, 2268, 1)
+      (NULL, 'n1', 44, 2217, 0)
+      (NULL, 'n2', 41, 1927, 0)
+      (NULL, 'n3', 43, 2173, 1)
+      (NULL, 'n4', 42, 1993, 0)
+      ('e', NULL, 61, 3123, 0)
+      ('e', 'n0', 143, 6949, 4)
+      ('e', 'n1', 144, 6749, 0)
+      ('e', 'n2', 143, 7022, 1)
+      ('e', 'n3', 144, 6962, 2)
+      ('e', 'n4', 144, 6900, 3)
+      ('green', NULL, 60, 2954, 0)
+      ('green', 'n0', 144, 6791, 1)
+      ('green', 'n1', 142, 6569, 2)
+      ('green', 'n2', 146, 7253, 3)
+      ('green', 'n3', 144, 6884, 4)
+      ('green', 'n4', 143, 6863, 0)
+      ('x', NULL, 58, 2938, 0)
+      ('x', 'n0', 143, 6988, 3)
+      ('x', 'n1', 145, 7242, 4)
+      ('x', 'n2', 145, 6742, 0)
+      ('x', 'n3', 143, 6940, 1)
+      ('x', 'n4', 144, 7008, 2)
+
+/optimiser_off_ptn_directory
+/optimiser_off_join_hash
+select b.g, count(*), count(a.s), max(a.s), min(a.t), sum(b.w) from ${testName2}_a a, ${testName2}_b b where a.x = b.id and b.w > 50 group by b.g;
+rows: (0, 120, 110, 'x', 'n1', 9042)
+      (1, 125, 112, 'x', 'n0', 9223)
+      (2, 125, 113, 'x', 'n1', 9556)
+      (3, 126, 117, 'x', 'n0', 9566)
+      (4, 124, 111, 'x', 'n0', 9235)
+      (5, 120, 109, 'x', 'n1', 9035)
+      (6, 123, 113, 'x', 'n0', 9439)
+      (7, 123, 111, 'x', 'n1', 9176)
+      (8, 122, 111, 'x', 'n0', 9194)
+      (9, 123, 113, 'x', 'n0', 9410)
+
+/optimiser_off_ptn_directory
+/optimiser_off_join_hash
+select a.k, a.x, a.s, a.t, b.g, b.w from ${testName2}_a a, ${testName2}_b b where a.x = b.id and a.k < 60 order by a.k;
+ordered rows: (1, 38, 'green', 'n1', 2, 90)
+              (3, 112, 'e', 'n3', 2, 42)
+              (5, 186, 'x', 'n0', 3, 95)
+              (7, 260, 'green', 'n2', 3, 47)
+              (9, 334, 'e', 'n4', 3, 100)
+              (11, 408, NULL, 'n1', 4, 52)
+              (13, 482, 'green', NULL, 4, 4)
+              (15, 556, 'e', 'n0', 4, 57)
+              (19, 704, 'green', 'n4', 5, 62)
+              (21, 778, 'e', 'n1', 5, 14)
+              (23, 852, 'x', 'n3', 6, 67)
+              (25, 926, 'green', 'n0', 6, 19)
+              (27, 1000, 'e', 'n2', 6, 72)
+              (29, 1074, 'x', 'n4', 7, 24)
+              (31, 1148, 'green', 'n1', 7, 77)
+              (33, 1222, NULL, 'n3', 7, 29)
+              (35, 1296, 'x', 'n0', 8, 82)
+              (37, 1370, 'green', 'n2', 8, 34)
+              (39, 1444, 'e', NULL, 8, 87)
+              (41, 1518, 'x', 'n1', 9, 39)
+              (43, 1592, 'green', 'n3', 9, 92)
+              (45, 1666, 'e', 'n0', 9, 44)
+              (47, 1740, 'x', 'n2', 0, NULL)
+              (49, 1814, 'green', 'n4', 0, 49)
+              (53, 1962, 'x', 'n3', 1, 54)
+              (55, 2036, NULL, 'n0', 1, 6)
+              (57, 2110, 'e', 'n2', 1, 59)
+              (59, 2184, 'x', 'n4', 2, 11)
+
+/optimiser_off_ptn_directory
+/optimiser_off_join_hash
+select count(*) from ${testName2}_a a, ${testName2}_b b where a.x = b.id and a.s = 'none';
+rows: (0)
+
+
+// a broadcast to every partition
+/optimiser_off_ptn_directory
+/optimiser_off_broadcast_keyed
+select count(*), sum(b.w), sum(a.k), count(a.s) from ${testName2}_a a, ${testName2}_b b where a.x = b.id;
+rows: (2570, 124205, 7581202, 2336)
+
+/optimiser_off_ptn_directory
+/optimiser_off_broadcast_keyed
+select a.s, a.t, count(*), sum(b.w), min(b.g) from ${testName2}_a a, ${testName2}_b b where a.x = b.id group by a.s, a.t;
+rows: (NULL, NULL, 19, 750, 0)
+      (NULL, 'n0', 45, 2268, 1)
+      (NULL, 'n1', 44, 2217, 0)
+      (NULL, 'n2', 41, 1927, 0)
+      (NULL, 'n3', 43, 2173, 1)
+      (NULL, 'n4', 42, 1993, 0)
+      ('e', NULL, 61, 3123, 0)
+      ('e', 'n0', 143, 6949, 4)
+      ('e', 'n1', 144, 6749, 0)
+      ('e', 'n2', 143, 7022, 1)
+      ('e', 'n3', 144, 6962, 2)
+      ('e', 'n4', 144, 6900, 3)
+      ('green', NULL, 60, 2954, 0)
+      ('green', 'n0', 144, 6791, 1)
+      ('green', 'n1', 142, 6569, 2)
+      ('green', 'n2', 146, 7253, 3)
+      ('green', 'n3', 144, 6884, 4)
+      ('green', 'n4', 143, 6863, 0)
+      ('x', NULL, 58, 2938, 0)
+      ('x', 'n0', 143, 6988, 3)
+      ('x', 'n1', 145, 7242, 4)
+      ('x', 'n2', 145, 6742, 0)
+      ('x', 'n3', 143, 6940, 1)
+      ('x', 'n4', 144, 7008, 2)
+
+/optimiser_off_ptn_directory
+/optimiser_off_broadcast_keyed
+select b.g, count(*), count(a.s), max(a.s), min(a.t), sum(b.w) from ${testName2}_a a, ${testName2}_b b where a.x = b.id and b.w > 50 group by b.g;
+rows: (0, 120, 110, 'x', 'n1', 9042)
+      (1, 125, 112, 'x', 'n0', 9223)
+      (2, 125, 113, 'x', 'n1', 9556)
+      (3, 126, 117, 'x', 'n0', 9566)
+      (4, 124, 111, 'x', 'n0', 9235)
+      (5, 120, 109, 'x', 'n1', 9035)
+      (6, 123, 113, 'x', 'n0', 9439)
+      (7, 123, 111, 'x', 'n1', 9176)
+      (8, 122, 111, 'x', 'n0', 9194)
+      (9, 123, 113, 'x', 'n0', 9410)
+
+/optimiser_off_ptn_directory
+/optimiser_off_broadcast_keyed
+select a.k, a.x, a.s, a.t, b.g, b.w from ${testName2}_a a, ${testName2}_b b where a.x = b.id and a.k < 60 order by a.k;
+ordered rows: (1, 38, 'green', 'n1', 2, 90)
+              (3, 112, 'e', 'n3', 2, 42)
+              (5, 186, 'x', 'n0', 3, 95)
+              (7, 260, 'green', 'n2', 3, 47)
+              (9, 334, 'e', 'n4', 3, 100)
+              (11, 408, NULL, 'n1', 4, 52)
+              (13, 482, 'green', NULL, 4, 4)
+              (15, 556, 'e', 'n0', 4, 57)
+              (19, 704, 'green', 'n4', 5, 62)
+              (21, 778, 'e', 'n1', 5, 14)
+              (23, 852, 'x', 'n3', 6, 67)
+              (25, 926, 'green', 'n0', 6, 19)
+              (27, 1000, 'e', 'n2', 6, 72)
+              (29, 1074, 'x', 'n4', 7, 24)
+              (31, 1148, 'green', 'n1', 7, 77)
+              (33, 1222, NULL, 'n3', 7, 29)
+              (35, 1296, 'x', 'n0', 8, 82)
+              (37, 1370, 'green', 'n2', 8, 34)
+              (39, 1444, 'e', NULL, 8, 87)
+              (41, 1518, 'x', 'n1', 9, 39)
+              (43, 1592, 'green', 'n3', 9, 92)
+              (45, 1666, 'e', 'n0', 9, 44)
+              (47, 1740, 'x', 'n2', 0, NULL)
+              (49, 1814, 'green', 'n4', 0, 49)
+              (53, 1962, 'x', 'n3', 1, 54)
+              (55, 2036, NULL, 'n0', 1, 6)
+              (57, 2110, 'e', 'n2', 1, 59)
+              (59, 2184, 'x', 'n4', 2, 11)
+
+/optimiser_off_ptn_directory
+/optimiser_off_broadcast_keyed
+select count(*) from ${testName2}_a a, ${testName2}_b b where a.x = b.id and a.s = 'none';
+rows: (0)
+
+drop table ${testName2}_a;
+success
+drop table ${testName2}_b;
+success

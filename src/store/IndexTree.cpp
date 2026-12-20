@@ -65,6 +65,9 @@ static void* aGbyHashFindGen(void* aIndexInfo, void* pEntWrk, void* aKey, i8 nPa
 #include "StreamDef.hpp"
 #include "Column.hpp"
 #include "CrwBuffer.hpp"
+#include "LglPtnMap.hpp"
+#include "StageSpec.hpp"
+#include "OpSpec.hpp"
 
 bool mbCheckPriorVec = false;
 
@@ -3512,19 +3515,32 @@ namespace {
   std::vector<std::pair<Table*, i8>> gaxPtnDirKey;
   std::vector<PtnDir*> gapPtnDirRetired;           // freed one replacement later
 
-  PtnDir* pPtnDirBuild(Table* pTable, i8 iIndexNo)
+  // An index number with C_PTNDIR_LOCAL added: the directory of the
+  // partitions of this node alone (a broadcast that goes by key,
+  // bExtern_BroadcastKeyed). A key that is also in a partition of another
+  // node does not matter to it: each node hands the row to its own partition.
+  const i8 C_PTNDIR_LOCAL = 1 << 20;
+
+  PtnDir* pPtnDirBuild(Table* pTable, i8 iIndexNoAndLocal)
   {
+    const bool bLocal = iIndexNoAndLocal >= C_PTNDIR_LOCAL;
+    const i8 iIndexNo = bLocal ? iIndexNoAndLocal - C_PTNDIR_LOCAL : iIndexNoAndLocal;
     PtnDir* p = new PtnDir;
     p->pTable = pTable;
-    p->iIndexNo = iIndexNo;
+    p->iIndexNo = iIndexNoAndLocal;
     p->iEpoch = STORE::iColCacheDataEpoch();
     i8 nPtns = AM::PTNMAP::nPtnsInGrid();
-    if (AM::GRID::nKnownNodes() != 1 || nPtns < 2 || nPtns > 120)
+    if ((! bLocal && AM::GRID::nKnownNodes() != 1) || nPtns < 2 || nPtns > 120)
       return p;
-    std::vector<IndexTree*> apTree;
+    const i8 iThisNode = AM::NODE::iThisNodeId();
+    std::vector<IndexTree*> apTree;              // by logical partition; null: of another node
     for (i8 t = 0; t < nPtns; t++) {
       LglPtn tLglPtn;
       tLglPtn = t;
+      if (bLocal && AM::pLglPtnMap()->iNodeId(tLglPtn) != iThisNode) {
+        apTree.push_back(nullptr);
+        continue;
+      }
       TablePtn* pTablePtn = pTable->pTablePtn(pTable->iPtnNoToTablePtn(tLglPtn));
       IndexTree* pTree = pTablePtn ? pTablePtn->pIndexTree(iIndexNo) : nullptr;
       if (! pTree)
@@ -3534,7 +3550,9 @@ namespace {
     // the range of the keys
     i8 iMin = 0, iMax = 0, nKeys = 0;
     for (IndexTree* pTree : apTree)
-      vForEachIndexKey(pTree, [&](i8 iKey) {
+      if (pTree)
+        vForEachIndexKey(pTree, [&](i8 iKey) {
+        if (iKey == C_DATUM_NULL) return true;
         if (nKeys == 0 || iKey < iMin) iMin = iKey;
         if (nKeys == 0 || iKey > iMax) iMax = iKey;
         nKeys++;
@@ -3542,13 +3560,18 @@ namespace {
       });
     if (nKeys == 0)
       return p;
-    bool bDense = (u8) (iMax - iMin) < (u8) 256 << 20 && (u8) (iMax - iMin) <= (u8) nKeys * 8;
+    // a byte per key of the range while that is under 4 GB and at most 64
+    // bytes per key (the order keys of TPC-H are one in four of their range,
+    // and half of those are in the partitions of one of two nodes: at SF100
+    // 600 MB a node), else a hash map
+    bool bDense = (u8) (iMax - iMin) < (u8) 4096 << 20 && (u8) (iMax - iMin) <= (u8) nKeys * 64;
     if (bDense)
       p->aiDense.assign((size_t) (iMax - iMin + 1), 0);
     p->iMin = iMin;
     bool bApart = true;
     for (i8 t = 0; t < nPtns && bApart; t++)
-      vForEachIndexKey(apTree[t], [&](i8 iKey) {
+      if (apTree[t])
+        vForEachIndexKey(apTree[t], [&](i8 iKey) {
         if (iKey == C_DATUM_NULL)
           return true;
         signed char& c = bDense ? p->aiDense[(size_t) (iKey - iMin)] : p->mSparse[iKey];
@@ -3632,6 +3655,15 @@ namespace STORE {
   }
 }
 
+namespace STORE {
+  // the directory of the partitions of this node of the keys of an index: its
+  // number, or -1 when a key may be in two of them
+  i8 iPtnDirectoryLocal(Table* pTable, i8 iIndexNo)
+  {
+    return iPtnDirectory(pTable, iIndexNo + C_PTNDIR_LOCAL);
+  }
+}
+
 // the partition (logical partition number) of the rows of the key, or -1:
 // the table has no such key, or the directory no longer holds (the data
 // changed since the plan and a key is now in two partitions)
@@ -3658,6 +3690,166 @@ extern "C" i8 iExtern_PtnDirectoryLookup(i8 iDir, i8 iKey)
   }
   auto it = p->mSparse.find(iKey);
   return it == p->mSparse.end() ? -1 : (i8) it->second - 1;
+}
+
+/*----------------------------------------------------------------------------*/
+/* A broadcast that goes by key.                                              */
+/*                                                                            */
+/* A broadcast hands every partition a copy of each buffer. When the stage it */
+/* goes to starts with an inner join by one integer key, and the table is not */
+/* partitioned by that key, only the partition that holds a row's key can     */
+/* match it: with 48 partitions 47 copies of every row were made, sent to a   */
+/* handler and dropped there (TPC-H Q9 and Q21 joining orders by o_orderkey,  */
+/* partitioned by o_custkey: at SF100 Q9 sends 33 M rows this way).           */
+/* On one node the plan turns such a broadcast into a cast by the partition   */
+/* directory (Card_Deck). On more nodes no node knows the keys of the others, */
+/* so the plan keeps the broadcast: every node still gets each buffer once.   */
+/* Here, where a node hands an arriving (or its own) buffer to its            */
+/* partitions, each row is copied into a buffer for the one partition of this */
+/* node that holds its key, by the directory of the node's own partitions; a  */
+/* key the node does not have is dropped, as its join would find nothing.     */
+/* The weaver writes what is needed on the stage ("dynamic keyed <table>      */
+/* <index> <column> <columns> <string columns>", Weaver::vDynamic); job tag   */
+/* /optimiser_off_broadcast_keyed: a broadcast goes to every partition.       */
+/* Returns false when the stage is not such a stage or the directory cannot   */
+/* be used (a key in two partitions of this node): the caller broadcasts.     */
+/*----------------------------------------------------------------------------*/
+namespace {
+  struct KeyedCast {
+    bool bUsable = false;
+    i8 iDir = -1;                // the directory of this node's partitions
+    i8 i_Column = 0;             // the key in the arriving rows
+    i8 nColumns = 0;
+    u8 uStrings = 0;             // their string columns
+    Op* apOp[128] = {};          // by logical partition: the first operator of its stream here
+  };
+
+  i8 iTagValue(TagSet* pTags, Stz* szName, bool* pbOk)
+  {
+    Tag* pTag = pTags->pFind(szName);
+    if (! pTag) {
+      *pbOk = false;
+      return 0;
+    }
+    if (pTag->m_szValue)
+      return atoll((const char*) pTag->m_szValue->azChar());
+    return pTag->m_iValue;
+  }
+
+  KeyedCast* pKeyedCastMake(Stage* pStage)
+  {
+    KeyedCast* pK = new KeyedCast;
+    StageSpec* pStageSpec = pStage->pStageSpec();
+    OpSpec* pOpSpec = pStageSpec ? pStageSpec->pFindOpSpec("dynamic"_Stz) : nullptr;
+    if (! pOpSpec || YG_ALL_PARTITIONS != pStageSpec->eStageTopology())
+      return pK;
+    // (the arguments of the operator, by position: keyed <table> <index>
+    // <column> <columns> <string columns>)
+    TagSet* pTags = pOpSpec->pArgTags();
+    Tag* pKeyed = pTags->pFind("<arg_0>"_Stz);
+    Tag* pTable = pTags->pFind("<arg_1>"_Stz);
+    Tag* pIndex = pTags->pFind("<arg_2>"_Stz);
+    if (! pKeyed || ! pKeyed->m_szValue || ! pKeyed->m_szValue->bSame("keyed"_Stz) ||
+        ! pTable || ! pIndex || ! pTable->m_szValue || ! pIndex->m_szValue)
+      return pK;
+    bool bOk = true;
+    pK->i_Column = iTagValue(pTags, "<arg_3>"_Stz, &bOk);
+    pK->nColumns = iTagValue(pTags, "<arg_4>"_Stz, &bOk);
+    pK->uStrings = (u8) iTagValue(pTags, "<arg_5>"_Stz, &bOk);
+    if (! bOk || pK->nColumns < 1 || pK->nColumns > 64 || pK->i_Column < 0 || pK->i_Column >= pK->nColumns)
+      return pK;
+    Table* pTbl = AM::pTableFind(pTable->m_szValue);
+    Index* pIdx = pTbl ? pTbl->pFindIndex(pIndex->m_szValue) : nullptr;
+    if (! pIdx || pIdx->pIndexDef()->eKeyKind() != KE_INT || pIdx->pIndexDef()->nColumns() != 1)
+      return pK;
+    pK->iDir = STORE::iPtnDirectoryLocal(pTbl, pIdx->iIndexNo());
+    if (pK->iDir < 0)
+      return pK;
+    const i8 iThisNode = AM::NODE::iThisNodeId();
+    for (i8 i_Stream = 0; i_Stream < pStage->nItems(); i_Stream++) {
+      Stream* pStream = pStage->pGet(i_Stream);
+      LglPtn tLglPtn = pStream->tLglPtn();
+      i8 t = tLglPtn.iAsI8();
+      if (t < 0 || t >= 128)
+        return pK;
+      if (AM::pLglPtnMap()->iNodeId(tLglPtn) == iThisNode)
+        pK->apOp[t] = pStream->pGet(0);
+    }
+    pK->bUsable = true;
+    return pK;
+  }
+}
+
+extern "C" bool bExtern_BroadcastKeyed(void* aStage, void* aOperand, void* aTask)
+{
+  Stage* pStage = (Stage*) aStage;
+  Operand* pOperand = (Operand*) aOperand;
+  if (! pStage || ! pOperand || CN_PDS != pOperand->eGetClassNo())
+    return false;
+  Pds* pPds = (Pds*) pOperand;
+  if (BT_DATA != pPds->eBufferType())
+    return false;
+
+  // what the stage needs, made once (two tasks may both make it: one stays)
+  void** paKeyed = pStage->paKeyedCast();
+  KeyedCast* pK = (KeyedCast*) __atomic_load_n(paKeyed, __ATOMIC_SEQ_CST);
+  if (! pK) {
+    KeyedCast* pNew = pKeyedCastMake(pStage);
+    void* pSeen = nullptr;
+    if (__atomic_compare_exchange_n(paKeyed, &pSeen, (void*) pNew, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+      pK = pNew;
+    else {
+      delete pNew;
+      pK = (KeyedCast*) pSeen;
+    }
+  }
+  if (! pK->bUsable)
+    return false;
+
+  // the directory as it is now (the data may have changed since the stage
+  // began: one that no longer holds sends this buffer to every partition,
+  // which is right next to buffers that went by key)
+  PtnDir* pDir = pPtnDirCurrent(pK->iDir);
+  if (! pDir || ! pDir->bUsable)
+    return false;
+
+  Pds* apOut[128] = {};
+  for (Row* pRow = pPds->pFirstRow(); pRow; pRow = pPds->pNextRow(pRow)) {
+    i8 iKey = pRow->iColVal_int(pK->i_Column);
+    if (C_DATUM_NULL == iKey)
+      continue;
+    i8 t = -1;
+    if (! pDir->aiDense.empty()) {
+      u8 u = (u8) (iKey - pDir->iMin);
+      if (u < pDir->aiDense.size())
+        t = (i8) pDir->aiDense[u] - 1;
+    }
+    else {
+      auto it = pDir->mSparse.find(iKey);
+      if (it != pDir->mSparse.end())
+        t = (i8) it->second - 1;
+    }
+    if (t < 0 || t >= 128 || ! pK->apOp[t])
+      continue;                                  // no partition of this node has the key
+    if (! apOut[t])
+      apOut[t] = new Pds(pPds);
+    if (! apOut[t]->pCopyRowLike(pK->nColumns, pK->uStrings, pRow)) {
+      AM::OP::vPipeToOp(pK->apOp[t], apOut[t], (Task*) aTask);
+      apOut[t] = new Pds(pPds);
+      Row* pCopied = apOut[t]->pCopyRowLike(pK->nColumns, pK->uStrings, pRow);
+      RASSERT(pCopied);
+    }
+  }
+  for (i8 t = 0; t < 128; t++)
+    if (apOut[t])
+      AM::OP::vPipeToOp(pK->apOp[t], apOut[t], (Task*) aTask);
+  return true;
+}
+
+// the stage goes (Stage.cpp)
+extern "C" void vExtern_BroadcastKeyedFree(void* aKeyedCast)
+{
+  delete (KeyedCast*) aKeyedCast;
 }
 
 /*----------------------------------------------------------------------------*/

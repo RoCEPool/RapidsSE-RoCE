@@ -142,10 +142,12 @@ hash_join_bloom (the walk skips index entries whose key has no stored row with a
 filter), hash_join_scan_batch (a scanned buffer is joined a test at a time over all its rows:
 the ranges, the Bloom filter, then the lookups, instead of row by row), join_ptn (the index
 chosen for a join counts the partitions it reads), join_bloom (a join filter built in
-stages in front of the query from the filter of a later join; see doc/design/join-filter.md)
-and repart_gbyagg (a GROUP BY whose stream is not partitioned on its keys is hash cast on an
+stages in front of the query from the filter of a later join; see doc/design/join-filter.md),
+repart_gbyagg (a GROUP BY whose stream is not partitioned on its keys is hash cast on an
 integer key and grouped there, without the node and origin merges; see
-doc/design/repart-gbyagg.md).
+doc/design/repart-gbyagg.md) and broadcast_keyed (on more than one node a broadcast to a stage
+that starts with a join by one integer key hands each row to the partition that holds the
+key, not to every partition; see doc/design/ptn-directory.md).
 
     python3 tests/tpch_sf1_correctness/scripts/run_optimiser_equivalence.py
 

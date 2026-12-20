@@ -18,6 +18,11 @@ namespace STORE
   
     i8   m_i_Stage;     // [stage] in pipeline
 
+    // a broadcast to this stage that goes by key (IndexTree.cpp,
+    // bExtern_BroadcastKeyed): what it needs, made at the first buffer and
+    // freed with the stage
+    void* m_aKeyedCast;
+
   
     // -- -- -- -- -- --
 
@@ -47,6 +52,7 @@ namespace STORE
     Stz* szStageNm(void);
     Stream* pStream0(void);
     StageSpec* pStageSpec(void);
+    void** paKeyedCast(void) { return &m_aKeyedCast; }
 
 
   private:

@@ -22,6 +22,14 @@ namespace STORE
 
     i8 m_i_Stage;
     i8 m_i_Op_stage;
+
+    // the stage being woven: the cards woven so far, the one before, and, when
+    // its first operator is an inner index join by one integer key that is a
+    // column of the arriving rows, "<table> <index> <column>" for vDynamic
+    i8   m_nStageCards;
+    eCK  m_eStageCardPrev;
+    s256 m_sKeyedJoin;
+    i8   m_i_KeyedColumn;
     bool m_bOpPrinted;
 
     ExtendedText* m_pOptStmt;

@@ -334,6 +334,11 @@
 /*                                                                            */
 /*----------------------------------------------------------------------------*/
 cmdSyntax: dynamic :: dynamic ;
+// a stage whose first operator is an inner index join by one integer key that
+// is a column of the arriving rows: a broadcast to it hands each row to the
+// partition that holds its key (Weaver::vDynamic, IndexTree.cpp
+// bExtern_BroadcastKeyed)
+cmdSyntax: dynamic :: dynamic keyed <keyedTable> <keyedIndex> <keyedColumn> <keyedColumns> <keyedStrings> ;
 
 : dynamic_cmdTags _cmdTags tagCopy: Op_tags
   tags{

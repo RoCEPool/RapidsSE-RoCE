@@ -126,6 +126,36 @@ Pds::Pds(StreamDef* pStreamDef, eBT eBufferType)
     m_nBlockSize += m_nPaddingPerBlk;
   }
 
+  vInitRows(eBufferType);
+
+  _postcondition_(_ADDRESS_,_MAGIC_,CN_PDS,_FOOTER_);
+}
+
+/*----------------------------------------------------------------------------*/
+/* An empty row buffer for rows like those of another (the same row size): a  */
+/* broadcast that is split by key copies each row into the buffer of the     */
+/* partition that holds its key (IndexTree.cpp, bExtern_BroadcastKeyed).      */
+/*----------------------------------------------------------------------------*/
+Pds::Pds(Pds* pLike)
+    : DataBuffer(CN_PDS, false)
+{
+  _precondition_(_ADDRESS_,_MAGIC_,CN_PDS,_FOOTER_);
+
+  ASSERT(CacheLine::bOnCacheLineBoundary(this));
+
+  m_nBlockSize = pLike->m_nBlockSize;
+  m_nPaddingPerBlk = pLike->m_nPaddingPerBlk;
+
+  vInitRows(pLike->m_eBufferType);
+
+  _postcondition_(_ADDRESS_,_MAGIC_,CN_PDS,_FOOTER_);
+}
+
+/*----------------------------------------------------------------------------*/
+/* the rest of the construction of a buffer of rows (the block size is set)   */
+/*----------------------------------------------------------------------------*/
+void Pds::vInitRows(eBT eBufferType)
+{
   m_iSynthRowKey  = 0;
   m_eBufferType = eBufferType;
 
@@ -166,7 +196,6 @@ Pds::Pds(StreamDef* pStreamDef, eBT eBufferType)
     m_auTailOffsets[i_Level] = m_uInUseRootOffset;
   }
 
-  _postcondition_(_ADDRESS_,_MAGIC_,CN_PDS,_FOOTER_);
 }
 
 /*----------------------------------------------------------------------------*/
@@ -613,6 +642,35 @@ Row* Pds::pCopyRow(StreamDef* pStreamDef, Row* pRow, bool bSrcHasPtnHash, bool b
   if (bSrcHasPtnHash && bCopyPtnHash) {
     iVal = pRow->iColVal_int(i_Col);
     vDepositColVal(iVal);
+  }
+
+  vReset();
+
+  return pNewRow;
+}
+
+/*----------------------------------------------------------------------------*/
+/* pCopyRow without a stream definition: the columns and which of them hold   */
+/* strings (bit i: column i) are given. Up to 64 columns.                     */
+/*----------------------------------------------------------------------------*/
+Row* Pds::pCopyRowLike(i8 nColumns, u8 uStringColumns, Row* pRow)
+{
+  _precondition_(_ADDRESS_,_MAGIC_,CN_PDS,_FOOTER_);
+
+  Row* pNewRow = pAllotRow();
+  if (! pNewRow)
+    return nullptr;
+
+  for (i8 i_Col = 0; i_Col < nColumns; i_Col++) {
+    i8 iVal = pRow->iColVal_int(i_Col);
+    if (((uStringColumns >> i_Col) & 1) && C_DATUM_NULL != iVal) {
+      if (! bDepositColVal(pRow->szColVal_ofs(i_Col))) {
+        vDiscardInvalidRow();
+        return nullptr;
+      }
+    }
+    else
+      vDepositColVal(iVal);
   }
 
   vReset();
