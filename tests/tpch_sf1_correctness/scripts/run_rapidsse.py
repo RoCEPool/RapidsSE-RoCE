@@ -204,6 +204,10 @@ def start_nodes(node_log, tries=3):
 
 def _start_nodes_once(node_log):
     stop()
+    try:
+        log_from = os.path.getsize(node_log)          # the log is appended to
+    except OSError:
+        log_from = 0
     for i in range(NODES):
         log = node_log if i == 0 else node_log.replace('.log', '%d.log' % (i + 1))
         env = ' '.join('%s=%s' % (k, shlex.quote(ENV[k])) for k in ('SE_ENV_METACLUE', 'SE_ENV_INTKEY'))
@@ -211,8 +215,23 @@ def _start_nodes_once(node_log):
         script = '(cd %s && exec env %s nohup %s) >> %s 2>&1 < /dev/null &' % (
             shlex.quote(os.path.join(node_dir(i), 'bin')), env, ' '.join(shlex.quote(x) for x in node_command(i)), shlex.quote(log))
         on_node(i, 'mkdir -p %s; %s' % (shlex.quote(os.path.dirname(log)), script))
-    for _ in range(90):
+    # No statement before the nodes know each other. A statement that node 1 gets earlier never
+    # ends ("NO SOCKET FOR NODE" in its log) and its tasks yield in a loop for good: every general
+    # thread of node 1 was at 100% on an idle two-node cluster, and every time measured on two
+    # nodes had those threads competing with the queries. Node 1 writes "Node <name> has been
+    # added" when another node has joined: wait for that line for every other node.
+    # (a log that cannot be read here: 20 s instead)
+    for second in range(90):
         time.sleep(1)
+        if NODES > 1:
+            try:
+                new_log = open(node_log, errors='replace').read()[log_from:]
+                if any('Node n%d has been added' % (i + 1) not in new_log for i in range(1, NODES)):
+                    continue
+            except OSError:
+                if second < 20:
+                    continue
+            time.sleep(2)
         # every node is listed twice by "nodes" once the cluster has formed
         out = shell('select * from nodes;', 20)[1]
         if '"NodeId"' in out and len(set(l.split(',')[0] for l in out.splitlines()[1:] if l.strip())) >= NODES:
