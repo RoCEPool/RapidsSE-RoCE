@@ -1,0 +1,116 @@
+/*----------------------------------------------------------------------------*/
+/* splitOriginGbyAgg.test -- COUNT(DISTINCT x) of rows partitioned on x       */
+/*----------------------------------------------------------------------------*/
+
+// t is partitioned by x: the groups of g, x are final in the partitions, so
+// the COUNT by g behind them counts in the partitions and the nodes and the
+// origin add the counts up (Card_Deck.cpp, bSplitOrigin_gbyAgg). Each query
+// also runs with /optimiser_off_split_origin_gbyagg. Expected rows from SQLite.
+
+create table ${testName2}_t (g integer not null, x integer not null, v integer) partition by (x);
+success
+load ${testName2}_t "../DATA/SplitGby/t.tbl" <field_delimiter> = "|";
+success
+
+select g, count(distinct x) from ${testName2}_t group by g order by g;
+ordered rows: (1, 479)
+              (2, 470)
+              (3, 433)
+              (4, 485)
+              (5, 488)
+              (6, 496)
+              (7, 448)
+              (8, 487)
+              (9, 463)
+              (10, 478)
+              (11, 441)
+              (12, 485)
+              (13, 458)
+              (14, 464)
+              (15, 484)
+              (16, 495)
+              (17, 461)
+              (18, 431)
+              (19, 439)
+              (20, 439)
+              (21, 485)
+              (22, 451)
+              (23, 466)
+              (24, 452)
+              (25, 448)
+              (26, 429)
+              (27, 446)
+              (28, 456)
+              (29, 505)
+              (30, 468)
+              (31, 444)
+              (32, 429)
+              (33, 464)
+              (34, 443)
+              (35, 477)
+              (36, 468)
+              (37, 424)
+              (38, 469)
+              (39, 445)
+              (40, 448)
+
+select count(distinct x) n, g from ${testName2}_t where v > 50 group by g order by n desc, g limit 5;
+ordered rows: (277, 6)
+              (274, 8)
+              (270, 12)
+              (253, 13)
+              (251, 2)
+
+/optimiser_off_split_origin_gbyagg
+select g, count(distinct x) from ${testName2}_t group by g order by g;
+ordered rows: (1, 479)
+              (2, 470)
+              (3, 433)
+              (4, 485)
+              (5, 488)
+              (6, 496)
+              (7, 448)
+              (8, 487)
+              (9, 463)
+              (10, 478)
+              (11, 441)
+              (12, 485)
+              (13, 458)
+              (14, 464)
+              (15, 484)
+              (16, 495)
+              (17, 461)
+              (18, 431)
+              (19, 439)
+              (20, 439)
+              (21, 485)
+              (22, 451)
+              (23, 466)
+              (24, 452)
+              (25, 448)
+              (26, 429)
+              (27, 446)
+              (28, 456)
+              (29, 505)
+              (30, 468)
+              (31, 444)
+              (32, 429)
+              (33, 464)
+              (34, 443)
+              (35, 477)
+              (36, 468)
+              (37, 424)
+              (38, 469)
+              (39, 445)
+              (40, 448)
+
+/optimiser_off_split_origin_gbyagg
+select count(distinct x) n, g from ${testName2}_t where v > 50 group by g order by n desc, g limit 5;
+ordered rows: (277, 6)
+              (274, 8)
+              (270, 12)
+              (253, 13)
+              (251, 2)
+
+drop table ${testName2}_t;
+success

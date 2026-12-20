@@ -25,6 +25,8 @@
 #include "CrwBuffer.hpp"
 #include "LogicUnit.hpp"
 
+extern "C" bool bExtern_BroadcastKeyed(void* aStage, void* aOperand, void* aTask);
+
 
 extern SizeHeap gxaSizeHeap[];
 
@@ -905,6 +907,10 @@ void Parcel::vPipeBufferViaQueues(Op *pSendOp, Stage* pDstStage)
   // broadcasting to this node, dst stage is a YS_PTN_STREAM
 
   if (XK_BROADCAST == m_eSendCast) {
+
+    // (a stage joined by key: each row to the partition that holds its key)
+    if (bExtern_BroadcastKeyed(pDstStage, pOperand, MY::pTask()))
+      return;
     
     i8 iCurNodeId = MY::pNode()->iNodeId();
 

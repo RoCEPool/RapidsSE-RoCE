@@ -25,6 +25,8 @@
 #include "Job.hpp"
 #include "LogicUnit.hpp"
 
+extern "C" bool bExtern_BroadcastKeyed(void* aStage, void* aOperand, void* aTask);
+
 extern SizeHeap gxaSizeHeap[];
 
 /*----------------------------------------------------------------------------*/
@@ -302,6 +304,13 @@ void Step::vParcelPipeOut(void)
 //        pRowBuffer_shared->vDeciderCopies(nCopies);
       
       
+      // (a stage joined by key: each row to the partition that holds its key)
+      if (bExtern_BroadcastKeyed(pDstStage, pOperand, pCurTask)) {
+        AM::vDeleteOperand(pOperand,pOuterJobOfTask());
+        delete pParcel;
+        break;
+      }
+
       for (i8 i_Stream = 0; i_Stream < nStreamPtns; i_Stream++) {
         Stream* pDstStream = pDstStage->pGet(i_Stream);
 

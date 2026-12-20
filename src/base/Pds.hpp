@@ -52,6 +52,7 @@ namespace BASE
     void  operator delete(void*);
 
     Pds(StreamDef* pStreamDef, eBT eBufferType = BT_DATA);  // When Pds is used to store rows
+    explicit Pds(Pds* pLike);                               // an empty buffer for rows like those of pLike
     Pds(i8 nBytes, CompareFunc fpCompare, bool bAddToHashMap=true);                   // When Pds is used to track BufferIds
     ~Pds(void) noexcept(false);
 
@@ -73,6 +74,8 @@ namespace BASE
     eBT             eBufferType(void);
     void            vBufferType(eBT eBufferType);
     Row*            pCopyRow(StreamDef* pStreamDef, Row* pRow, bool bSrcHasPtnHash = false, bool bCopyPtnHash = false);
+    Row*            pCopyRowLike(i8 nColumns, u8 uStringColumns, Row* pRow);
+    void            vInitRows(eBT eBufferType);
 //		Row*            pCopyRowArray(i8* pRowArray);
 //    void*           aAllotStzSet(void);
     void            vDecidedDelete(void);

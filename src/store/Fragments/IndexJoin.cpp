@@ -303,6 +303,12 @@ void vHashJoinPosition_int(Dynamic_T* aDynamicT) {
   // - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
   // hash join, build: store the arriving row under its key
   if ( ! aDynamicT->m_bHashProbe) {
+    // a row with no match in this partition of the joined table is neither
+    // looked up nor stored
+    if (__KEYS_HERE__ && ! iExtern_IndexKeyHere(&__INDEX_INFO__[CURRENT_DUP_OP])) {
+      aDynamicT->m_bProcessRow = false;
+      goto __L_LABEL_OUTER_LOOP__;
+    }
     // (with a join hash that fits the cache each row is joined as it
     // arrives and none is stored; with a larger one the rows are stored and
     // the probe is chosen as before, a replay then takes its ranges from it)
@@ -495,6 +501,11 @@ void vIndexJoinPosition_int(Dynamic_T* aDynamicT) {
 	// marker-start
 
 #ifdef WITH_CLANG
+	// a key that is not in this partition of the joined index: no match here
+	if (__KEYS_HERE__ && ! iExtern_IndexKeyHere(&__INDEX_INFO__[CURRENT_DUP_OP])) {
+		aDynamicT->m_bProcessRow = false;
+		goto __L_LABEL_OUTER_LOOP__;
+	}
 	// position at lower bound
 	__INDEX_POSITION_LOWER__(
       &__INDEX_INFO__[CURRENT_DUP_OP]);

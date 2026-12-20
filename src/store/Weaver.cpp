@@ -6,6 +6,7 @@
 #include "StatementCache.hpp"
 #include "Optimiser.hpp"
 #include "CardIter.hpp"
+#include "Table.hpp"
 
 
 /*----------------------------------------------------------------------------*/
@@ -321,6 +322,30 @@ void Weaver::vDynamic(StageDef* pStageDef)
   _precondition_(_ADDRESS_, _MAGIC_, CN_WEAVER, _FOOTER_);
   UNUSED(pStageDef);
 
+  // "dynamic keyed <table> <index> <column> <columns> <string columns>": see
+  // vArg_indexJoin. The arriving rows are those of the join's definition; up to
+  // 64 columns, the key an integer. Job tag /optimiser_off_broadcast_keyed:
+  // a broadcast goes to every partition.
+  if (m_i_KeyedColumn >= 0 && pStageDef &&
+      ! AM::JOB::bHasTag("<optimiser_off_broadcast_keyed>"_Stz) && ! AM::JOB::bHasTag("<optimiser_off_all>"_Stz)) {
+    StreamDef* pArriving = nullptr;
+    for (i8 i_Op = 0; i_Op < pStageDef->nItems() && ! pArriving; i_Op++)
+      if (pStageDef->pGet(i_Op)->m_pIndex_indexJoin)
+        pArriving = pStageDef->pGet(i_Op)->m_pStreamDef_arriving;
+    if (pArriving && pArriving->nColumns() <= 64 && m_i_KeyedColumn < pArriving->nColumns() &&
+        DM_INT == pArriving->pGetColumn(m_i_KeyedColumn)->eDatum()) {
+      u8 uStrings = 0;
+      for (i8 i_Col = 0; i_Col < pArriving->nColumns(); i_Col++)
+        if (DM_VCH == pArriving->pGetColumn(i_Col)->eDatum())
+          uStrings |= 1ull << i_Col;
+      vTabOp();
+      vConcat_cmd("dynamic keyed %s %lld %lld %lld"_Stz, m_sKeyedJoin.szStz(), (long long) m_i_KeyedColumn,
+                  (long long) pArriving->nColumns(), (long long) uStrings);
+      vEolOp();  m_i_Op_stage++;
+      return;
+    }
+  }
+
   vTabOp();
   vConcat_cmd("dynamic"_Stz);      vEolOp();  m_i_Op_stage++;
   //vTabOp();
@@ -566,6 +591,25 @@ void Weaver::vArg_indexJoin(String* psOpArgs, Card_IndexJoin* pCard_IndexJoin)
 
   psOpArgs->vCatSprint("%s %s \"%s \""_Stz,
                        p_tableNm->szFacet(SF_TBL_NM), p_indexNm->szFacet(SF_IDX_NM), sRpnExpr.szStz());
+
+  // The first operator of the stage, an inner join by one integer key that is
+  // a column of the arriving rows (" BOUND $I1 $<n> =="): noted for vDynamic.
+  // A broadcast to this stage then hands each row to the partition that holds
+  // its key, not to all (IndexTree.cpp, bExtern_BroadcastKeyed).
+  if (1 == m_nStageCards && CK_o_PDSROW == m_eStageCardPrev && ! pCard_IndexJoin->pSub_outerJoin()) {
+    long long iIndexColumn = 0, iColumn = 0;
+    char cEnd = 0;
+    if (2 == sscanf((const char*) sRpnExpr.szStz()->azChar(), " BOUND $I%lld $%lld == %c", &iIndexColumn, &iColumn, &cEnd) &&
+        1 == iIndexColumn && iColumn >= 1) {
+      Index* pIndex = p_index->pGetIndex(p_tableNm);
+      Table* pTable = AM::pTableFind(p_tableNm->szFacet(SF_TBL_NM));
+      if (pIndex && pTable && ! pTable->pStreamDef()->bReplicated() &&
+          pIndex->pIndexDef()->eKeyKind() == KE_INT && pIndex->pIndexDef()->nColumns() == 1) {
+        m_sKeyedJoin.vSprint("%s %s"_Stz, p_tableNm->szFacet(SF_TBL_NM), p_indexNm->szFacet(SF_IDX_NM));
+        m_i_KeyedColumn = iColumn - 1;
+      }
+    }
+  }
 
   if (pCard_IndexJoin->pSub_constraint()) {
     s4K sRpnConstraint;
@@ -1000,6 +1044,10 @@ void Weaver::vWeaveOptStmt(Board* pBoard)
     vStageNext(p_stage);
 
     xDeck.vReposition(p_stage);
+    m_nStageCards = 0;
+    m_eStageCardPrev = CK_NONE;
+    m_sKeyedJoin.vSprint(""_Stz);
+    m_i_KeyedColumn = -1;
     while (xDeck.bEach()) {
 
       if (CK_o_STAGE == xDeck.eChild())
@@ -1014,6 +1062,8 @@ void Weaver::vWeaveOptStmt(Board* pBoard)
         bCommented = false;
 
       vOp(xDeck.pChild(), bCommented);
+      m_nStageCards++;
+      m_eStageCardPrev = xDeck.eChild();
     }
 
 		i8 iThreads = p_stage->pSymbol()->Y_iGet(P_Threads);

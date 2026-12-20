@@ -22,6 +22,12 @@ on:
       profile_samples:
         description: "Stack snapshots per query"
         default: "60"
+      tiers:
+        description: "RapidsSE against DuckDB stage by stage on one runner, configs <nodes>x<partitions>, e.g. 1x4,2x2 (empty: not run)"
+        default: ""
+      tiers_threads:
+        description: "Threads of RapidsSE in the tiers run, all nodes together (empty: the runner's cores)"
+        default: ""
   schedule:
     - cron: "17 18 * * *"        # daily, 03:17 JST
   push:
@@ -457,4 +463,67 @@ jobs:
           name: tpch-sf1-correctness-report-cluster
           path: |
             tests/tpch_sf1_correctness/reports/2*/
+          retention-days: 30
+
+  # The gap to DuckDB taken apart on one machine (dispatched with `tiers`): DuckDB, then RapidsSE as
+  # one node and as several nodes on this same runner, every query with the work, rows, start and
+  # end of every stage and the operators in it (aws/tiers.py), set against DuckDB's EXPLAIN ANALYZE
+  # of the same query, sorted into the same kinds of work (scripts/stage_compare.py).
+  tiers:
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.tiers != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      GIT_LFS_SKIP_SMUDGE: "1"
+      TPCH_SF1_DATA: /tmp/tpch_sf1
+      TPCH_BUILD_NOTE: "RapidsSE built with -O2; its generated query code with -O3."
+      BUILD_FLAGS: "-O2"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: git lfs pull --include="shell/**,thirdparty/**"
+      - name: Machine
+        run: nproc; free -g | sed -n 2p
+      - uses: actions/cache@v4
+        with:
+          path: |
+            thirdparty/antlr/lib
+            thirdparty/antlr/include
+            thirdparty/thrift/lib
+            thirdparty/thrift/include
+            thirdparty/thrift/bin
+            thirdparty/thrift/boost_1_80_0
+          key: thirdparty-${{ runner.os }}-gcc13-${{ hashFiles('thirdparty/antlr/Makefile', 'thirdparty/thrift/Makefile', 'thirdparty/thrift/configureThrift.sh', 'thirdparty/antlr/.gitattributes') }}-v1
+      - name: Build RapidsSE
+        run: |
+          cd src
+          make -j "$(nproc)" \
+            CMAKE_ARGS="-DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DANTLR_BUILD_CPP_TESTS=OFF" \
+            CPPFLAGS="-std=c++17 -w $BUILD_FLAGS -D__LINUX__" CFLAGS="-w $BUILD_FLAGS" > "$RUNNER_TEMP/build.log" 2>&1 \
+            || { grep -n -B3 -A3 -E '\*\*\*|error:|Error [0-9]|fatal error' "$RUNNER_TEMP/build.log" | grep -v -- '-Werror' | head -150; exit 1; }
+      - run: pip install --break-system-packages duckdb
+      - name: Data, then DuckDB (times and EXPLAIN ANALYZE of every query)
+        run: |
+          cd tests/tpch_sf1_correctness/scripts
+          python3 prepare_sf1.py --data-dir "$TPCH_SF1_DATA"
+          python3 run_reference.py --engine duckdb --data-dir "$TPCH_SF1_DATA"
+      - name: RapidsSE, every config on this runner, stage by stage
+        run: |
+          python3 -u tests/tpch_sf1_correctness/aws/tiers.py --data-dir "$TPCH_SF1_DATA" --out "$RUNNER_TEMP/tiers" \
+            --configs "${{ github.event.inputs.tiers }}" --threads "${{ github.event.inputs.tiers_threads || '$(nproc)' }}" --size-gb 10
+      - name: Stage by stage against DuckDB
+        if: always()
+        run: |
+          python3 tests/tpch_sf1_correctness/scripts/stage_compare.py --tiers "$RUNNER_TEMP/tiers/tiers.json" \
+            --profiles tests/tpch_sf1_correctness/reference/duckdb_profile --out "$RUNNER_TEMP/tiers/STAGES.md"
+          { cat "$RUNNER_TEMP/tiers/tiers.md"; echo; cat "$RUNNER_TEMP/tiers/STAGES.md"; } >> "$GITHUB_STEP_SUMMARY"
+          echo "== DuckDB's JSON profile of Q09 (the start)"; head -c 3000 tests/tpch_sf1_correctness/reference/duckdb_profile/q09.json || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tpch-sf1-tiers
+          path: |
+            ${{ runner.temp }}/tiers/
+            tests/tpch_sf1_correctness/reference/duckdb_profile/
           retention-days: 30

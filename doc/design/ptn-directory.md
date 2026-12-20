@@ -71,3 +71,42 @@ byte per key in the range, about 6 MB for `o_orderkey`.
   unique key that is not the partition key, with and without the tag. It then
   loads a key into more than one partition: the join broadcasts again, and the
   outer join is refused again.
+
+## More than one node: a broadcast that goes by key
+
+With more than one node no node knows the keys of the others, so the plan
+keeps the broadcast. Every node still gets each buffer once, and handed a
+copy to each of its partitions: with 48 partitions 47 copies of every row
+were made, given to a handler and dropped there.
+
+Where a node hands a buffer to its partitions (`Parcel::vPipeBufferViaQueues`
+for its own buffers, `RV_ALL_PTNS` in `Steps_Parcel.cpp` for those of another
+node), `bExtern_BroadcastKeyed` (IndexTree.cpp) now copies each row into a
+buffer for the one partition of this node that holds its key. It uses a
+directory of the node's own partitions (`iPtnDirectoryLocal`). A row whose
+key the node does not have is dropped: its join would find nothing. A key
+may be on two nodes; each node then serves its own partition.
+
+The weaver marks the stages this applies to: the first operator is an inner
+index join by one integer key that is a column of the arriving rows. It
+writes `dynamic keyed <table> <index> <column> <columns> <string columns>`
+(`Weaver::vDynamic`). A stage whose keys are in more than one partition of a
+node (lineitem by `l_partkey`) has no directory and is broadcast as before,
+and so is any buffer that arrives while the directory does not hold.
+
+The directory is a byte per key of the range while the range is under 4 GB
+and at most 64 bytes per key, else a hash map. For `o_orderkey` at SF100 on
+two nodes that is 600 MB a node.
+
+Measured on two nodes at SF0.1, rows that reach the join with orders:
+
+| partitions per node | Q9 broadcast | Q9 by key |
+|---|---|---|
+| 2 | 257,280 | 64,320 |
+| 6 | 771,840 | 64,320 |
+
+- Job tag `/optimiser_off_broadcast_keyed` broadcasts to every partition.
+- `Regression/broadcastKeyed.test` runs five joins by the directory, by key,
+  by key with the rows stored by the hash join, and as a broadcast; the rows
+  that arrive have NULL keys, keys the table does not have, strings and NULL
+  strings.

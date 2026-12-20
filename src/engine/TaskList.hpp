@@ -15,6 +15,9 @@ namespace ENGINE
     Footer m_xFooter;
     
   public:
+    // grabs and collisions of its lock (the scheduler's statistics, Schedule::vLockStats)
+    i8 iLockGrabs(void)      { return m_okLock.iWriteGrabs(); }
+    i8 iLockCollisions(void) { return m_okLock.iWriteCollisions(); }
     void* operator new(size_t);
     void* operator new(size_t, TaskList* pTaskQueue);
     void  operator delete(void*);

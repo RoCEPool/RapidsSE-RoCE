@@ -62,6 +62,14 @@ struct IndexInfo {
   void* m_aJoinHash;
   void* m_aJoinHashPin;
   i8    m_bJoinHashSmall; // it fits the cache: a hash join stores no rows, each is joined as it arrives
+  // the keys of this partition of the joined index (IndexTree.cpp,
+  // iExtern_IndexKeyHere): an arriving row whose key is not in it is dropped
+  // before the lookup. 0 not decided yet, 1 tested, -1 not tested.
+  i8    m_iKeysHere;
+  const u8* m_auKeysHere;
+  u8    m_uKeysHereMask;
+  i8    m_nKhSeen;
+  i8    m_nKhPass;
 };
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

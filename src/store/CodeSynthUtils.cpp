@@ -921,6 +921,17 @@ void CodeSynthUtils::vReplaceIndexPosition(String* sLine, OpSketch* pOpSketch)
 
   bool bResult;
 
+  // the test of the keys of this partition before an equality lookup of an
+  // integer key (IndexTree.cpp, iExtern_IndexKeyHere); job tag
+  // /optimiser_off_join_keys_here: none
+  if (StrLib::bContains(sLine->azStr(), "__KEYS_HERE__")) {
+    bool bOn = IP_GE == pOpSketch->m_eLowerIP && pOpSketch->m_pIndexDef->eKeyKind() == KE_INT &&
+               pOpSketch->m_pIndexDef->nColumns() == 1 &&
+               ! AM::JOB::bHasTag("<optimiser_off_join_keys_here>"_Stz) && ! AM::JOB::bHasTag("<optimiser_off_all>"_Stz);
+    bResult = StrLib::bReplace(sLine->azStr(), sLine->nAreaBytes(), "__KEYS_HERE__", bOn ? "1" : "0");
+    RASSERT(bResult);
+  }
+
   if (StrLib::bContains(sLine->azStr(), "__INDEX_POSITION_LOWER__")) {
     switch(pOpSketch->m_eLowerIP) {
 

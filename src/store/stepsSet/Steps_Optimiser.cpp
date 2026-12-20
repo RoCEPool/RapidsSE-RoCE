@@ -335,8 +335,20 @@ void Step::vPhaseMark(const char* szPoint)
   double dMs = (double) xNow.tv_sec * 1000.0 + (double) xNow.tv_nsec / 1.0e6;
 
   JobId tId = pJob->tJobId();
-  vTrace("[phase] %s J%04lld.%04lld %s %.3f\n"_Stz,
-         AM::pGrid()->pThisNode()->szNodeNm(), tId.uNodeId(), tId.uJobNo(), (Stz*) szPoint, dMs);
+  // and the scheduler's lock statistics of this node so far (grabs, collisions):
+  // the difference between "executing" and "executed" is the query's
+  i8 iGrabs = 0, iCollisions = 0;
+  AM::pSchedule()->vLockStats(&iGrabs, &iCollisions);
+  // and the counts of the task transitions (bide, yield, ...) and of the
+  // scripts' yields (waits, operator loop) so far (Schedule.hpp)
+  i8* a = ENGINE::Schedule::gaiTrans;
+  i8* y = ENGINE::Schedule::gaiYields;
+  vTrace("[phase] %s J%04lld.%04lld %s %.3f sched %lld %lld bide %lld yield %lld wait %lld retire %lld"
+         " yieldWait %lld yieldOpLoop %lld\n"_Stz,
+         AM::pGrid()->pThisNode()->szNodeNm(), tId.uNodeId(), tId.uJobNo(), (Stz*) szPoint, dMs,
+         (long long) iGrabs, (long long) iCollisions, (long long) a[TR_BIDE_FOR_OPERAND],
+         (long long) a[TR_YIELD_FOR_OTHERS], (long long) a[TR_WAIT_FOR_RESUME], (long long) a[TR_RETIRE_THIS_TASK],
+         (long long) y[0], (long long) y[1]);
 }
 
 /*----------------------------------------------------------------------------*/

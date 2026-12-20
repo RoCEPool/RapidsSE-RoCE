@@ -1622,8 +1622,10 @@ void Step::vSqlCompilerStageMarkers(void)
 // as DuckDB would reuse the materialised groups instead of a second pass over
 // T. This rewrites the pipeline statement for that: the sub-query pipeline
 // and the filter on it go; the job gets the tags <havingGroups> (what to
-// compare) and <optimiser_off_local_gbyagg> (the groups must reach the
-// origin). Job tag /optimiser_off_having_groups keeps the statement as is.
+// compare) and <gbyagg_keep_origin> (the groups must reach the origin: a
+// GROUP BY made local or repartitioned keeps its origin level and loses only
+// the merge of the nodes, Card_Deck.cpp). Job tag
+// /optimiser_off_having_groups keeps the statement as is.
 namespace {
   std::string sNormaliseStages(const std::string& s)
   {
@@ -1868,7 +1870,7 @@ void Step::vSqlCompilerTransliterate(void)
       size_t iBegin = sStmt.find("\nbegin\n");
       if (iBegin != std::string::npos) {
         sStmt.insert(iBegin + 1, "  tag <havingGroups> = " + sHaving + " endTag\n"
-                                 "  tag <optimiser_off_local_gbyagg> = 1 endTag\n");
+                                 "  tag <gbyagg_keep_origin> = 1 endTag\n");
         sPipelineStmt.vSprint("%s"_Stz, sStmt.c_str());
       }
     }

@@ -25,4 +25,7 @@ joinIndexPtn.test
 joinBloom.test
 repartGbyAgg.test
 sumAvgPrecision.test
+joinKeysHere.test
+splitOriginGbyAgg.test
 gbyDirectFixed.test
+broadcastKeyed.test

@@ -69,7 +69,8 @@ def main():
         for q, ph in phases.items():
             d = best_ph[name].setdefault(q, {})
             for k, v in ph.items():
-                d[k] = v if k not in d else min(d[k], v)
+                if isinstance(v, (int, float)):        # (the scheduler statistics are a table: not a phase)
+                    d[k] = v if k not in d else min(d[k], v)
         print('run %d (%s) done in %.0f s' % (i + 1, name, time.time() - t0), flush=True)
 
     md = ['## RapidsSE: base against head on the same machine', '',

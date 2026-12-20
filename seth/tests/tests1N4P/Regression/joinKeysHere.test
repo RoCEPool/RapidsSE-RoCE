@@ -1,0 +1,78 @@
+/*----------------------------------------------------------------------------*/
+/* joinKeysHere.test -- a join whose rows reach every partition               */
+/*----------------------------------------------------------------------------*/
+
+// b is partitioned by g and joined by id, which is not unique (two rows of an
+// id in two partitions), so the rows of a reach every partition of b. Each
+// partition drops an arriving row whose key is not in its part of the index
+// before the lookup (IndexTree.cpp, iExtern_IndexKeyHere). Each query also
+// runs with /optimiser_off_join_keys_here, and the plain join with the join
+// hash off (the rows are stored by the hash join then). Expected rows from
+// SQLite.
+
+create table ${testName2}_b (id integer not null, g integer not null, w integer) partition by (g);
+success
+create index ${testName2}_b_Ix on ${testName2}_b (id);
+affected: 0
+create table ${testName2}_a (k integer not null, x integer) partition by (k);
+success
+create index ${testName2}_a_Ix on ${testName2}_a (x);
+affected: 0
+load ${testName2}_b "../DATA/KeysHere/b.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_a "../DATA/KeysHere/a.tbl" <field_delimiter> = "|";
+success
+
+select count(*), sum(b.w), sum(a.k) from ${testName2}_a a, ${testName2}_b b where a.x = b.id;
+rows: (48000, 2426316, 696024000)
+
+select b.g, count(*), sum(b.w) from ${testName2}_a a, ${testName2}_b b where a.x = b.id group by b.g order by b.g;
+ordered rows: (0, 3426, 171660)
+              (1, 3426, 171678)
+              (2, 3432, 171426)
+              (3, 6858, 346950)
+              (4, 6852, 345846)
+              (5, 6858, 346548)
+              (6, 6864, 346392)
+              (7, 3426, 174918)
+              (8, 3426, 175254)
+              (9, 3432, 175644)
+
+/optimiser_off_join_keys_here
+select count(*), sum(b.w), sum(a.k) from ${testName2}_a a, ${testName2}_b b where a.x = b.id;
+rows: (48000, 2426316, 696024000)
+
+/optimiser_off_join_keys_here
+select b.g, count(*), sum(b.w) from ${testName2}_a a, ${testName2}_b b where a.x = b.id group by b.g order by b.g;
+ordered rows: (0, 3426, 171660)
+              (1, 3426, 171678)
+              (2, 3432, 171426)
+              (3, 6858, 346950)
+              (4, 6852, 345846)
+              (5, 6858, 346548)
+              (6, 6864, 346392)
+              (7, 3426, 174918)
+              (8, 3426, 175254)
+              (9, 3432, 175644)
+
+/optimiser_off_join_hash
+select count(*), sum(b.w), sum(a.k) from ${testName2}_a a, ${testName2}_b b where a.x = b.id;
+rows: (48000, 2426316, 696024000)
+
+/optimiser_off_join_hash
+select b.g, count(*), sum(b.w) from ${testName2}_a a, ${testName2}_b b where a.x = b.id group by b.g order by b.g;
+ordered rows: (0, 3426, 171660)
+              (1, 3426, 171678)
+              (2, 3432, 171426)
+              (3, 6858, 346950)
+              (4, 6852, 345846)
+              (5, 6858, 346548)
+              (6, 6864, 346392)
+              (7, 3426, 174918)
+              (8, 3426, 175254)
+              (9, 3432, 175644)
+
+drop table ${testName2}_a;
+success
+drop table ${testName2}_b;
+success

@@ -337,6 +337,14 @@ namespace
     return AL_NONE;
   }
 
+  // the groups of the statement must reach the origin (the HAVING over the
+  // groups there, Steps_SqlCompiler.cpp); /optimiser_off_gbyagg_keep_origin:
+  // as before, such a GROUP BY keeps all its merges
+  bool bKeepOrigin(void)
+  {
+    return AM::JOB::bHasTag("<gbyagg_keep_origin>"_Stz);
+  }
+
   // the op after i_Main, or C_UNKNOWN
   i8 iNextOp(Card_Deck* p_deck, i8 i_Main)
   {
@@ -569,6 +577,13 @@ bool Card_Deck::bLocalise_gbyAgg(CardIter* pCI)
         if (p_origin->pSub_level()->pSymbol()->Y_bHas(P_OrderKept))
           break;
 
+        // The groups must reach the origin (HAVING over the groups, job tag
+        // <gbyagg_keep_origin>): the plan stays. Without the merge of the
+        // nodes the origin took the groups of every partition one by one and
+        // was slower than both merges together (TPC-H Q11, measured).
+        if (bKeepOrigin())
+          break;
+
         // drop the merges
         vRemoveChild(p_origin);
         delete p_origin;
@@ -664,6 +679,14 @@ namespace
           pTable = Card_Table::pAccess_Table(p_table->pSub_tableNm()->szFacet(SF_TBL_NM));
       }
       i8 nDistinct = pTable ? STORE::nColumnDistinct(pTable, pSym->iTo_ordinal(SF_TBL_COL) - 1) : -1;
+      // Groups that stay at the origin (bKeepOrigin) and whose key is the
+      // partition column of its table: the rows of a key are in one partition
+      // already (the table was joined where its rows are), so the hash cast
+      // would move every row to where it is. TPC-H Q11 groups partsupp by
+      // ps_partkey; its plan is left as it was.
+      if (bKeepOrigin() && pTable && pTable->pStreamDef() &&
+          pTable->pStreamDef()->pGetColumn(pSym->iTo_ordinal(SF_TBL_COL) - 1)->bIsPtnKey())
+        continue;
       // (job tag /repart_gbyagg_any: any number, for tests on small tables)
       if (nDistinct < 64 * AM::PTNMAP::nPtnsInGrid() && ! AM::JOB::bHasTag("<repart_gbyagg_any>"_Stz))
         continue;
@@ -746,6 +769,18 @@ bool Card_Deck::bRepartition_gbyAgg(CardIter* pCI)
     }
     if (bTrace) vTrace("repart_gbyagg: GROUP BY %lld: hash cast on key %lld\n"_Stz, i_Main, i_Key + 1);
 
+    // The groups must reach the origin (job tag <gbyagg_keep_origin>, see
+    // bLocalise_gbyAgg): the origin level stays and reads the final groups of
+    // the partitions. TPC-H Q15 at SF100: each node merged 9 million rows of
+    // the partitions into a million groups in one thread, a second of 1.7.
+    if (bKeepOrigin()) {
+      vRemoveChild(p_node);
+      delete p_node;
+      p_OP->pSub_level()->pSymbol()->Y_vSet(P_Repart, i_Key + 1);
+      bChanged = true;
+      break;
+    }
+
     vRemoveChild(p_origin);
     delete p_origin;
     vRemoveChild(p_node);
@@ -764,6 +799,134 @@ bool Card_Deck::bRepartition_gbyAgg(CardIter* pCI)
       p_next->pSub_level()->pSymbol()->Y_vSet(P_Level, AL_PARTITION);
     }
     return true;   // one at a time: bLocalise_gbyAgg then looks on behind it (XF.cpp)
+  }
+  return bChanged;
+}
+
+/*----------------------------------------------------------------------------*/
+/* A GROUP BY at the origin straight behind final groups of the partitions:   */
+/* each partition groups its rows first, the nodes and the origin merge.      */
+/*----------------------------------------------------------------------------*/
+// A COUNT(DISTINCT x) GROUP BY g is planned as a GROUP BY g, x and behind it
+// a GROUP BY g with COUNT(x) at the origin. When the groups of g, x are final
+// in the partitions (the stream is partitioned on x, bLocalise_gbyAgg, or hash
+// cast on a key, bRepartition_gbyAgg), every row of them is in one partition
+// only, so the GROUP BY g can count in the partitions and the nodes and the
+// origin add the counts up, as for any GROUP BY. TPC-H Q16 at SF100: the
+// origin grouped 11.9 million rows in one thread, 1.1 s of 2.0.
+// Only COUNT, SUM, MIN and MAX of a column (each the column of its own place),
+// keys that are columns in the same places, not when the groups must reach
+// the origin (bKeepOrigin) or the ORDER BY relies on the order of the GROUP BY.
+// Job tag /optimiser_off_split_origin_gbyagg leaves it.
+namespace
+{
+  // the emitted columns of p_OP fit (see above): keys in place, one aggregate
+  // of the column in its own place each
+  bool bSplittable(Card_OP* p_OP)
+  {
+    Card_Emit* p_emit = p_OP->pSub_emit();
+    Card_Key*  p_key  = p_OP->pSub_key();
+    if (! p_emit || ! p_key || 0 == p_key->nChildCards())
+      return false;
+    i8 nAgg = 0;
+    for (i8 i = 0; i < p_emit->nChildCards(); i++) {
+      ColShape x;
+      if (! bShapeOf(p_emit->pGetChild(i), x))
+        return false;
+      if (0 == x.nAggFn) {
+        if (1 != x.nKeyCol || x.nExpCol || x.nOther)
+          return false;
+        continue;
+      }
+      if (1 != x.nAggFn || 1 != x.nExpCol || x.iExpCol != i + 1 || x.nKeyCol || x.nOther)
+        return false;
+      if (! x.szAggFn->bSame("COUNT"_Stz) && ! x.szAggFn->bSame("SUM"_Stz) &&
+          ! x.szAggFn->bSame("MIN"_Stz) && ! x.szAggFn->bSame("MAX"_Stz))
+        return false;
+      nAgg++;
+    }
+    // each key is the column in the place the GROUP BY emits that key at
+    for (i8 j = 0; j < p_key->nChildCards(); j++) {
+      Card* p_child = p_key->pGetChild(j);
+      if (CK_EXPR != p_child->eCard())
+        return false;
+      ColShape x;
+      if (! bShapeOf(p_child, x) || 1 != x.nExpCol || x.nAggFn || x.nKeyCol || x.nOther)
+        return false;
+      i8 i_Emit = x.iExpCol - 1;
+      if (i_Emit < 0 || i_Emit >= p_emit->nChildCards())
+        return false;
+      ColShape y;
+      if (! bShapeOf(p_emit->pGetChild(i_Emit), y) || 1 != y.nKeyCol || y.nAggFn)
+        return false;
+    }
+    return nAgg > 0;
+  }
+
+  // the merge of p_OP's groups at e_Level: COUNT added up, SUM, MIN, MAX as they are
+  Card_OP* pMergeOf(Card_OP* p_OP, eAL e_Level)
+  {
+    Card_OP* p_merge = (Card_OP*) p_OP->pDupCardRecursive();
+    p_merge->pSub_level()->pSymbol()->Y_vSet(P_Level, e_Level);
+    Card_Emit* p_emit = p_merge->pSub_emit();
+    for (i8 i = 0; i < p_emit->nChildCards(); i++) {
+      Card_Expr* p_expr = _pCard_Expr(p_emit->pGetChild(i));
+      for (i8 k = 0; k < p_expr->nChildCards(); k++) {
+        Symbol* pSym = p_expr->pGetChild(k)->pSymbol();
+        if (pSym->bHasFacet(SF_AGG_FN) && pSym->szFacet(SF_AGG_FN)->bSame("COUNT"_Stz))
+          { pSym->aFacet(SF_AGG_FN)->m_sFacet = "SUM"_Stz; pSym->vChanged(true); }
+      }
+    }
+    return p_merge;
+  }
+}
+
+bool Card_Deck::bSplitOrigin_gbyAgg(CardIter* pCI)
+{
+  _precondition_(_ADDRESS_,_MAGIC_,CN_CARD,_FOOTER_);
+  UNUSED(pCI);
+
+  bool bTrace = AM::JOB::bHasTag(C_OPTIMISER_TRACE);
+
+  if (AM::PTNMAP::nPtnsInGrid() <= 1 || bKeepOrigin())
+    return false;
+
+  bool bChanged = false;
+  for (i8 i_Main = 0; i_Main < nChildCards(); i_Main++) {
+    Card* p_main = pGetChild(i_Main);
+    if (! p_main->bIsOp() || CK_o_GBYAGG != p_main->eCard() || AL_PARTITION != eLevelOf(p_main))
+      continue;
+    Card_OP* p_part = (Card_OP*) p_main;
+
+    // straight behind it a GROUP BY at the origin that is not its merge, and
+    // something behind that
+    i8 i_next  = iNextOp(this, i_Main);
+    i8 i_after = C_UNKNOWN == i_next ? C_UNKNOWN : iNextOp(this, i_next);
+    if (C_UNKNOWN == i_after)
+      continue;
+    Card_OP* p_next = (Card_OP*) pGetChild(i_next);
+    if (CK_o_GBYAGG != p_next->eCard() || AL_ORIGIN != eLevelOf(p_next) ||
+        bMergesGroupsOf(p_next, p_part))
+      continue;
+    if (p_next->pSub_level()->pSymbol()->Y_bHas(P_OrderKept) || ! bSplittable(p_next)) {
+      if (bTrace) vTrace("split_origin_gbyagg: GROUP BY %lld: its columns do not split\n"_Stz, i_next);
+      continue;
+    }
+
+    Card_OP* p_node   = pMergeOf(p_next, AL_NODE);
+    Card_OP* p_origin = pMergeOf(p_next, AL_ORIGIN);
+    if (! bMergesGroupsOf(p_node, p_next) || ! bMergesGroupsOf(p_origin, p_next)) {
+      delete p_node;
+      delete p_origin;
+      if (bTrace) vTrace("split_origin_gbyagg: GROUP BY %lld: no merge made\n"_Stz, i_next);
+      continue;
+    }
+    if (bTrace) vTrace("split_origin_gbyagg: GROUP BY %lld: in the partitions, merged on the nodes and the origin\n"_Stz, i_next);
+    p_next->pSub_level()->pSymbol()->Y_vSet(P_Level, AL_PARTITION);
+    Card* p_after = pGetChild(i_after);
+    vInsertChildBefore(p_node, p_after);
+    vInsertChildBefore(p_origin, p_after);
+    bChanged = true;
   }
   return bChanged;
 }

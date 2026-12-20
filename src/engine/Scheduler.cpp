@@ -73,6 +73,7 @@ void Scheduler::vTaskSelf_LoopTransition(Task* pSelfTask, Thread* pThread)
   // remove task from the executing set
   
   Schedule* pSchedule = AM::pSchedule();
+  __sync_fetch_and_add(&Schedule::gaiTrans[(int)pSelfTask->eTransition() & 7], 1);
   pSchedule->vRemoveExecutingSet(pSelfTask);
   RASSERT(QK_NONE == pSelfTask->eQueue());
   
