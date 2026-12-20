@@ -1,16 +1,40 @@
 {
   "engine": "DuckDB 2.0.1",
   "numeric_tolerance": "0.01",
-  "load_seconds": 3.1,
+  "load_seconds": 4.0,
   "load_by_table_s": {
-    "region": 0.004,
+    "region": 0.005,
     "nation": 0.002,
-    "supplier": 0.019,
-    "customer": 0.093,
-    "part": 0.106,
-    "partsupp": 0.199,
-    "orders": 0.464,
-    "lineitem": 2.234
+    "supplier": 0.024,
+    "customer": 0.121,
+    "part": 0.131,
+    "partsupp": 0.251,
+    "orders": 0.591,
+    "lineitem": 2.84
+  },
+  "times_ms": {
+    "01": 92.0,
+    "02": 8.6,
+    "03": 25.0,
+    "04": 19.8,
+    "05": 24.5,
+    "06": 10.8,
+    "07": 24.3,
+    "08": 22.1,
+    "09": 77.7,
+    "10": 69.5,
+    "11": 7.7,
+    "12": 27.9,
+    "13": 70.3,
+    "14": 16.0,
+    "15": 14.6,
+    "16": 31.4,
+    "17": 23.5,
+    "18": 75.1,
+    "19": 42.7,
+    "20": 22.9,
+    "21": 56.8,
+    "22": 26.6
   },
   "queries": "tests/tpch_sf1_correctness/queries (TPC-H validation parameters)"
 }
