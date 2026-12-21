@@ -147,8 +147,8 @@ repart_gbyagg (a GROUP BY whose stream is not partitioned on its keys is hash ca
 integer key and grouped there, without the node and origin merges; see
 doc/design/repart-gbyagg.md) and broadcast_keyed (on more than one node a broadcast to a stage
 that starts with a join by one integer key hands each row to the partition that holds the
-key, not to every partition; see doc/design/ptn-directory.md) and join_probe_keyed (the join
-order counts such a join as one lookup a node, not one a partition) and broadcast_keyed_local
+key, not to every partition; see doc/design/ptn-directory.md) and join_cost_move (the cost of a join order on more than one node: what is moved, the
+lookups and the rows read, doc/design/join-order-cost-cluster.md) and broadcast_keyed_local
 (such a broadcast through an index that is declared unique, as `IxO_ORDERKEY` of orders in
 schema.sql, or with the job tag `/broadcast_keyed_unique`, sends another node only the rows
 whose key is not on the sending node; a unique index on other columns than the partition

@@ -209,10 +209,13 @@ def costs_of(stmt, tags, timeout):
     time.sleep(1)
     out = {}
     for l in new_log_lines(n0, 'joCost '):
-        m = re.search(r'joCost (\d+) rows (\S+) network (\d+) explodes (\d+) : (.*)$', l)
+        m = re.search(r'joCost (\d+) rows (\S+) network (\d+) explodes (\d+) : ([^|]*)(.*)$', l)
         if m:
             out[int(m.group(1))] = {'pick': int(m.group(1)), 'rows': float(m.group(2)), 'network': int(m.group(3)),
-                                    'explodes': int(m.group(4)), 'order': m.group(5).strip()}
+                                    'explodes': int(m.group(4)), 'order': m.group(5).strip(),
+                                    # (the steps of the cost on more than one node: table, how the rows get
+                                    # there, rows in, moved, lookups, rows read, rows out)
+                                    'steps': m.group(6).strip(' |')}
     return sorted(out.values(), key=lambda x: (x['explodes'], x['rows'], x['network']))
 
 
@@ -269,7 +272,7 @@ def run(q, cfgs, ref, order_by, timeout, out_dir, plan_lines=None):
             heads.setdefault(x['order'].split(' > ')[0], x)
         p['costs'][label]['cheapest_by_first_table'] = list(heads.values())
         open(os.path.join(out_dir, 'probe_q%s_costs_%s.txt' % (q, re.sub(r'\W+', '_', label))), 'w').write(
-            ''.join('%d\t%.4e\t%d\t%d\t%s\n' % (x['pick'], x['rows'], x['network'], x['explodes'], x['order']) for x in cs))
+            ''.join('%d\t%.4e\t%d\t%d\t%s\t%s\n' % (x['pick'], x['rows'], x['network'], x['explodes'], x['order'], x.get('steps', '')) for x in cs))
         print('probe Q%s %s: %d orders, cheapest %s' % (q, label, len(cs), cs[0]['order'] if cs else '-'), flush=True)
         save()
         if not se.alive():

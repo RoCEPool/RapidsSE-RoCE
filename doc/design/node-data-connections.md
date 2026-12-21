@@ -93,8 +93,7 @@ waiting for the lock of a socket (`Lock::vGrabWrite` in `Parcel::vSendParcelViaS
 `sendto`: three partitions shared a connection. The default is therefore one connection a
 partition of a node; that number (24 here) has not been measured.
 
-Q21 in this table runs the join order that the switch join_probe_keyed gives it, which is
-slower than the order without the switch (1221 ms with 8 connections): with the join by key
-counted once a node the order joins orders before NOT EXISTS (lineitem), which is checked in
-the partition the rows are in, and sends 15 million rows to orders and 7 million back where
-the other order sends 1.3 million. Open.
+Q21 in this table ran a join order that counted the join by key once a node and nothing
+else of what is sent; it is slower than the order before (1221 ms with 8 connections). The
+cost of a join order on more than one node was rewritten after this run:
+doc/design/join-order-cost-cluster.md.

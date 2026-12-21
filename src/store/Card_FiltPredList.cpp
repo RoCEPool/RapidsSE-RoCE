@@ -16,6 +16,8 @@
 #include "AM.hpp"
 
 #include "CardIter.hpp"
+#include "Card_StreamPer.hpp"
+#include <string.h>
 
 /*----------------------------------------------------------------------------*/
 /*-- LifeCycle ---------------------------------------------------------------*/
@@ -67,6 +69,21 @@ Card_FiltPredList::~Card_FiltPredList(void) noexcept(false)
 // before. Job tag /optimiser_off_filter_sel: 0.3 for each comparison.
 namespace STORE { i8 nColumnDistinct(Table* pTable, i8 iCol); }
 
+static const d8 C_LIKE_COEFF = 0.10;
+
+static bool bIsLike(Card* p_card)
+{
+  Symbol* pY = p_card->pSymbol();
+  if (! pY)
+    return false;
+  for (i8 i = 0; i < pY->nFacets(); i++) {
+    Stz* sz = pY->szFacet(i);
+    if (sz && 0 == strncmp((char*) sz, "match", 5))
+      return true;
+  }
+  return false;
+}
+
 static d8 dConjSel(Card_RlnConj* p_rlnConj, Table* pTable, char cTblSyn)
 {
   if (! pTable)
@@ -92,6 +109,14 @@ static d8 dConjSel(Card_RlnConj* p_rlnConj, Table* pTable, char cTblSyn)
     d8 dSel = (d8) (nKids - 2) / (d8) nDistinct;
     return dSel > 1.0 ? 1.0 : dSel;
   }
+  // LIKE (matchStart, matchMiddle, matchEnd, ...): a pattern keeps fewer rows
+  // than a comparison of numbers. With the cost of more than one node
+  // (Card_StreamPer::bClusterCost) a tenth, as other optimisers assume without
+  // statistics of the strings; p_name like '%green%' of TPC-H Q9 keeps 5.4%,
+  // and counted as 30% the order that reads all of partsupp before part cost
+  // the same as the order that starts from part.
+  if (bIsLike(p_rlnConj) && Card_StreamPer::bClusterCost())
+    return C_LIKE_COEFF;
   if (p_rlnConj->nChildCards() != 2)
     return C_FILTER_COEFF;
   bool bEq = szOp && szOp->bSame("=="_Stz);
@@ -114,6 +139,63 @@ static d8 dConjSel(Card_RlnConj* p_rlnConj, Table* pTable, char cTblSyn)
   return bEq ? 1.0 / (d8) nDistinct : 1.0 - 1.0 / (d8) nDistinct;
 }
 
+// A bound of a range: column < literal (or <=, >, >=) with a whole number or
+// a date 'YYYY-MM-DD' as the literal. Returns 0 (none), -1 (the column is at
+// most the value) or 1 (at least); the column's ordinal and the value, a date
+// as its day number.
+static i8 iRangeBound(Card* p_card, char cTblSyn, i8& riOrdinal, d8& rdValue)
+{
+  if (! p_card->bIsCard(CK_RLNCONJ))
+    return 0;
+  Card_RlnConj* p_rlnConj = _pCard_RlnConj(p_card);
+  // (two terms, or three when the literal is a date: column, DATE, 'YYYY-MM-DD')
+  i8 nKids = p_rlnConj->nChildCards();
+  if (p_rlnConj->bIsJoinConj() || nKids < 2 || nKids > 3)
+    return 0;
+  Stz* szOp = p_rlnConj->szFacet(SF_RLN_OP);
+  if (! szOp)
+    return 0;
+  i8 iDir = (szOp->bSame("<"_Stz) || szOp->bSame("<="_Stz)) ? -1 : (szOp->bSame(">"_Stz) || szOp->bSame(">="_Stz)) ? 1 : 0;
+  if (! iDir)
+    return 0;
+  Symbol* pY_first = p_rlnConj->pGetChild(0)->pSymbol();
+  Symbol* pY_last = p_rlnConj->pGetChild(nKids - 1)->pSymbol();
+  Symbol* pY_col = nullptr;
+  Symbol* pY_lit = nullptr;
+  if (pY_first->bHasFacet(SF_TBL_COL) && pY_first->cTblSyn() == cTblSyn) {
+    pY_col = pY_first; pY_lit = pY_last;
+  }
+  else if (pY_last->bHasFacet(SF_TBL_COL) && pY_last->cTblSyn() == cTblSyn) {
+    pY_col = pY_last; pY_lit = pY_first; iDir = -iDir;      // literal < column: the column is at least the value
+  }
+  if (! pY_col || pY_lit->bHasFacet(SF_TBL_COL) || pY_lit->bHasFacet(SF_EXP_COL))
+    return 0;
+  if (pY_lit->bHasFacet(SF_INT_LIT))
+    rdValue = (d8) pY_lit->iTo_integer(SF_INT_LIT);
+  else {
+    // a date: DATE 'YYYY-MM-DD', in whichever facet of the literal the text is
+    int iY = 0, iM = 0, iD = 0;
+    bool bDate = false;
+    for (i8 i = 0; i < pY_lit->nFacets() && ! bDate; i++) {
+      Stz* sz = pY_lit->szFacet(i);
+      const char* az = sz ? (const char*) sz : "";
+      while (*az && (*az < '0' || *az > '9'))
+        az++;
+      bDate = 3 == sscanf(az, "%4d-%2d-%2d", &iY, &iM, &iD) && iY > 0 && iM >= 1 && iM <= 12 && iD >= 1 && iD <= 31;
+    }
+    if (! bDate)
+      return 0;
+    // (days from civil: the number of the day, proleptic Gregorian)
+    iY -= iM <= 2;
+    i8 iEra = (iY >= 0 ? iY : iY - 399) / 400;
+    i8 iYoe = iY - iEra * 400;
+    i8 iDoy = (153 * (iM + (iM > 2 ? -3 : 9)) + 2) / 5 + iD - 1;
+    rdValue = (d8) (iEra * 146097 + iYoe * 365 + iYoe / 4 - iYoe / 100 + iDoy);
+  }
+  riOrdinal = pY_col->iTo_ordinal(SF_TBL_COL);
+  return iDir;
+}
+
 static d8 dPredSel(Card* p_card, Table* pTable, char cTblSyn)
 {
   if (p_card->bIsCard(CK_RLNCONJ)) {
@@ -122,15 +204,53 @@ static d8 dPredSel(Card* p_card, Table* pTable, char cTblSyn)
   }
   bool bOr = p_card->bIsCard(CK_ORCONJ), bNot = p_card->bIsCard(CK_NOTCONJ);
   if (! bOr && ! bNot && ! p_card->bIsCard(CK_ANDCONJ) && ! p_card->bIsCard(CK_PREDICATE))
-    return C_FILTER_COEFF;
+    return bIsLike(p_card) && Card_StreamPer::bClusterCost() ? C_LIKE_COEFF : C_FILTER_COEFF;
   d8 dSel = bOr ? 0.0 : 1.0;
+  // A column between two literals (both bounds under one AND), with the cost of
+  // more than one node: the values between them over the distinct values of the
+  // column, as if those were next to each other, which days are (TPC-H Q14's
+  // month of l_shipdate keeps 1.2% of lineitem: 30 of 2526 days; two bounds
+  // counted as 0.3 each kept 9%, and the order that starts from part and scans
+  // lineitem whole looked cheaper than the month read through the index).
+  struct { i8 iOrdinal; d8 dLow, dHigh; bool bLow, bHigh; } axRange[8];
+  i8 nRanges = 0;
+  bool bRanges = ! bOr && ! bNot && pTable && Card_StreamPer::bClusterCost();
   Kid xKid(p_card);
   while (xKid.bEach()) {
+    i8 iOrdinal = 0;
+    d8 dValue = 0.0;
+    i8 iDir = bRanges ? iRangeBound(xKid.pChild(), cTblSyn, iOrdinal, dValue) : 0;
+    if (iDir) {
+      i8 k = 0;
+      while (k < nRanges && axRange[k].iOrdinal != iOrdinal)
+        k++;
+      if (k < 8) {
+        if (k == nRanges)
+          axRange[nRanges++] = { iOrdinal, 0.0, 0.0, false, false };
+        if (iDir > 0 && ! axRange[k].bLow) {
+          axRange[k].bLow = true; axRange[k].dLow = dValue;
+          continue;
+        }
+        if (iDir < 0 && ! axRange[k].bHigh) {
+          axRange[k].bHigh = true; axRange[k].dHigh = dValue;
+          continue;
+        }
+      }
+    }
     d8 d = dPredSel(xKid.pChild(), pTable, cTblSyn);
     if (bOr)
       dSel += d;
     else
       dSel *= d;
+  }
+  for (i8 k = 0; k < nRanges; k++) {
+    i8 nDistinct = (axRange[k].bLow && axRange[k].bHigh) ? nColumnDistinct(pTable, axRange[k].iOrdinal - 1) : 0;
+    if (nDistinct > 0 && axRange[k].dHigh >= axRange[k].dLow) {
+      d8 d = (axRange[k].dHigh - axRange[k].dLow + 1.0) / (d8) nDistinct;
+      dSel *= d > 1.0 ? 1.0 : (d < 1.0 / (d8) nDistinct ? 1.0 / (d8) nDistinct : d);
+    }
+    else
+      dSel *= (axRange[k].bLow ? C_FILTER_COEFF : 1.0) * (axRange[k].bHigh ? C_FILTER_COEFF : 1.0);
   }
   if (bNot)
     dSel = 1.0 - dSel;
