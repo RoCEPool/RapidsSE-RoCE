@@ -25,6 +25,7 @@ sys.path.insert(0, os.path.join(HERE, '..', 'scripts'))
 import common as c
 import run_rapidsse as se
 from ab_scale import stage_times, run_with_stages
+import probe
 
 try:
     ORDER_BY = json.load(open(os.path.join(c.QUERIES, 'order_by.json')))
@@ -174,6 +175,8 @@ def report(r, cfgs):
                 for l in x.get('join_filter_lines') or []:
                     md += ['    - %s' % l]
         md += ['']
+    for pr in r.get('probes') or []:
+        md += [probe.report(pr)]
     return '\n'.join(md) + '\n'
 
 
@@ -189,6 +192,9 @@ def main():
     ap.add_argument('--repeat', default='', help='e.g. 09:6: after the rest, each configuration runs the query '
                     'that many times more with /stageTimes, each run checked against DuckDB, with the rows of its '
                     'stages and the engine lines about join filters and hash joins (an intermittent wrong result)')
+    ap.add_argument('--probe', default='', help='e.g. 09: after the rest, why this query is slow: the cost of every '
+                    'join order, the cheapest order of each starting table run, the stages per partition, the '
+                    'processor time and the call stacks of the threads (probe.py)')
     ap.add_argument('--repeat-tags', default='/hash_join_trace', help='job tags of the repeated runs')
     ap.add_argument('--extra-tags', default='', help='job tags added to every configuration, e.g. /join_bloom_any')
     a = ap.parse_args()
@@ -317,6 +323,13 @@ def main():
         if not se.alive():
             r['died_on'] = q
             break
+    # the probe (--probe)
+    for q in [x.zfill(2) for x in a.probe.split(',') if x]:
+        if not se.alive():
+            break
+        r.setdefault('probes', []).append(probe.run(q, cfgs, ref, ORDER_BY.get(q), a.timeout, a.out,
+                                                 [x.get('plan') for x in r['queries'].get(q, {}).get('cfg', [])]))
+        save()
     # repeated runs (--repeat)
     for spec in [x for x in a.repeat.split(',') if x]:
         q, n = spec.split(':')

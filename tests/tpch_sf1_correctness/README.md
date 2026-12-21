@@ -147,7 +147,13 @@ repart_gbyagg (a GROUP BY whose stream is not partitioned on its keys is hash ca
 integer key and grouped there, without the node and origin merges; see
 doc/design/repart-gbyagg.md) and broadcast_keyed (on more than one node a broadcast to a stage
 that starts with a join by one integer key hands each row to the partition that holds the
-key, not to every partition; see doc/design/ptn-directory.md).
+key, not to every partition; see doc/design/ptn-directory.md) and join_probe_keyed (the join
+order counts such a join as one lookup a node, not one a partition).
+
+Two job tags show and force the join order: `/jo_costs` writes one line an order to the node
+log (`joCost <number> rows <estimate> network <cost> explodes <0|1> : <tables in order>`) for
+every connected order, and `/jo_pick = <number>` takes the order with that number.
+`aws/probe.py` (tag_ab.py `--probe <query>`) uses both.
 
     python3 tests/tpch_sf1_correctness/scripts/run_optimiser_equivalence.py
 

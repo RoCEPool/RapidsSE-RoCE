@@ -25,6 +25,8 @@
 #include "Card_COLUMN.hpp"
 #include "Card_Deck.hpp"
 
+namespace STORE { class Table; i8 iPtnDirectoryLocal(Table* pTable, i8 iIndexNo); }
+
 
 /*----------------------------------------------------------------------------*/
 /*-- LifeCycle ---------------------------------------------------------------*/
@@ -161,6 +163,26 @@ void Card_StreamPer::vEstStreamCost(CardIter* pCI,
   d8 dEstRowsRead = dEstRows(p_tableList, p_filtPredList, p_pipeline, p_joinPredList, bExplodesEst);
   if (bExplodesEst)
     nSumNetworkCost += C_EXPLOSION_PENALTY;
+
+  // Job tag /jo_costs: one line an order in the log, to see why an order was
+  // taken: its number (the one /jo_pick takes), the tables in the order of the
+  // joins, the rows the order is estimated to read and its network cost.
+  if (AM::JOB::bHasTag("<jo_costs>"_Stz)) {
+    char acOrder[1024];
+    size_t nUsed = 0;
+    acOrder[0] = 0;
+    Kid xOrder(this);
+    while (xOrder.bEach()) {
+      if (! xOrder.pChild()->bIsCard(CK_STREAMHEAD) && ! xOrder.pChild()->bIsCard(CK_STREAMJOIN))
+        continue;
+      Stz* szTable = p_tableList->szToTableNm(xOrder.pChild()->pSymbol()->cTblSyn());
+      int n = snprintf(acOrder + nUsed, sizeof(acOrder) - nUsed, "%s%s", nUsed ? " > " : "", szTable ? (char*) szTable : "?");
+      if (n > 0 && nUsed + (size_t) n < sizeof(acOrder))
+        nUsed += (size_t) n;
+    }
+    vTrace("joCost %lld rows %.4e network %lld explodes %lld : %s\n"_Stz, i_Permutation, dEstRowsRead, nSumNetworkCost,
+           (i8) bExplodesEst, (Stz*) acOrder);
+  }
 
   // record the sum network and unicast costs
   Card_CostNetwork* p_costNetwork = new Card_CostNetwork;
@@ -367,6 +389,7 @@ i8 Card_StreamPer::nJoinFanOut(Card_Deck* p_pipeline,
       return 1;
 
     i8 nFanOut = 0;
+    Card_Index* p_index_fan = nullptr;           // the index the fan-out is of
     Kid xIndexList(p_indexList);
     while (xIndexList.bEach(CK_INDEX)) {
       Card_Index* p_index = xIndexList.p_index();
@@ -379,8 +402,10 @@ i8 Card_StreamPer::nJoinFanOut(Card_Deck* p_pipeline,
           ! p_index->pSymbol()->Y_bHas(P_FanOut))
         continue;
       i8 n = p_index->pSymbol()->Y_iGet(P_FanOut);
-      if (! nFanOut || n < nFanOut)
+      if (! nFanOut || n < nFanOut) {
         nFanOut = n;
+        p_index_fan = p_index;
+      }
     }
     if (! nFanOut)
       return 1;
@@ -427,6 +452,29 @@ i8 Card_StreamPer::nJoinFanOut(Card_Deck* p_pipeline,
           nFanOut = 2;
         if (pnProbePtns)
           *pnProbePtns = nPtns;
+
+        // On more than one node a join by one integer key whose rows are each
+        // in one partition is not looked up in every partition: every node
+        // hands the row to the partition that holds the key (IndexTree.cpp,
+        // bExtern_BroadcastKeyed). It is looked up once a node. Counting it
+        // in all partitions made the order of TPC-H Q9 start from a scan of
+        // orders with 24 partitions a node: the join with orders by
+        // o_orderkey, last in the order that starts from part, counted 48
+        // lookups for each of its 33 million rows at SF100. The directory of
+        // this node's partitions stands for those of the others. Job tag
+        // /optimiser_off_join_probe_keyed: every partition is counted.
+        i8 nNodes = AM::PTNMAP::nKnownNodes();
+        if (pnProbePtns && nNodes > 1 && dSeen <= 1.0 && p_index_fan && p_table_join &&
+            p_table_join->pSub_tableNm() &&
+            ! AM::JOB::bHasTag("<optimiser_off_join_probe_keyed>"_Stz) &&
+            ! AM::JOB::bHasTag("<optimiser_off_broadcast_keyed>"_Stz) &&
+            ! AM::JOB::bHasTag("<optimiser_off_all>"_Stz)) {
+          Index* pIndex = p_index_fan->pGetIndex(p_table_join->pSub_tableNm());
+          Table* pTable = Card_Table::pAccess_Table(p_table_join->pSub_tableNm()->szFacet(SF_TBL_NM));
+          if (pIndex && pTable && pIndex->pIndexDef()->eKeyKind() == KE_INT && pIndex->pIndexDef()->nColumns() == 1 &&
+              STORE::iPtnDirectoryLocal(pTable, pIndex->iIndexNo()) >= 0)
+            *pnProbePtns = nNodes;
+        }
       }
     }
     return nFanOut;
