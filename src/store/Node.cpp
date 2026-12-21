@@ -495,7 +495,8 @@ bool STORE::bNodeCompare(void* aNodeInsert, void* aNodeCursor, bool& bMatch)
 // stage of partition streams goes through the data connection of its
 // partition (Parcel::vSendParcelViaSocket), so what one partition sends
 // still arrives in the order it was sent. Everything else stays on the first
-// connection. Environment SE_DATA_SOCKETS: how many (default 8, 0: none).
+// connection. Environment SE_DATA_SOCKETS: how many (default one a partition of
+// a node, at most 32; 0: none).
 #include "Socket.hpp"
 #include <mutex>
 #include <deque>
@@ -542,13 +543,25 @@ namespace {
 
 i8 STORE::DATACONN::nWanted(void)
 {
-  static i8 n = -1;
-  if (n < 0) {
-    const char* az = getenv("SE_DATA_SOCKETS");
-    i8 v = az ? atoll(az) : 8;
-    n = v < 0 ? 0 : (v > C_MAX_CONNS ? C_MAX_CONNS : v);
-  }
-  return n;
+  // SE_DATA_SOCKETS when it is set (0: none). Else one a partition of a node:
+  // every partition thread then has a connection of its own to each node and
+  // waits for no other at the socket. (TPC-H Q9 at SF100 on two machines of
+  // 24 partitions, 2026-12-21: 5.63 s with none, 3.79 s with 8, 3.22 s with
+  // 16; with 8 the stacks showed 13 to 18 threads of a machine waiting for
+  // the lock of a socket and 4 sending.) The number is fixed once it is known:
+  // the connection of a partition must not change while a query runs.
+  static std::atomic<i8> gn{-1};
+  i8 n = gn;
+  if (n >= 0)
+    return n;
+  const char* az = getenv("SE_DATA_SOCKETS");
+  i8 v = az && *az ? atoll(az) : AM::PTNMAP::nPtnsPerNode();
+  if (! (az && *az) && v <= 0)
+    return 0;                       // the partitions are not known yet: asked again later
+  n = v < 0 ? 0 : (v > C_MAX_CONNS ? C_MAX_CONNS : v);
+  i8 iNone = -1;
+  gn.compare_exchange_strong(iNone, n);
+  return gn;
 }
 
 bool STORE::DATACONN::bWanted(Node* pNode)

@@ -155,7 +155,7 @@ whose key is not on the sending node; a unique index on other columns than the p
 columns is declared, not enforced).
 
 Between the nodes of a cluster every node opens `SE_DATA_SOCKETS` (environment of the node,
-default 8, 0: none) data connections to every other node next to the first connection; see
+default one a partition of a node, 0: none) data connections to every other node next to the first connection; see
 doc/design/node-data-connections.md. `scripts/cluster_data_conns_check.py` checks them on two
 nodes.
 

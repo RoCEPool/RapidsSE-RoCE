@@ -22,7 +22,8 @@ that send next to nothing (Q01, Q13, Q18) take as long as DuckDB.
 
 ## Data connections
 
-A node now opens `SE_DATA_SOCKETS` (environment, default 8, 0: none) more connections to
+A node now opens `SE_DATA_SOCKETS` (environment; default one a partition of a node, at most
+32; 0: none) more connections to
 every other node, after the first one (`connectSE_attemptConnectData` in `OP_connectSE.sen`,
 bookkeeping in `src/store/Node.cpp`, namespace `DATACONN`). The other node answers them as it
 answers the first: the answer demon reads the name of the node and starts a receiver demon,
@@ -75,7 +76,25 @@ Q9 34.3 MB before, 20.2 MB now; Q7 15.0 and 8.1; Q21 17.3 and 10.7; the rows are
 Job tag `/optimiser_off_broadcast_keyed_local`: every row is sent. Job tag
 `/broadcast_keyed_unique`: the statement says so for an index that is not declared unique.
 
-## Not measured yet
+## Measured on two machines
 
-The rate between two machines with the data connections (the measurements above are from
-before them), and how many connections are best.
+TPC-H SF100, 2 x r6a.12xlarge, 24 partitions each, 2026-12-21, best of three, rows as DuckDB's.
+Q9 with the join order that starts from part and the broadcast by key that sends a node only
+what it can need:
+
+| Data connections | Q9, ms | Q7, ms | Q21, ms | Q9: MB/s a machine sends, average while sending / fastest 200 ms |
+|---:|---:|---:|---:|---|
+| 0 (the first connection only) | 5629 | 1275 | 2848 | 265 / 470 |
+| 8 | 3789 | 1155 | 1544 | 688 / 1020 |
+| 16 | 3216 | 977 | 1793 | 690 / 1780 |
+
+With 8 connections the call stacks at 60% of Q9 showed, on each machine, 13 to 18 threads
+waiting for the lock of a socket (`Lock::vGrabWrite` in `Parcel::vSendParcelViaSocket`) and 4 in
+`sendto`: three partitions shared a connection. The default is therefore one connection a
+partition of a node; that number (24 here) has not been measured.
+
+Q21 in this table runs the join order that the switch join_probe_keyed gives it, which is
+slower than the order without the switch (1221 ms with 8 connections): with the join by key
+counted once a node the order joins orders before NOT EXISTS (lineitem), which is checked in
+the partition the rows are in, and sends 15 million rows to orders and 7 million back where
+the other order sends 1.3 million. Open.
