@@ -203,7 +203,7 @@ def order_of_plan(lines):
     o = []
     for l in lines or []:
         m = re.search(r'\b(IndexScan|Scan|IndexJoin|HashJoin|KeyExists|KeyNotExists)\s+(\w+)', l)
-        if m and not l.lstrip().startswith('//'):
+        if m:
             o.append(m.group(2))
     return ' > '.join(o)
 
@@ -226,6 +226,21 @@ def run(q, cfgs, ref, order_by, timeout, out_dir, plan_lines=None):
             return 'equal' if ok else msg
         except Exception as e:
             return 'not compared: %s' % e
+
+    # 0. the plan of each configuration, from the optimiser trace of one more run (the lines of
+    # the stages, scans, joins and casts, kept as they are in probe_q<query>_plan_<config>.txt)
+    for label, tags in cfgs:
+        n0 = log_lines()
+        se.shell(tags + '/optimiser_trace\n' + stmt + ';', timeout)
+        time.sleep(1)
+        tr = [re.sub(r'^\[[^]]*\] ?', '', l) for l in new_log_lines(n0, 'stage [SR][0-9]+ |Scan |IndexJoin |HashJoin |KeyExists|KeyNotExists|[|] *next|Optimised pipeline')]
+        ends = [i for i, l in enumerate(tr) if 'Optimised pipeline' in l]
+        last = tr[ends[-1]:] if ends else tr
+        open(os.path.join(out_dir, 'probe_q%s_plan_%s.txt' % (q, re.sub(r'\W+', '_', label))), 'w').write('\n'.join(tr[-400:]) + '\n')
+        if order_of_plan(last):
+            p['taken'][label] = order_of_plan(last)
+        print('probe Q%s %s takes: %s' % (q, label, p['taken'].get(label, '?')), flush=True)
+        save()
 
     # 1. the costs of every order, in each configuration
     for label, tags in cfgs:

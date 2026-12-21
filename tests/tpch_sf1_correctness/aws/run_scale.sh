@@ -177,7 +177,7 @@ if [ -n "${BASE_REF:-}" ] && [ "${BASE_REF#tags:}" != "$BASE_REF" ]; then
   case "$SWITCHES" in *@*) TAG_QUERIES=${SWITCHES#*@}; SWITCHES=${SWITCHES%%@*};; esac
   phase tags "one load, the queries with $SWITCHES off and on, the changed plans timed"
   TPCH_SCALE=$SF TPCH_SE_PARTITIONS=$PARTS TPCH_SE_THREADS=$THREADS TPCH_SE_SIZE=$SE_SIZE TPCH_SE_LOAD_TIMEOUT=14400 \
-    python3 -u "$REPO_DIR/tests/tpch_sf1_correctness/aws/tag_ab.py" --switches "$SWITCHES" ${TAG_QUERIES:+--queries "$TAG_QUERIES"} ${TAG_REPEAT:+--repeat "$TAG_REPEAT"} ${TAG_PROBE:+--probe "$TAG_PROBE"} ${TAG_EXTRA:+--extra-tags "$TAG_EXTRA"} --data-dir "$DATA" \
+    python3 -u "$REPO_DIR/tests/tpch_sf1_correctness/aws/tag_ab.py" --switches "$SWITCHES" ${TAG_QUERIES:+--queries "$TAG_QUERIES"} ${TAG_REPEAT:+--repeat "$TAG_REPEAT"} ${TAG_PROBE:+--probe "$TAG_PROBE" --time-all} ${TAG_EXTRA:+--extra-tags "$TAG_EXTRA"} --data-dir "$DATA" \
       --out "$WORK/ab" --timeout "$QTIMEOUT" --matrix "$WORK/matrix.md" 2>&1 \
     | while IFS= read -r l; do echo "$l" >> "$WORK/ab.log"; status "$l"; done
   RC=${PIPESTATUS[0]}

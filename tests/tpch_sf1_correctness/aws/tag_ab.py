@@ -192,6 +192,7 @@ def main():
     ap.add_argument('--repeat', default='', help='e.g. 09:6: after the rest, each configuration runs the query '
                     'that many times more with /stageTimes, each run checked against DuckDB, with the rows of its '
                     'stages and the engine lines about join filters and hash joins (an intermittent wrong result)')
+    ap.add_argument('--time-all', action='store_true', help='time every query, also those whose plan is the same')
     ap.add_argument('--probe', default='', help='e.g. 09: after the rest, why this query is slow: the cost of every '
                     'join order, the cheapest order of each starting table run, the stages per partition, the '
                     'processor time and the call stacks of the threads (probe.py)')
@@ -286,7 +287,7 @@ def main():
         d['rows_first_kept'] = [r_[:30] if isinstance(r_, list) else r_ for r_ in rows_first]
         shapes = [plan_shape(x['plan']) for x in d['cfg']]
         # (no plan found for one of them: timed as if it differed, not dropped)
-        d['differs'] = None in shapes or any(s != shapes[0] for s in shapes[1:])
+        d['differs'] = a.time_all or None in shapes or any(s != shapes[0] for s in shapes[1:])
         print('Q%s: plan %s' % (q, 'differs' if d['differs'] else 'the same'), flush=True)
         save()
 
@@ -304,7 +305,7 @@ def main():
                 ms = se.engine_time(tags + stmt, a.timeout, ph)
                 if ms is not None:
                     runs[i].append(ms)
-                    d['cfg'][i].setdefault('phases_runs', []).append({k: round(v, 1) for k, v in ph.items() if k != 'runs'})
+                    d['cfg'][i].setdefault('phases_runs', []).append({k: round(v, 1) for k, v in ph.items() if isinstance(v, (int, float))})
         # once more each, for the rows: the same as the first run of the configuration?
         for i, (label, tags) in enumerate(cfgs):
             rc, text, dt = se.shell(tags + stmt + ';', a.timeout)
