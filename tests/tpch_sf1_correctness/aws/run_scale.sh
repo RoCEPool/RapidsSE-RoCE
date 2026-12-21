@@ -182,6 +182,18 @@ if [ -n "${BASE_REF:-}" ] && [ "${BASE_REF#tags:}" != "$BASE_REF" ]; then
     | while IFS= read -r l; do echo "$l" >> "$WORK/ab.log"; status "$l"; done
   RC=${PIPESTATUS[0]}
   done_ "tag_ab exit $RC"
+  # with a probe: the same queries with no data connections and with 16 (tag_ab ran with the
+  # default, 8), the bytes each machine sends sampled (aws/conn_sweep.py); one load a value
+  if [ -n "$TAG_PROBE" ]; then
+    phase conns "the queries with SE_DATA_SOCKETS ${CONN_VALUES:-0,16}: time and send rate"
+    TPCH_SCALE=$SF TPCH_SE_PARTITIONS=$PARTS TPCH_SE_THREADS=$THREADS TPCH_SE_SIZE=$SE_SIZE TPCH_SE_LOAD_TIMEOUT=14400 \
+      python3 -u "$REPO_DIR/tests/tpch_sf1_correctness/aws/conn_sweep.py" --values "${CONN_VALUES:-0,16}" ${TAG_QUERIES:+--queries "$TAG_QUERIES"} \
+        --data-dir "$DATA" --out "$WORK/ab" --timeout "$QTIMEOUT" 2>&1 \
+      | while IFS= read -r l; do echo "$l" >> "$WORK/ab.log"; status "$l"; done
+    RC2=${PIPESTATUS[0]}
+    [ -f "$WORK/ab/conn_sweep.md" ] && cat "$WORK/ab/conn_sweep.md" >> "$WORK/matrix.md"
+    done_ "conn_sweep exit $RC2"
+  fi
   echo "DONE rc=$RC" > "$WORK/result"
   status "DONE (tag_ab exit $RC)"
   exit 0

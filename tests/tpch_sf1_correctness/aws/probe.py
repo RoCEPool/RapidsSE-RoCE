@@ -35,6 +35,7 @@ SAMPLER = r'''
 import glob, os, sys, time
 dur, step = float(sys.argv[1]), float(sys.argv[2])
 pids = [int(p) for p in os.popen('pgrep -x rapidsse').read().split()]
+lo = len(sys.argv) > 3 and sys.argv[3] == 'lo'
 def read():
     d = {}
     for pid in pids:
@@ -44,14 +45,26 @@ def read():
             except Exception:
                 pass
     return d
-t0 = time.time(); a = read(); ta = t0; first = dict(a)
+def net():
+    # bytes received and sent by the interfaces that reach the other nodes (the loopback when
+    # the nodes are on one host)
+    rx = tx = 0
+    for l in open('/proc/net/dev'):
+        if ':' not in l:
+            continue
+        name, f = l.split(':')[0].strip(), l.split(':')[1].split()
+        if (name == 'lo') == lo:
+            rx += int(f[0]); tx += int(f[8])
+    return rx, tx
+t0 = time.time(); a = read(); ta = t0; first = dict(a); na = net()
 while time.time() - t0 < dur:
     time.sleep(step)
-    b = read(); tb = time.time()
+    b = read(); tb = time.time(); nb = net()
     ns = [b[k] - a.get(k, b[k]) for k in b]
     w = (tb - ta) * 1e9
-    print('S %.3f %.2f %d %d' % (tb, sum(ns) / w, sum(1 for x in ns if x > 0.9 * w), sum(1 for x in ns if x > 0.1 * w)), flush=True)
-    a, ta = b, tb
+    print('S %.3f %.2f %d %d %.1f %.1f' % (tb, sum(ns) / w, sum(1 for x in ns if x > 0.9 * w), sum(1 for x in ns if x > 0.1 * w),
+          (nb[0] - na[0]) / (tb - ta) / 1e6, (nb[1] - na[1]) / (tb - ta) / 1e6), flush=True)
+    a, ta, na = b, tb, nb
 tot = sorted(((a[k] - first.get(k, a[k])) / 1e9 for k in a), reverse=True)
 print('T %d %s' % (len(tot), ' '.join('%.2f' % x for x in tot[:40])), flush=True)
 '''
@@ -97,7 +110,7 @@ def start_on(i, script):
 def sampled_run(stmt, tags, timeout, seconds):
     """One run with every node's threads sampled: (wall s, per host: samples [(epoch, cores, threads busy
     > 90%, threads busy > 10%)], the processor seconds of the 40 busiest threads), the epoch of the start."""
-    ps = [start_on(i, "python3 - %g 0.2 <<'PROBE_EOF'\n%s\nPROBE_EOF\n" % (seconds, SAMPLER)) for i in hosts()]
+    ps = [start_on(i, "python3 - %g 0.2 %s <<'PROBE_EOF'\n%s\nPROBE_EOF\n" % (seconds, 'lo' if se.SAME_HOST else 'net', SAMPLER)) for i in hosts()]
     time.sleep(0.6)
     t0 = time.time()
     rc, text, dt = se.shell(tags + stmt + ';', timeout)
@@ -112,7 +125,12 @@ def sampled_run(stmt, tags, timeout, seconds):
         s = [tuple(float(x) for x in l.split()[1:]) for l in lines if l.startswith('S ')]
         s = [x for x in s if t0 - 0.3 <= x[0] <= t1 + 0.3]
         top = [float(x) for l in lines if l.startswith('T ') for x in l.split()[2:]]
-        out.append({'samples': [[round(x[0] - t0, 2), x[1], int(x[2]), int(x[3])] for x in s], 'top_thread_s': top})
+        smp = [[round(x[0] - t0, 2), x[1], int(x[2]), int(x[3])] + [round(v, 1) for v in x[4:6]] for x in s]
+        tx = [x[5] for x in smp if len(x) > 5]
+        out.append({'samples': smp, 'top_thread_s': top,
+                    # MB sent by this host over the run, and its fastest 200 ms (MB/s)
+                    'sent_mb': round(sum(tx) * 0.2, 1), 'sent_mb_s_peak': max(tx) if tx else None,
+                    'sent_mb_s_busy_avg': round(sum(v for v in tx if v > 20) / max(1, sum(1 for v in tx if v > 20)), 1) if tx else None})
     return round(t1 - t0, 2), out
 
 
@@ -122,7 +140,7 @@ def stack_snapshot(stmt, tags, timeout, at_seconds):
     the engine or the generated code)."""
     # (the client takes a varying half second to start: the wait begins when the node's threads
     # together use more than a core and a half, which is the query starting to run)
-    script = ("python3 - <<'PROBE_EOF'\n%s\nPROBE_EOF\nsleep %.2f; for p in $(pgrep -x rapidsse); do timeout 120 gdb -p $p -batch "
+    script = ("python3 - <<'PROBE_EOF'\n%s\nPROBE_EOF\nsleep %.2f; G=gdb; [ \"$(id -u)\" = 0 ] || G='sudo -n gdb'; for p in $(pgrep -x rapidsse); do timeout 120 $G -p $p -batch "
               "-ex 'set pagination off' -ex 'thread apply all bt 14' 2>/dev/null; done\n" % (WAIT_BUSY, at_seconds))
     ps = [start_on(i, script) for i in hosts()]
     rc, text, dt = se.shell(tags + stmt + ';', timeout)
@@ -353,6 +371,9 @@ def report(p):
         md += ['Processor time of every thread of the nodes, 200 ms samples (the client starts first; the engine works after it). '
                'Cores in use, threads busy more than 90% of the sample, threads busy more than 10%:', '']
         for i, h in enumerate(d['threads']['hosts']):
+            if h.get('sent_mb') is not None:
+                md += ['- host %d sent %.0f MB to the network; while it sent more than 20 MB/s: %s MB/s on average, %s MB/s in its fastest 200 ms'
+                       % (i + 1, h['sent_mb'], h.get('sent_mb_s_busy_avg'), h.get('sent_mb_s_peak'))]
             md += ['- host %d: ' % (i + 1) + ', '.join('%.1fs %.1f/%d/%d' % (s[0], s[1], s[2], s[3]) for s in h['samples']),
                    '  - the busiest threads over the sampling (processor seconds): ' + ' '.join('%.1f' % x for x in h['top_thread_s'][:20])]
         md.append('')
