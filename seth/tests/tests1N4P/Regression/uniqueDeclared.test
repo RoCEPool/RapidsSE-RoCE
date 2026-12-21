@@ -1,0 +1,51 @@
+/*----------------------------------------------------------------------------*/
+/* uniqueDeclared.test -- CREATE UNIQUE INDEX on columns that are not the     */
+/*                        partition columns: declared, not enforced           */
+/*----------------------------------------------------------------------------*/
+
+// b is partitioned by g; its index on id is created UNIQUE. The engine can
+// enforce a unique index only on the partition columns, and refused this one
+// (from SQL the word UNIQUE was lost before it got that far, and stayed on the
+// session for the statements after it). It is now kept as an index that is
+// declared unique and not enforced (Steps_Index.cpp, index.isValidUniqueIndex).
+// On more than one node a broadcast that goes by key through such an index
+// sends another node only the rows whose key is not on the sending node
+// (IndexTree.cpp, aExtern_BroadcastKeyedRemote); on the one node of this test
+// the queries must give the rows they gave. The data and the expected rows are
+// those of broadcastKeyed.test.
+
+create table ${testName2}_b (id integer not null, g integer not null, w integer) partition by (g);
+success
+create unique index ${testName2}_b_Ix on ${testName2}_b (id);
+affected: 0
+create table ${testName2}_a (k integer not null, x integer, s varchar(30), t varchar(4)) partition by (k);
+success
+// (an index after the unique one: not unique)
+create index ${testName2}_a_Ix on ${testName2}_a (x);
+affected: 0
+load ${testName2}_b "../DATA/BcKeyed/b.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_a "../DATA/BcKeyed/a.tbl" <field_delimiter> = "|";
+success
+
+select count(*), sum(b.w), sum(a.k), count(a.s) from ${testName2}_a a, ${testName2}_b b where a.x = b.id;
+rows: (2570, 124205, 7581202, 2336)
+
+/optimiser_off_ptn_directory
+select count(*), sum(b.w), sum(a.k), count(a.s) from ${testName2}_a a, ${testName2}_b b where a.x = b.id;
+rows: (2570, 124205, 7581202, 2336)
+
+/optimiser_off_ptn_directory
+/optimiser_off_broadcast_keyed_local
+select count(*), sum(b.w), sum(a.k), count(a.s) from ${testName2}_a a, ${testName2}_b b where a.x = b.id;
+rows: (2570, 124205, 7581202, 2336)
+
+// a.x has the same value in many rows: joined the other way, through the index
+// that is not unique
+select count(*), sum(a.k) from ${testName2}_b b, ${testName2}_a a where b.id = a.x and b.w < 20;
+rows: (488, 1441322)
+
+drop table ${testName2}_a;
+success
+drop table ${testName2}_b;
+success

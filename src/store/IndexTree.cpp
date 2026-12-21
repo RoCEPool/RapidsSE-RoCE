@@ -3771,11 +3771,7 @@ namespace {
     pK->iDir = STORE::iPtnDirectoryLocal(pTbl, pIdx->iIndexNo());
     if (pK->iDir < 0)
       return pK;
-    // (job tag /broadcast_keyed_unique: the statement says the key is in one row of the grid.
-    // The engine takes a unique index only on the partition columns of its table, and a
-    // table partitioned on the key is reached by a hash cast, not by a broadcast.)
-    pK->bUniqueRemote = (pIdx->pIndexDef()->bIsUnique() || AM::JOB::bHasTag("<broadcast_keyed_unique>"_Stz)) &&
-                        ! AM::JOB::bHasTag("<optimiser_off_broadcast_keyed_local>"_Stz) && ! AM::JOB::bHasTag("<optimiser_off_all>"_Stz);
+    pK->bUniqueRemote = pIdx->pIndexDef()->bDeclaredUnique();
     const i8 iThisNode = AM::NODE::iThisNodeId();
     for (i8 i_Stream = 0; i_Stream < pStage->nItems(); i_Stream++) {
       Stream* pStream = pStage->pGet(i_Stream);
@@ -3841,8 +3837,18 @@ extern "C" void* aExtern_BroadcastKeyedRemote(void* aStage, void* aOperand)
   if (BT_DATA != pPds->eBufferType())
     return nullptr;
   KeyedCast* pK = pKeyedCastOf(pStage);
-  if (! pK->bUsable || ! pK->bUniqueRemote)
+  if (! pK->bUsable)
     return nullptr;
+  // The index is declared unique (CREATE UNIQUE INDEX), or the statement says
+  // with the job tag /broadcast_keyed_unique that the key is in one row of the
+  // grid. (The tags are read here, in the thread of the stage that sends: what
+  // the stage needs may have been made by a receiver, which is another job.)
+  if (! pK->bUniqueRemote && ! AM::JOB::bHasTag("<broadcast_keyed_unique>"_Stz))
+    return nullptr;
+  if (AM::JOB::bHasTag("<optimiser_off_broadcast_keyed_local>"_Stz) || AM::JOB::bHasTag("<optimiser_off_all>"_Stz))
+    return nullptr;
+  if (! pK->bTimes && AM::JOB::bHasTag("<stageTimes>"_Stz))
+    pK->bTimes = true;
   PtnDir* pDir = pPtnDirCurrent(pK->iDir);
   if (! pDir || ! pDir->bUsable)
     return nullptr;

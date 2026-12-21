@@ -4,16 +4,19 @@ the rows it can need.
 
 A node opens SE_DATA_SOCKETS (default 8) more connections to every other node; what a stage of
 partition streams sends goes through them, each with its own receiver on the other side
-(src/store/Node.cpp, DATACONN). With the job tag /broadcast_keyed_unique a broadcast to a stage
-that goes by key sends another node only the rows whose key is not on the sending node
+(src/store/Node.cpp, DATACONN). A broadcast to a stage that goes by key through an index that
+is declared unique (orders by o_orderkey in schema.sql), or with the job tag
+/broadcast_keyed_unique, sends another node only the rows whose key is not on the sending node
 (src/store/IndexTree.cpp, aExtern_BroadcastKeyedRemote).
 
 Checked here, on the cluster the environment describes (TPCH_SE_NODES=2):
   1. the stages of a query that crosses the nodes say they send through the data connections;
   2. the queries that send most between the nodes give the same rows run one after the other,
-     run in several sessions at once, and with /broadcast_keyed_unique (rows compared with the
-     first serial run, which run_all.py compares with DuckDB);
-  3. with /broadcast_keyed_unique fewer rows are sent to the other node than without.
+     run in several sessions at once, and with /optimiser_off_broadcast_keyed_local (every row
+     sent, as before; rows compared with the first serial run, which run_all.py compares with
+     DuckDB);
+  3. Q09 and Q21 send the other node fewer rows than they hand over by key, and with
+     /optimiser_off_broadcast_keyed_local every row.
 
   cluster_data_conns_check.py [sessions [rounds]]
 """
@@ -62,33 +65,36 @@ def main():
             if os.environ.get('SE_DATA_SOCKETS', '8') != '0' and (not send or len(through_data) != len(send)):
                 failed.append('Q09: not every stage sends through the data connections: %s' % send[:4])
 
-    # 3. fewer rows to the other node with the tag
+    # 3. fewer rows to the other node; all of them with the switch off
     for q in ('09', '21'):
-        rc, text, dt, st, lines = run_with_stages(stmt_of(q), 600, '/broadcast_keyed_unique\n', 'keyedCast ')
-        m = [re.search(r'toOtherNodes (\d+) of (\d+)', l) for l in set(lines)]
-        kept, of = sum(int(x.group(1)) for x in m if x), sum(int(x.group(2)) for x in m if x)
-        same = rows_of(text) == ref[q]
-        print('Q%s /broadcast_keyed_unique: %d of %d rows sent to other nodes, rows %s' % (q, kept, of, 'the same' if same else 'DIFFERENT'), flush=True)
-        if not same:
-            failed.append('Q%s with /broadcast_keyed_unique: other rows' % q)
-        if not of or kept >= of:
-            failed.append('Q%s with /broadcast_keyed_unique: %d of %d rows sent to other nodes' % (q, kept, of))
+        for tags in ('', '/optimiser_off_broadcast_keyed_local\n'):
+            rc, text, dt, st, lines = run_with_stages(stmt_of(q), 600, tags, 'keyedCast ')
+            m = [re.search(r'toOtherNodes (\d+) of (\d+)', l) for l in set(lines)]
+            kept, of = sum(int(x.group(1)) for x in m if x), sum(int(x.group(2)) for x in m if x)
+            same = rows_of(text) == ref[q]
+            print('Q%s %s: %d of %d rows sent to other nodes, rows %s' % (q, tags.strip() or 'as it is', kept, of, 'the same' if same else 'DIFFERENT'), flush=True)
+            if not same:
+                failed.append('Q%s %s: other rows' % (q, tags.strip()))
+            if not tags and (not of or kept >= of):
+                failed.append('Q%s: %d of %d rows sent to other nodes' % (q, kept, of))
+            if tags and of:
+                failed.append('Q%s with the switch off: rows were still left out (%d of %d)' % (q, kept, of))
 
-    # 2. several sessions at once, half of the statements with the tag
+    # 2. several sessions at once, half of the statements with the switch off
     lock = threading.Lock()
     count = [0]
 
     def session(k):
         for r in range(rounds):
             for q in QUERIES[k % len(QUERIES):] + QUERIES[:k % len(QUERIES)]:
-                tags = '/broadcast_keyed_unique\n' if (k + r) % 2 else ''
+                tags = '/optimiser_off_broadcast_keyed_local\n' if (k + r) % 2 else ''
                 rc, text, dt = se.shell(tags + stmt_of(q) + ';', 900)
                 rows = rows_of(text)
                 with lock:
                     count[0] += 1
                     if rows != ref[q]:
                         failed.append('Q%s in session %d round %d%s: other rows: %s' % (
-                            q, k, r, ' with /broadcast_keyed_unique' if tags else '', str(rows)[:200]))
+                            q, k, r, ' with the switch off' if tags else '', str(rows)[:200]))
 
     t0 = time.time()
     threads = [threading.Thread(target=session, args=(k,)) for k in range(sessions)]

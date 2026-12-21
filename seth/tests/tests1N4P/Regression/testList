@@ -29,3 +29,4 @@ joinKeysHere.test
 splitOriginGbyAgg.test
 gbyDirectFixed.test
 broadcastKeyed.test
+uniqueDeclared.test

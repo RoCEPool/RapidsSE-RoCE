@@ -131,7 +131,7 @@ def schema_steps(text, indexes=LOAD_INDEXES):
         w = s.split()
         kind = w[0].lower()
         if kind == 'create':
-            kind = 'create index' if w[1].lower() == 'index' else 'create table'
+            kind = 'create index' if w[1].lower() in ('index', 'unique') else 'create table'
         elif kind in ('load', 'loadreplicated'):
             kind = 'load'
         m = (re.match(r'(?i)create\s+table\s+(\w+)', s) or re.search(r'(?i)\bon\s+(\w+)', s)

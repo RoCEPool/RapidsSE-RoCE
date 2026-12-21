@@ -149,8 +149,10 @@ doc/design/repart-gbyagg.md) and broadcast_keyed (on more than one node a broadc
 that starts with a join by one integer key hands each row to the partition that holds the
 key, not to every partition; see doc/design/ptn-directory.md) and join_probe_keyed (the join
 order counts such a join as one lookup a node, not one a partition) and broadcast_keyed_local
-(such a broadcast through a unique index, or with the job tag `/broadcast_keyed_unique`, sends
-another node only the rows whose key is not on the sending node).
+(such a broadcast through an index that is declared unique, as `IxO_ORDERKEY` of orders in
+schema.sql, or with the job tag `/broadcast_keyed_unique`, sends another node only the rows
+whose key is not on the sending node; a unique index on other columns than the partition
+columns is declared, not enforced).
 
 Between the nodes of a cluster every node opens `SE_DATA_SOCKETS` (environment of the node,
 default 8, 0: none) data connections to every other node next to the first connection; see

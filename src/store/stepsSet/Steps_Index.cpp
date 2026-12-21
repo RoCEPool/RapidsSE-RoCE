@@ -477,6 +477,19 @@ void Step::vIndexIsValidUniqueIndex(void)
     }
   }
   
+  // A unique index on other columns than the partition columns cannot be
+  // enforced: the rows of a key may be in any partition. It was refused. It is
+  // now kept as an index that is DECLARED unique and not enforced: the engine
+  // does not check it, and takes the word of the statement where that saves
+  // work (a broadcast by key sends another node only the rows whose key is not
+  // on the sending node: IndexTree.cpp, aExtern_BroadcastKeyedRemote). If the
+  // data has a key twice, such a statement can miss rows.
+  if (! bValid) {
+    pIndex->vIsUnique(false);
+    pIndexDef->vDeclaredUnique(true);
+    bValid = true;
+  }
+
   m_oDataStack.vPushInt(bValid ? 1 : 0);
   
   EXIT();

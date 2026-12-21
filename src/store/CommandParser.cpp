@@ -648,8 +648,10 @@ antlrcpp::Any CommandParser::visitCreateIndexCmd(Parser::sqlParser::CreateIndexC
   delete pInput;
 
   // If it is a CREATE UNIQUE INDEX then we need to set a <unique> tag.
+  // (on the tags of this statement: on the common tags it came too late for this statement,
+  // whose tags are copied from them before, and stayed for every later one of the session)
   if (pCtx->UNIQUE()) {
-    m_pCommonTagSet->vAppend("<unique>"_Stz);
+    (m_pCurStmtTagSet ? m_pCurStmtTagSet : m_pCommonTagSet)->vAppend("<unique>"_Stz);
   }
 
   return nullptr; // No need to visit any further down the tree

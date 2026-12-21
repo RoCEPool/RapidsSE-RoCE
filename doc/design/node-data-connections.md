@@ -58,12 +58,22 @@ row of the whole grid, a row whose key is on the sending node has no match anywh
 whose key is not in the directory of the sending node.
 
 That one row of the grid has the key is not known from the data of one node. It is taken from
-the index being unique, or from the job tag `/broadcast_keyed_unique` on the statement. The
-engine accepts a unique index only on the partition columns of its table (and a table
-partitioned on the key is reached by a hash cast), so for the TPC-H tables this is only in
-effect with the tag. Two nodes, SF1, bytes between the nodes: Q9 34.3 MB without, 20.2 MB
-with the tag; Q7 15.0 and 11.5; Q21 17.3 and 10.7; the rows are the same.
-Job tag `/optimiser_off_broadcast_keyed_local`: every row is sent.
+the index: `CREATE UNIQUE INDEX`. The engine enforces a unique index only on the partition
+columns of its table, and refused one on other columns; a table partitioned on the key is
+reached by a hash cast, so no broadcast by key ever met a unique index. A unique index on
+other columns is now kept as an index that is **declared unique and not enforced**
+(`IndexDef::m_bDeclaredUnique`, set in `index.isValidUniqueIndex`): the engine does not check
+it and takes the word of the statement. If the data has a key in two rows on two nodes, a
+join through that index can miss rows. Nothing else uses the declaration (no estimate, no
+plan choice). From SQL the word UNIQUE was lost before the index was made (it was put on the
+tags of the session after those of the statement had been copied, and stayed for every later
+statement): it is now on the tags of its statement.
+
+The TPC-H schema of the tests declares `IxO_ORDERKEY` on orders unique (o_orderkey is the
+primary key of orders in the TPC-H specification). Two nodes, SF1, bytes between the nodes:
+Q9 34.3 MB before, 20.2 MB now; Q7 15.0 and 8.1; Q21 17.3 and 10.7; the rows are the same.
+Job tag `/optimiser_off_broadcast_keyed_local`: every row is sent. Job tag
+`/broadcast_keyed_unique`: the statement says so for an index that is not declared unique.
 
 ## Not measured yet
 

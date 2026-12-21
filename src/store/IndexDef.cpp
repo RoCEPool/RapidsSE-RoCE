@@ -96,6 +96,7 @@ IndexDef::IndexDef(void)
 
   m_bIsPrimaryKey = false;
   m_bIsUnique     = false;
+  m_bDeclaredUnique = false;
   m_bHasDescending = false;
   
   m_nColumns      = 0;
@@ -124,6 +125,7 @@ IndexDef::IndexDef(IndexDef* pIndexDef)
 
   m_bIsPrimaryKey = pIndexDef->bIsPrimaryKey();
   m_bIsUnique     = pIndexDef->bIsUnique();
+  m_bDeclaredUnique = pIndexDef->m_bDeclaredUnique;
   m_bHasDescending = pIndexDef->bHasDescending();
   
   m_nColumns      = pIndexDef->nColumns();
@@ -436,6 +438,7 @@ eEC IndexDef::eParse(Table* pTable, Stz* szCmd)
   if (pTkn->bSame("unique"_Stz)) {
     
     m_bIsUnique = true;
+    m_bDeclaredUnique = true;
     
     pTkn = pTknVec->pNextToken(); dPT();
     ASSERT(pTkn->bSame("index"_Stz));

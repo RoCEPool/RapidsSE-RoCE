@@ -25,6 +25,7 @@ namespace STORE
     bool   m_bIsPrimaryKey;  // is this the primary key?
     bool   m_bIsUnique;      // is this index unique?
     bool   m_bHasDescending; // has a desc column
+    bool   m_bDeclaredUnique; // CREATE UNIQUE INDEX said so (kept also when the engine cannot enforce it: see Steps_Index.cpp, index.isValidUniqueIndex)
 
     i8     m_nColumns;       // no of columns in the index
     Column m_xaColumn[C_MAX_INDEX_COLUMNS];
@@ -67,6 +68,8 @@ namespace STORE
     void   vIsPrimaryKey(bool bUnique);
     bool   bIsUnique(void);
     void   vIsUnique(bool bUnique);
+    bool   bDeclaredUnique(void) { return m_bDeclaredUnique || m_bIsUnique; }
+    void   vDeclaredUnique(bool bDeclared) { m_bDeclaredUnique = bDeclared; }
     eKE    eKeyKind(void);
     void   vKeyKind(eKE eKeyKind);
     void   vListContents(i8 i_Tab);
