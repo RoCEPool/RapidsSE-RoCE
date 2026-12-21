@@ -3722,6 +3722,9 @@ namespace {
     i8 nColumns = 0;
     u8 uStrings = 0;             // their string columns
     Op* apOp[128] = {};          // by logical partition: the first operator of its stream here
+    // job tag /stageTimes: what the hand-over cost (a line "keyedCast ..." when the stage goes)
+    bool bTimes = false;
+    std::atomic<i8> nNs{0}, nBuffersIn{0}, nRowsIn{0}, nRowsOut{0}, nBuffersOut{0};
   };
 
   i8 iTagValue(TagSet* pTags, Stz* szName, bool* pbOk)
@@ -3739,6 +3742,7 @@ namespace {
   KeyedCast* pKeyedCastMake(Stage* pStage)
   {
     KeyedCast* pK = new KeyedCast;
+    pK->bTimes = AM::JOB::bHasTag("<stageTimes>"_Stz);
     StageSpec* pStageSpec = pStage->pStageSpec();
     OpSpec* pOpSpec = pStageSpec ? pStageSpec->pFindOpSpec("dynamic"_Stz) : nullptr;
     if (! pOpSpec || YG_ALL_PARTITIONS != pStageSpec->eStageTopology())
@@ -3813,8 +3817,13 @@ extern "C" bool bExtern_BroadcastKeyed(void* aStage, void* aOperand, void* aTask
   if (! pDir || ! pDir->bUsable)
     return false;
 
+  struct timespec xT0;
+  i8 nRowsIn = 0, nRowsOut = 0, nBuffersOut = 0;
+  if (pK->bTimes)
+    clock_gettime(CLOCK_MONOTONIC, &xT0);
   Pds* apOut[128] = {};
   for (Row* pRow = pPds->pFirstRow(); pRow; pRow = pPds->pNextRow(pRow)) {
+    nRowsIn++;
     i8 iKey = pRow->iColVal_int(pK->i_Column);
     if (C_DATUM_NULL == iKey)
       continue;
@@ -3835,21 +3844,38 @@ extern "C" bool bExtern_BroadcastKeyed(void* aStage, void* aOperand, void* aTask
       apOut[t] = new Pds(pPds);
     if (! apOut[t]->pCopyRowLike(pK->nColumns, pK->uStrings, pRow)) {
       AM::OP::vPipeToOp(pK->apOp[t], apOut[t], (Task*) aTask);
+      nBuffersOut++;
       apOut[t] = new Pds(pPds);
       Row* pCopied = apOut[t]->pCopyRowLike(pK->nColumns, pK->uStrings, pRow);
       RASSERT(pCopied);
     }
+    nRowsOut++;
   }
   for (i8 t = 0; t < 128; t++)
-    if (apOut[t])
+    if (apOut[t]) {
       AM::OP::vPipeToOp(pK->apOp[t], apOut[t], (Task*) aTask);
+      nBuffersOut++;
+    }
+  if (pK->bTimes) {
+    struct timespec xT1;
+    clock_gettime(CLOCK_MONOTONIC, &xT1);
+    pK->nNs += (xT1.tv_sec - xT0.tv_sec) * 1000000000LL + (xT1.tv_nsec - xT0.tv_nsec);
+    pK->nBuffersIn++;
+    pK->nRowsIn += nRowsIn;
+    pK->nRowsOut += nRowsOut;
+    pK->nBuffersOut += nBuffersOut;
+  }
   return true;
 }
 
 // the stage goes (Stage.cpp)
 extern "C" void vExtern_BroadcastKeyedFree(void* aKeyedCast)
 {
-  delete (KeyedCast*) aKeyedCast;
+  KeyedCast* pK = (KeyedCast*) aKeyedCast;
+  if (pK && pK->bTimes && pK->nBuffersIn > 0)
+    vTrace("keyedCast %lld us buffersIn %lld rowsIn %lld rowsOut %lld buffersOut %lld\n"_Stz, (long long) (pK->nNs / 1000),
+           (long long) pK->nBuffersIn, (long long) pK->nRowsIn, (long long) pK->nRowsOut, (long long) pK->nBuffersOut);
+  delete pK;
 }
 
 /*----------------------------------------------------------------------------*/
