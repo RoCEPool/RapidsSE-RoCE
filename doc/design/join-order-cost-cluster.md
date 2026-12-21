@@ -41,7 +41,8 @@ How the rows reach the joined table (`nJoinFanOut`, `JH_*`):
 | by key | one integer key, each key in one partition (the directory of ptn-directory.md) | arriving rows x 8 | arriving rows | 1 each |
 | broadcast | any other column | (in the lookups) | arriving rows x partitions of the grid | the less of: fan-out each x 4 (rows that lie anywhere in the partition), or 0.3 x the rows of the table (it is scanned whole against a hash table of the arriving rows) |
 
-The scan of the first table counts as before: the rows it keeps plus a tenth of its rows.
+The scan of the first table counts as the rows it keeps plus 0.18 of the rows it reads (a tenth
+with the cost of one node; see the measurement below).
 
 Rows after a step:
 
@@ -88,7 +89,27 @@ Q7 147 to 104 ms (it starts from nation and customer), Q21 144 to 122 ms (NOT EX
 orders), Q8 71 to 60 ms; the other plans do not change. SF0.1, six partitions a node:
 Q21 126 to 104 ms, the others do not change.
 
+## Measured at SF100 (2026-12-21)
+
+Two r6a.12xlarge, 24 partitions a node, one data connection a partition, against main on the
+same machines, best of three: the 22 queries 24.9 s to 19.7 s (20.8% less), 1.7 times DuckDB
+2.0.1 (2.2 before); the rows of all 22 as DuckDB.
+
+Every starting table forced (`/jo_pick`), ms, the order this cost takes first:
+
+| Query | Taken | The others |
+|---|---|---|
+| Q7 | 1133 (nation, customer) | customer 1299, supplier 1889, orders 4247, lineitem 4989 |
+| Q9 | 3708 (part) | partsupp 4255, supplier 4472, nation 4796, orders 6631, lineitem 16099 |
+| Q21 | 1374 (nation, supplier) | supplier 1364, orders 5763, lineitem 8075 |
+
+Q19 was the one query it got wrong: with a tenth for a row of the first scan, lineitem first
+looked 13% cheaper than part first and ran in 1138 ms against 751 ms. The scan of lineitem took
+20.1 s of handler time for 600 million rows, 0.18 of a lookup a row, and that is the weight
+now (`C_SCAN_HEAD`); with it part first is 18% cheaper at 48 partitions, and the orders of Q7,
+Q9 and Q21 in the listings of that run stay the same. Q21 with the switch off and on ran the
+same stages with the same rows (1170 and 1261 ms are two runs of one plan).
+
 ## Not measured yet
 
-The orders this cost takes at SF100 on two machines, and the weights with one data
-connection a partition.
+Q19 at SF100 with the new weight.

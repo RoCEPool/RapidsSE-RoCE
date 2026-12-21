@@ -268,6 +268,7 @@ static const d8 C_MOVE_HASH   = 2.0;
 static const d8 C_MOVE_KEY    = 8.0;
 static const d8 C_READ_RANDOM = 4.0;
 static const d8 C_SCAN        = 0.3;
+static const d8 C_SCAN_HEAD   = 0.18;
 
 static d8 dCostTag(Stz* szTag, d8 dDefault)
 {
@@ -314,7 +315,7 @@ d8 Card_StreamPer::dEstRows(Card_TableList* p_tableList,
   _precondition_(_ADDRESS_, _MAGIC_, CN_CARD, _FOOTER_);
 
   static const d8 C_EXPLOSION_FACTOR = 4.0;
-  static const d8 C_SCAN_WEIGHT      = 0.1;
+  static const d8 C_SCAN_WEIGHT_ONE  = 0.1;
 
   d8 dRows    = 0.0;
   d8 dMaxRows = 0.0;
@@ -346,6 +347,12 @@ d8 Card_StreamPer::dEstRows(Card_TableList* p_tableList,
   // lineitem rows are and leaves 1.3 of 15 million rows to send), not for both.
   bool bCluster = bClusterCost();
   d8 dMoveWeight = bCluster ? dClusterMoveWeight() : 0.0;
+  // a row read by the scan of the head table. On a cluster the weights are in
+  // lookups (0.19 us), and the scan of lineitem in TPC-H Q19 at SF100 took
+  // 20.1 s of handler time for 600 million rows, 0.18 of a lookup a row; with
+  // a tenth, lineitem first looked 13% cheaper than part first and ran 52%
+  // slower (2026-12-21, 2 x 24 partitions).
+  d8 dScanWeight = bCluster ? C_SCAN_HEAD : C_SCAN_WEIGHT_ONE;
   d8 dMoveKeyWeight = bCluster ? dCostTag("<cost_move_key>"_Stz, C_MOVE_KEY) : 0.0;
   i8 nPtnsGrid = AM::PTNMAP::nPtnsInGrid();
   std::string* psSteps = bCluster && AM::JOB::bHasTag("<jo_costs>"_Stz) ? &gsCostSteps : nullptr;
@@ -507,7 +514,7 @@ d8 Card_StreamPer::dEstRows(Card_TableList* p_tableList,
     // makes its index lookups (one per arriving row in every partition that the
     // stream is sent to) and reads every row they find
     if (xStreamPer.pChild()->bIsCard(CK_STREAMHEAD))
-      dSumRead += dRows + C_SCAN_WEIGHT * dRead;
+      dSumRead += dRows + dScanWeight * dRead;
     else
       dSumRead += bCluster ? dMoved + dAccess : dProbes + dRead;
 
@@ -519,7 +526,7 @@ d8 Card_StreamPer::dEstRows(Card_TableList* p_tableList,
                bHere ? (bSemi ? "here-exists" : "here") :
                JH_REPLICATED == eHow ? "replicated" : JH_PTN_COLUMN == eHow ? (bSemi ? "hash-exists" : "hash") :
                JH_BY_KEY == eHow ? "by-key" : JH_BROADCAST == eHow ? "broadcast" : "?",
-               dRowsArriving, dMoved, xStreamPer.pChild()->bIsCard(CK_STREAMHEAD) ? dRows + C_SCAN_WEIGHT * dRead : dAccess,
+               dRowsArriving, dMoved, xStreamPer.pChild()->bIsCard(CK_STREAMHEAD) ? dRows + dScanWeight * dRead : dAccess,
                dProbes, dRead, bScanned ? ", table scanned" : "", dRows);
       psSteps->append(ac);
     }
