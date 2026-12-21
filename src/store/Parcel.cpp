@@ -31,6 +31,8 @@ extern "C" bool bExtern_BroadcastKeyed(void* aStage, void* aOperand, void* aTask
 extern SizeHeap gxaSizeHeap[];
 
 class Table;
+extern "C" void* aExtern_BroadcastKeyedRemote(void* aStage, void* aOperand);
+
 /*----------------------------------------------------------------------------*/
 /*-- LifeCycle ---------------------------------------------------------------*/
 /*----------------------------------------------------------------------------*/
@@ -1053,6 +1055,52 @@ void Parcel::vSendParcelViaSocket(Op *pSendOp)
   if ( ! pSocket )
     return;
 
+  // What a stage of partition streams sends goes through the data connection
+  // of the sending partition (Node.cpp, DATACONN), not through the one socket
+  // that every thread of the node took turns at. The stage decides at its
+  // first send, for all it sends: data connections when every other node has
+  // them all, else the first connection. So what one partition sends to a
+  // node arrives in the order it was sent.
+  if (pSendOp && STORE::DATACONN::nWanted() > 0) {
+    Stage* pSrcStage = pSendOp->pStage();
+    i8 iSrcPtn = pSendOp->tLglPtn().iAsI8();
+    if (pSrcStage && iSrcPtn >= 0 && pSrcStage->pStageSpec() &&
+        YG_ALL_PARTITIONS == pSrcStage->pStageSpec()->eStageTopology()) {
+      i8* paMode = pSrcStage->paDataConns();
+      i8 iMode = __atomic_load_n(paMode, __ATOMIC_SEQ_CST);
+      if (! iMode) {
+        i8 iWant = 2;
+        i8 iThisNode = MY::pNode()->iNodeId();
+        for (Node_I oNode_I; oNode_I.bMore(); oNode_I.vNext())
+          if (oNode_I->iNodeId() != iThisNode && ! STORE::DATACONN::bReady(oNode_I->iNodeId()))
+            iWant = 1;
+        i8 iSeen = 0;
+        bool bDecided = __atomic_compare_exchange_n(paMode, &iSeen, iWant, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+        iMode = bDecided ? iWant : iSeen;
+        // job tag /stageTimes: which connections the stage sends through
+        if (bDecided && AM::JOB::bHasTag("<stageTimes>"_Stz))
+          vTrace("stageSend stage %lld to node %lld through %s\n"_Stz, (long long) pSrcStage->i_Stage(), (long long) m_iDstNode,
+                 2 == iWant ? "the data connections"_Stz : "the first connection"_Stz);
+      }
+      if (2 == iMode) {
+        Socket* pData = STORE::DATACONN::pSendSocket(m_iDstNode, iSrcPtn);
+        if (pData)
+          pSocket = pData;
+      }
+    }
+  }
+
+  // A broadcast to a stage that goes by key through a unique index: only the
+  // rows whose key is not on this node are sent (IndexTree.cpp,
+  // aExtern_BroadcastKeyedRemote). Made before the socket is taken.
+  Object* apSendInstead[8] = {};
+  if (RV_ALL_PTNS == m_eRecvInstructions && pSendOp && nObjects <= 8)
+    for (i8 i_Item = 0; i_Item < nObjects; i_Item++) {
+      Object* pItem = this->pGetItem(i_Item);
+      if (pItem && CN_PDS == pItem->eGetClassNo())
+        apSendInstead[i_Item] = (Object*) aExtern_BroadcastKeyedRemote(pSendOp->pNextStage(), pItem);
+    }
+
   pSocket->vGrabWrite();
 
   //vTrace("vSendParcelViaSocket got a lock, prepared to send %lld Object(s)to Node:%lld Port:%lld \n"_Stz,nObjects, pDstNode->iNodeId(), pDstNode->iPortNo());
@@ -1092,12 +1140,16 @@ void Parcel::vSendParcelViaSocket(Op *pSendOp)
       );
     }
 
-    bResult = pSocket->bSendObject(pObject,oSysCall,m_eSendWhy);
+    bResult = pSocket->bSendObject(i_Item < 8 && apSendInstead[i_Item] ? apSendInstead[i_Item] : pObject,oSysCall,m_eSendWhy);
     //vTrace("vSendParcelViaSocket SENT %lld bytes class:%s  \n"_Stz,nObjectSize, aCN[pObject->eGetClassNo()]);
 
   }
 
   pSocket->vDropWrite();
+
+  for (i8 i_Item = 0; i_Item < 8; i_Item++)
+    if (apSendInstead[i_Item])
+      delete (Pds*) apSendInstead[i_Item];
 
   s256 sSupplemental;
 

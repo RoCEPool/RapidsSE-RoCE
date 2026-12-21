@@ -148,7 +148,14 @@ integer key and grouped there, without the node and origin merges; see
 doc/design/repart-gbyagg.md) and broadcast_keyed (on more than one node a broadcast to a stage
 that starts with a join by one integer key hands each row to the partition that holds the
 key, not to every partition; see doc/design/ptn-directory.md) and join_probe_keyed (the join
-order counts such a join as one lookup a node, not one a partition).
+order counts such a join as one lookup a node, not one a partition) and broadcast_keyed_local
+(such a broadcast through a unique index, or with the job tag `/broadcast_keyed_unique`, sends
+another node only the rows whose key is not on the sending node).
+
+Between the nodes of a cluster every node opens `SE_DATA_SOCKETS` (environment of the node,
+default 8, 0: none) data connections to every other node next to the first connection; see
+doc/design/node-data-connections.md. `scripts/cluster_data_conns_check.py` checks them on two
+nodes.
 
 Two job tags show and force the join order: `/jo_costs` writes one line an order to the node
 log (`joCost <number> rows <estimate> network <cost> explodes <0|1> : <tables in order>`) for

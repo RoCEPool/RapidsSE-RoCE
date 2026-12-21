@@ -70,6 +70,29 @@
 ;
 
 /*----------------------------------------------------------------------------*/
+/* connect one more data connection to the node (Node.cpp, DATACONN)          */
+/*----------------------------------------------------------------------------*/
+: connectSE_attemptConnectData ( -- )
+
+  Node[] socket::new to Socket[]
+
+  Node[] node.port ( port )
+  Node[] node.IP   ( port IP )
+    Socket[].connect
+
+  Socket[].isNull if
+    exit
+  then
+
+  // the name of this node first: the answer demon of the other node reads it
+  connectSE_sendNodeInfo
+
+  Socket[] Node[] node.dataSendSocket!
+
+  nullptr to Socket[]
+;
+
+/*----------------------------------------------------------------------------*/
 /* one iteration of connector behavior                                        */
 /*----------------------------------------------------------------------------*/
 : connectSE_take ( -- )
@@ -85,6 +108,10 @@
       Node[] node.connectRetry if
         connectSE_attemptConnect
       then
+    then
+    // its data connections, one a turn, once the node is connected
+    Node[] node.dataSocketWanted if
+      connectSE_attemptConnectData
     then
     
     nullptr to Node[]
@@ -113,7 +140,12 @@
     connectSE_take
     trap::stackDepthZero
 
-    3 thread::sleepSsec
+    // (data connections still to open: back soon)
+    grid.dataSocketsWanted if
+      20 thread::sleepMsec
+    else
+      3 thread::sleepSsec
+    then
   again
 
   // print started message

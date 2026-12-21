@@ -1,0 +1,71 @@
+# Data connections between nodes
+
+## What was measured
+
+TPC-H SF100 on two machines (r6a.12xlarge, 48 vCPU, 24 partitions each, 18.75 Gbit between
+them), 2026-12-21, Q9 with the join order that starts from part:
+
+- the join with lineitem ended 2.2 s into the query; its 32.6 million rows then took until
+  5.4 s to arrive at the join with orders, whose handlers used 2.7 cores in that time;
+- in those three seconds 24 threads on each machine (one per partition) were busy more than
+  90% of the time (processor time of every thread sampled every 200 ms);
+- about 3.4 GB crossed between the machines (34.3 MB at SF1, measured on the loopback), that
+  is about 0.55 GB/s each way.
+
+Everything a node sent to another node went through one socket (`Node::pSendSocket`), under
+one lock that is taken by spinning (`Parcel::vSendParcelViaSocket`), and was received and
+handed on by one receiver thread on the other side (`OP_recvSE.sen`). The bytes that cross
+between two local nodes at SF1, times 100, divided by 1.1 GB/s, come close to the whole time
+of the queries that send most at SF100 (Q05 0.96 s against 0.95 s measured, Q07 1.36 against
+1.23, Q15 0.74 against 0.80, Q16 0.83 against 0.97, Q21 1.57 against 1.32), and the queries
+that send next to nothing (Q01, Q13, Q18) take as long as DuckDB.
+
+## Data connections
+
+A node now opens `SE_DATA_SOCKETS` (environment, default 8, 0: none) more connections to
+every other node, after the first one (`connectSE_attemptConnectData` in `OP_connectSE.sen`,
+bookkeeping in `src/store/Node.cpp`, namespace `DATACONN`). The other node answers them as it
+answers the first: the answer demon reads the name of the node and starts a receiver demon,
+which claims the new socket (`node.recvSocketClaim`). So every data connection has its own
+receiver thread.
+
+What goes where (`Parcel::vSendParcelViaSocket`):
+
+- what a stage of partition streams sends (buffers and markers) goes through the data
+  connection numbered by the sending partition, modulo the number of connections;
+- everything else (jobs, acknowledgements, what a stage on the origin or on the nodes sends)
+  stays on the first connection.
+
+Order: the receiving stage needs what one partition sent in the order it was sent (its rows,
+then its marker). One partition always uses the same connection, so that holds. A stage decides
+once, at its first send, whether it uses the data connections (all of them are open to every
+other node) or the first connection, and keeps to that (`Stage::m_iDataConns`): a query that
+runs while the connections are still being opened does not change over half way.
+
+When a node goes, its data connections are closed with its first connection
+(`DATACONN::vClose`); they are opened again after the first connection is.
+
+Job tag `/stageTimes` writes one line a stage and node to the log:
+`stageSend stage <n> to node <id> through the data connections | the first connection`.
+
+## A broadcast by key sends a node only what it can need
+
+A broadcast to a stage that starts with a join by one integer key hands each row to the
+partition that holds the key (doc/design/ptn-directory.md). The sending node still sent every
+row to every other node, where the rows without a match were dropped. When the key is in one
+row of the whole grid, a row whose key is on the sending node has no match anywhere else:
+`aExtern_BroadcastKeyedRemote` (IndexTree.cpp) makes the buffer that is sent from the rows
+whose key is not in the directory of the sending node.
+
+That one row of the grid has the key is not known from the data of one node. It is taken from
+the index being unique, or from the job tag `/broadcast_keyed_unique` on the statement. The
+engine accepts a unique index only on the partition columns of its table (and a table
+partitioned on the key is reached by a hash cast), so for the TPC-H tables this is only in
+effect with the tag. Two nodes, SF1, bytes between the nodes: Q9 34.3 MB without, 20.2 MB
+with the tag; Q7 15.0 and 11.5; Q21 17.3 and 10.7; the rows are the same.
+Job tag `/optimiser_off_broadcast_keyed_local`: every row is sent.
+
+## Not measured yet
+
+The rate between two machines with the data connections (the measurements above are from
+before them), and how many connections are best.

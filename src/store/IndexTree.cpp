@@ -3724,7 +3724,9 @@ namespace {
     Op* apOp[128] = {};          // by logical partition: the first operator of its stream here
     // job tag /stageTimes: what the hand-over cost (a line "keyedCast ..." when the stage goes)
     bool bTimes = false;
-    std::atomic<i8> nNs{0}, nBuffersIn{0}, nRowsIn{0}, nRowsOut{0}, nBuffersOut{0};
+    std::atomic<i8> nNs{0}, nBuffersIn{0}, nRowsIn{0}, nRowsOut{0}, nBuffersOut{0}, nRemoteRows{0}, nRemoteKept{0};
+    // the index is declared unique: a row whose key is on this node is not sent to the others
+    bool bUniqueRemote = false;
   };
 
   i8 iTagValue(TagSet* pTags, Stz* szName, bool* pbOk)
@@ -3769,6 +3771,11 @@ namespace {
     pK->iDir = STORE::iPtnDirectoryLocal(pTbl, pIdx->iIndexNo());
     if (pK->iDir < 0)
       return pK;
+    // (job tag /broadcast_keyed_unique: the statement says the key is in one row of the grid.
+    // The engine takes a unique index only on the partition columns of its table, and a
+    // table partitioned on the key is reached by a hash cast, not by a broadcast.)
+    pK->bUniqueRemote = (pIdx->pIndexDef()->bIsUnique() || AM::JOB::bHasTag("<broadcast_keyed_unique>"_Stz)) &&
+                        ! AM::JOB::bHasTag("<optimiser_off_broadcast_keyed_local>"_Stz) && ! AM::JOB::bHasTag("<optimiser_off_all>"_Stz);
     const i8 iThisNode = AM::NODE::iThisNodeId();
     for (i8 i_Stream = 0; i_Stream < pStage->nItems(); i_Stream++) {
       Stream* pStream = pStage->pGet(i_Stream);
@@ -3784,6 +3791,82 @@ namespace {
   }
 }
 
+namespace {
+  // what the stage needs, made once (two tasks may both make it: one stays)
+  KeyedCast* pKeyedCastOf(Stage* pStage)
+  {
+    void** paKeyed = pStage->paKeyedCast();
+    KeyedCast* pK = (KeyedCast*) __atomic_load_n(paKeyed, __ATOMIC_SEQ_CST);
+    if (! pK) {
+      KeyedCast* pNew = pKeyedCastMake(pStage);
+      void* pSeen = nullptr;
+      if (__atomic_compare_exchange_n(paKeyed, &pSeen, (void*) pNew, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+        pK = pNew;
+      else {
+        delete pNew;
+        pK = (KeyedCast*) pSeen;
+      }
+    }
+    return pK;
+  }
+
+  // the partition of this node that holds the key, -1: none
+  inline i8 iKeyedPtn(PtnDir* pDir, i8 iKey)
+  {
+    if (! pDir->aiDense.empty()) {
+      u8 u = (u8) (iKey - pDir->iMin);
+      return u < pDir->aiDense.size() ? (i8) pDir->aiDense[u] - 1 : -1;
+    }
+    auto it = pDir->mSparse.find(iKey);
+    return it != pDir->mSparse.end() ? (i8) it->second - 1 : -1;
+  }
+}
+
+// The rows of a broadcast buffer that another node can need: those whose key
+// no partition of this node holds. For a stage that goes by key through a
+// UNIQUE index: the one row of a key is in one partition of the grid, so a
+// row whose key is here has no match anywhere else and is not sent (TPC-H Q9
+// on two nodes sent every lineitem row to the other node for its order, half
+// of them for nothing). Returns a new buffer with those rows, or null when the
+// stage does not go by key, the index is not declared unique or the directory
+// does not hold: the whole buffer is then sent, as before. Job tag
+// /optimiser_off_broadcast_keyed_local: always the whole buffer.
+extern "C" void* aExtern_BroadcastKeyedRemote(void* aStage, void* aOperand)
+{
+  Stage* pStage = (Stage*) aStage;
+  Operand* pOperand = (Operand*) aOperand;
+  if (! pStage || ! pOperand || CN_PDS != pOperand->eGetClassNo())
+    return nullptr;
+  Pds* pPds = (Pds*) pOperand;
+  if (BT_DATA != pPds->eBufferType())
+    return nullptr;
+  KeyedCast* pK = pKeyedCastOf(pStage);
+  if (! pK->bUsable || ! pK->bUniqueRemote)
+    return nullptr;
+  PtnDir* pDir = pPtnDirCurrent(pK->iDir);
+  if (! pDir || ! pDir->bUsable)
+    return nullptr;
+  Pds* pOut = new Pds(pPds);
+  i8 nKept = 0, nRows = 0;
+  for (Row* pRow = pPds->pFirstRow(); pRow; pRow = pPds->pNextRow(pRow)) {
+    nRows++;
+    i8 iKey = pRow->iColVal_int(pK->i_Column);
+    if (C_DATUM_NULL == iKey || iKeyedPtn(pDir, iKey) >= 0)
+      continue;
+    if (! pOut->pCopyRowLike(pK->nColumns, pK->uStrings, pRow)) {
+      // (does not fit: the whole buffer goes)
+      delete pOut;
+      return nullptr;
+    }
+    nKept++;
+  }
+  if (pK->bTimes) {
+    pK->nRemoteRows += nRows;
+    pK->nRemoteKept += nKept;
+  }
+  return pOut;
+}
+
 extern "C" bool bExtern_BroadcastKeyed(void* aStage, void* aOperand, void* aTask)
 {
   Stage* pStage = (Stage*) aStage;
@@ -3794,19 +3877,7 @@ extern "C" bool bExtern_BroadcastKeyed(void* aStage, void* aOperand, void* aTask
   if (BT_DATA != pPds->eBufferType())
     return false;
 
-  // what the stage needs, made once (two tasks may both make it: one stays)
-  void** paKeyed = pStage->paKeyedCast();
-  KeyedCast* pK = (KeyedCast*) __atomic_load_n(paKeyed, __ATOMIC_SEQ_CST);
-  if (! pK) {
-    KeyedCast* pNew = pKeyedCastMake(pStage);
-    void* pSeen = nullptr;
-    if (__atomic_compare_exchange_n(paKeyed, &pSeen, (void*) pNew, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
-      pK = pNew;
-    else {
-      delete pNew;
-      pK = (KeyedCast*) pSeen;
-    }
-  }
+  KeyedCast* pK = pKeyedCastOf(pStage);
   if (! pK->bUsable)
     return false;
 
@@ -3827,17 +3898,7 @@ extern "C" bool bExtern_BroadcastKeyed(void* aStage, void* aOperand, void* aTask
     i8 iKey = pRow->iColVal_int(pK->i_Column);
     if (C_DATUM_NULL == iKey)
       continue;
-    i8 t = -1;
-    if (! pDir->aiDense.empty()) {
-      u8 u = (u8) (iKey - pDir->iMin);
-      if (u < pDir->aiDense.size())
-        t = (i8) pDir->aiDense[u] - 1;
-    }
-    else {
-      auto it = pDir->mSparse.find(iKey);
-      if (it != pDir->mSparse.end())
-        t = (i8) it->second - 1;
-    }
+    i8 t = iKeyedPtn(pDir, iKey);
     if (t < 0 || t >= 128 || ! pK->apOp[t])
       continue;                                  // no partition of this node has the key
     if (! apOut[t])
@@ -3872,9 +3933,10 @@ extern "C" bool bExtern_BroadcastKeyed(void* aStage, void* aOperand, void* aTask
 extern "C" void vExtern_BroadcastKeyedFree(void* aKeyedCast)
 {
   KeyedCast* pK = (KeyedCast*) aKeyedCast;
-  if (pK && pK->bTimes && pK->nBuffersIn > 0)
-    vTrace("keyedCast %lld us buffersIn %lld rowsIn %lld rowsOut %lld buffersOut %lld\n"_Stz, (long long) (pK->nNs / 1000),
-           (long long) pK->nBuffersIn, (long long) pK->nRowsIn, (long long) pK->nRowsOut, (long long) pK->nBuffersOut);
+  if (pK && pK->bTimes && (pK->nBuffersIn > 0 || pK->nRemoteRows > 0))
+    vTrace("keyedCast %lld us buffersIn %lld rowsIn %lld rowsOut %lld buffersOut %lld toOtherNodes %lld of %lld\n"_Stz, (long long) (pK->nNs / 1000),
+           (long long) pK->nBuffersIn, (long long) pK->nRowsIn, (long long) pK->nRowsOut, (long long) pK->nBuffersOut,
+           (long long) pK->nRemoteKept, (long long) pK->nRemoteRows);
   delete pK;
 }
 

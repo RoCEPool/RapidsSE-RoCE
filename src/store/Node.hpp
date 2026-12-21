@@ -100,6 +100,20 @@ namespace STORE
   Node* _pNode(void* aAddr);
 
   bool bNodeCompare(void* aNodeInsert, void* aNodeCursor, bool& bMatch);
+
+  // Data connections (Node.cpp): more connections to a node next to the one
+  // every message went through, each with its own receiver on the other side.
+  namespace DATACONN {
+    i8      nWanted(void);                              // connections a node, 0: none (SE_DATA_SOCKETS)
+    bool    bWanted(Node* pNode);                       // connect one more to this node now?
+    bool    bAnyWanted(void);                           // to any node?
+    void    vSendSocketAdd(Node* pNode, Socket* pSocket);
+    bool    bReady(i8 iNodeId);                         // all of them are connected
+    Socket* pSendSocket(i8 iNodeId, i8 iChannel);
+    void    vRecvSocketArrived(Node* pNode, Socket* pSocket, bool bExtra);   // a receiver will claim it
+    Socket* pRecvSocketClaim(Node* pNode);
+    void    vClose(Node* pNode);                        // the node went: close them all
+  }
 }
 
 /*============================================================================*/

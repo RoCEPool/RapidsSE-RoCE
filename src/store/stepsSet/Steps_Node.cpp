@@ -38,6 +38,10 @@ void Step::vAddSteps_Node(void)
   vAddStep("node.port"_Stz,        &Step::vNodePort);
   vAddStep("node.portWL"_Stz,      &Step::vNodePortWL);
   vAddStep("node.recvSocket!"_Stz, &Step::vNodeRecvSocketStore);
+  vAddStep("node.recvSocketClaim"_Stz, &Step::vNodeRecvSocketClaim);
+  vAddStep("node.dataSocketWanted"_Stz, &Step::vNodeDataSocketWanted);
+  vAddStep("node.dataSendSocket!"_Stz, &Step::vNodeDataSendSocketStore);
+  vAddStep("grid.dataSocketsWanted"_Stz, &Step::vGridDataSocketsWanted);
   vAddStep("node.recvSocket@"_Stz, &Step::vNodeRecvSocketFetch);
   vAddStep("node.sendSocket!"_Stz, &Step::vNodeSendSocketStore);
   vAddStep("node.sendSocket@"_Stz, &Step::vNodeSendSocketFetch);
@@ -145,6 +149,8 @@ void Step::vNodeCleanup(void)
     delete pSendSocket;
     pNode->vSendSocket(nullptr);
   }
+
+  STORE::DATACONN::vClose(pNode);
 
   pGrid->vDropWrite();
 
@@ -315,9 +321,71 @@ void Step::vNodeRecvSocketStore(void)
   Socket* pSocket = _pSocket(m_oDataStack.pPopPtr(__func__));
 
   if (pNode && pSocket) {
-    pNode->vRecvSocket(pSocket);
+    // a node that is connected already opens its data connections (Node.cpp,
+    // DATACONN): the first socket stays the node's, the others are kept beside it
+    Socket* pFirst = pNode->pRecvSocket();
+    bool bExtra = pFirst && pFirst != pSocket && pFirst->bIsOpen();
+    if (! bExtra)
+      pNode->vRecvSocket(pSocket);
+    STORE::DATACONN::vRecvSocketArrived(pNode, pSocket, bExtra);
   }
   
+  EXIT();
+}
+
+/*----------------------------------------------------------------------------*/
+/* node.recvSocketClaim -- the socket a new receiver of the node reads        */
+/*----------------------------------------------------------------------------*/
+void Step::vNodeRecvSocketClaim(void)
+{
+  ENTRY();
+
+  Node* pNode = _pNode(m_oDataStack.pPopPtr(__func__));
+
+  m_oDataStack.vPushPtr(STORE::DATACONN::pRecvSocketClaim(pNode));
+
+  EXIT();
+}
+
+/*----------------------------------------------------------------------------*/
+/* node.dataSocketWanted -- connect one more data connection to the node now? */
+/*----------------------------------------------------------------------------*/
+void Step::vNodeDataSocketWanted(void)
+{
+  ENTRY();
+
+  Node* pNode = _pNode(m_oDataStack.pPopPtr(__func__));
+
+  m_oDataStack.vPushInt(STORE::DATACONN::bWanted(pNode));
+
+  EXIT();
+}
+
+/*----------------------------------------------------------------------------*/
+/* node.dataSendSocket! -- keep a connected data connection to the node       */
+/*----------------------------------------------------------------------------*/
+void Step::vNodeDataSendSocketStore(void)
+{
+  ENTRY();
+
+  Node* pNode = _pNode(m_oDataStack.pPopPtr(__func__));
+
+  Socket* pSocket = _pSocket(m_oDataStack.pPopPtr(__func__));
+
+  STORE::DATACONN::vSendSocketAdd(pNode, pSocket);
+
+  EXIT();
+}
+
+/*----------------------------------------------------------------------------*/
+/* grid.dataSocketsWanted -- was a data connection asked for since last asked */
+/*----------------------------------------------------------------------------*/
+void Step::vGridDataSocketsWanted(void)
+{
+  ENTRY();
+
+  m_oDataStack.vPushInt(STORE::DATACONN::bAnyWanted());
+
   EXIT();
 }
 
