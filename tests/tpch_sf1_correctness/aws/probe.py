@@ -293,13 +293,6 @@ def run(q, cfgs, ref, order_by, timeout, out_dir, plan_lines=None):
     wall, samples = sampled_run(stmt, tags, timeout, secs + 2)
     p['default']['threads'] = {'wall_s': wall, 'hosts': samples}
     save()
-    p['default']['stacks'] = []
-    for frac in (0.3, 0.6, 0.85):
-        if not se.alive():
-            break
-        at = frac * (best or 3000) / 1000.0
-        p['default']['stacks'].append({'at_fraction': frac, 'at_s': round(at, 2), 'hosts': stack_snapshot(stmt, tags, timeout, at)})
-        save()
     print('probe Q%s default (%s): best %s ms, handler cores %s, partitions busy %s' % (
         q, label, best, p['default']['partitions'].get('handler_cores_avg'), p['default']['partitions'].get('partition_busy_avg')), flush=True)
 
@@ -326,6 +319,15 @@ def run(q, cfgs, ref, order_by, timeout, out_dir, plan_lines=None):
         p['forced'].append(f)
         print('probe Q%s forced %s: best %s ms, %s%s' % (q, x['order'], f.get('best_ms'), f['duckdb'],
                                                       ' ' + f.get('error', '') if not f['ok'] else ''), flush=True)
+        save()
+    # 4. the call stacks, last: a debugger that attaches stops the process, and what is
+    # measured above must not depend on the nodes surviving that
+    p['default']['stacks'] = []
+    for frac in (0.3, 0.6, 0.85):
+        if not se.alive():
+            break
+        at = frac * (best or 3000) / 1000.0
+        p['default']['stacks'].append({'at_fraction': frac, 'at_s': round(at, 2), 'hosts': stack_snapshot(stmt, tags, timeout, at)})
         save()
     return p
 

@@ -848,6 +848,10 @@ bool Port::bBytesRecv(void* aBytes, i8 nBytes, SysCall& roSysCall)
 #endif
     
     i8 nRecvBytes = recv(m_iSocketFd,pSoFar,nMore,0);
+
+    // (interrupted by a signal before anything came: the call is made again)
+    if (C_UNKNOWN == nRecvBytes && EINTR == errno)
+      continue;
     
     if (C_UNKNOWN == nRecvBytes) {
       roSysCall.vError(errno);
@@ -897,40 +901,34 @@ bool Port::bBytesSend(void* aBytes, i8 nBytes, SysCall& roSysCall)
   gpAttachMap->m_oStatistics.Port.m_nSendTos++;
 #endif
     
-  i8 nSentBytes = sendto(m_iSocketFd
-                         ,aBytes
-                         ,nBytes
-                         ,0
-                         ,(struct sockaddr*)&m_xServerAddr
-                         ,sizeof(m_xServerAddr)
-                         );
-  
-  if (C_UNKNOWN == nSentBytes)
-  {
-    roSysCall.vError(errno);
-    return false;
-  }
-  
-  if (0 == nSentBytes)
-  {
-    roSysCall.vError(errno);
-    return false;
+  // A send can take fewer bytes than it was given, and can be interrupted by a
+  // signal (a debugger that attaches stops the process): the rest is sent, the
+  // interrupted call made again. A short send was an error before, the node
+  // closed the connection and the grid lost the node (the SF100 run of
+  // 2026-12-21, when stacks were taken with gdb: "sendto() less bytes sent").
+  i8 nSentBytes = 0;
+  while (nSentBytes < nBytes) {
+    i8 n = sendto(m_iSocketFd
+                  ,(char*) aBytes + nSentBytes
+                  ,nBytes - nSentBytes
+                  ,0
+                  ,(struct sockaddr*)&m_xServerAddr
+                  ,sizeof(m_xServerAddr)
+                  );
+    if (C_UNKNOWN == n && EINTR == errno)
+      continue;
+    if (C_UNKNOWN == n || 0 == n)
+    {
+      roSysCall.vError(errno);
+      return false;
+    }
+    nSentBytes += n;
   }
 
 #ifdef WITH_STATISTICS_COUNTERS
   gpAttachMap->m_oStatistics.Port.m_nSentBytes += nSentBytes;
 #endif
-    
-  if (nSentBytes < nBytes)
-  {
-    vTrace("sendto() less bytes sent; %lld v %lld\n"_Stz
-      ,nSentBytes
-      ,nBytes
-      );
-    roSysCall.vError(errno);
-    return false;
-  }
-  
+
   m_nSends++;
   m_nBytesSent += nBytes;
 
