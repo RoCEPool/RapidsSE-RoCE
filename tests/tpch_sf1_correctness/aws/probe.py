@@ -323,7 +323,9 @@ def run(q, cfgs, ref, order_by, timeout, out_dir, plan_lines=None):
     # 4. the call stacks, last: a debugger that attaches stops the process, and what is
     # measured above must not depend on the nodes surviving that
     p['default']['stacks'] = []
-    for frac in (0.3, 0.6, 0.85):
+    # (only when asked for, TPCH_PROBE_STACKS=1: at SF100 the debugger took minutes to attach to
+    # a node of 133 GB and the nodes stood still meanwhile, nine minutes a query on 2026-12-21)
+    for frac in ((0.3, 0.6, 0.85) if os.environ.get('TPCH_PROBE_STACKS') == '1' else ()):
         if not se.alive():
             break
         at = frac * (best or 3000) / 1000.0
