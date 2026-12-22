@@ -13,6 +13,7 @@
 #include "Card_Term.hpp"
 
 #include "CardIter.hpp"
+#include "Card_StreamPer.hpp"
 
 /*----------------------------------------------------------------------------*/
 /*-- LifeCycle ---------------------------------------------------------------*/
@@ -115,7 +116,12 @@ bool Card_CostStream::bIsLowerCost(Card_CostStream* p_costQuery_arg)
     // estimates within C_ROWS_TIE of each other are a tie: the estimate does
     // not know which rows lie together (lineitem rows of an order, found
     // through the partition column), so the comparison below decides
-    static const d8 C_ROWS_TIE = 0.9;
+    // (With the cost of more than one node, Card_StreamPer::bClusterCost, what is
+    // sent is part of the estimate: only estimates within a hundredth are a tie.
+    // With a tenth, the order of TPC-H Q21 that sends 15 million rows to orders
+    // before NOT EXISTS was a tie with the one that sends 1.3 million after it,
+    // and won it on the network cost.)
+    const d8 C_ROWS_TIE = Card_StreamPer::bClusterCost() ? 0.99 : 0.9;
     d8 dRows_this = (d8)pSymbol()->Y_iGet(P_EstRows);
     d8 dRows_arg  = (d8)p_costQuery_arg->pSymbol()->Y_iGet(P_EstRows);
     if (dRows_this < dRows_arg * C_ROWS_TIE)

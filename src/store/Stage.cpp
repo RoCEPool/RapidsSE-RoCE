@@ -47,6 +47,7 @@ Stage::Stage(Deck* pDeck, StageSpec *pStageSpec)
 {
   _precondition_(_ADDRESS_, _MAGIC_, CN_STAGE, _FOOTER_);
 
+  m_iDataConns = 0;
   m_aKeyedCast = nullptr;
 
   m_pDeck      = pDeck;

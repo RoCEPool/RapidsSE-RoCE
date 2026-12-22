@@ -22,6 +22,10 @@ namespace STORE
     // bExtern_BroadcastKeyed): what it needs, made at the first buffer and
     // freed with the stage
     void* m_aKeyedCast;
+    // what this stage sends to other nodes goes through: 0 not decided yet, 1 the first
+    // connection, 2 the data connections (Parcel::vSendParcelViaSocket; decided once, so that
+    // what a partition sends keeps its order)
+    i8 m_iDataConns;
 
   
     // -- -- -- -- -- --
@@ -53,6 +57,7 @@ namespace STORE
     Stream* pStream0(void);
     StageSpec* pStageSpec(void);
     void** paKeyedCast(void) { return &m_aKeyedCast; }
+    i8* paDataConns(void) { return &m_iDataConns; }
 
 
   private:

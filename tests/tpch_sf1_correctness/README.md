@@ -147,7 +147,22 @@ repart_gbyagg (a GROUP BY whose stream is not partitioned on its keys is hash ca
 integer key and grouped there, without the node and origin merges; see
 doc/design/repart-gbyagg.md) and broadcast_keyed (on more than one node a broadcast to a stage
 that starts with a join by one integer key hands each row to the partition that holds the
-key, not to every partition; see doc/design/ptn-directory.md).
+key, not to every partition; see doc/design/ptn-directory.md) and join_cost_move (the cost of a join order on more than one node: what is moved, the
+lookups and the rows read, doc/design/join-order-cost-cluster.md) and broadcast_keyed_local
+(such a broadcast through an index that is declared unique, as `IxO_ORDERKEY` of orders in
+schema.sql, or with the job tag `/broadcast_keyed_unique`, sends another node only the rows
+whose key is not on the sending node; a unique index on other columns than the partition
+columns is declared, not enforced).
+
+Between the nodes of a cluster every node opens `SE_DATA_SOCKETS` (environment of the node,
+default one a partition of a node, 0: none) data connections to every other node next to the first connection; see
+doc/design/node-data-connections.md. `scripts/cluster_data_conns_check.py` checks them on two
+nodes.
+
+Two job tags show and force the join order: `/jo_costs` writes one line an order to the node
+log (`joCost <number> rows <estimate> network <cost> explodes <0|1> : <tables in order>`) for
+every connected order, and `/jo_pick = <number>` takes the order with that number.
+`aws/probe.py` (tag_ab.py `--probe <query>`) uses both.
 
     python3 tests/tpch_sf1_correctness/scripts/run_optimiser_equivalence.py
 

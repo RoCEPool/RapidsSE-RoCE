@@ -15,6 +15,7 @@
 #include "XF_Flatten_Reposition_predicate.hpp"
 #include "XF_Prolog_Analyse_emit.hpp"
 #include "eOT.h"
+#include "Job.hpp"
 
 /*----------------------------------------------------------------------------*/
 /*-- LifeCycle ---------------------------------------------------------------*/
@@ -233,6 +234,8 @@ void XF_Flatten_Reorder_join::vReorderTables(void)
                  ! AM::JOB::bHasTag("<optimiser_off_all>"_Stz);
   // The row estimates are those of the grid (Table::vGetGridEstimates, the fan-out scaled by the
   // partitions of the grid), so the cheapest order by rows holds on several nodes too. Without it
+  // Job tags /jo_costs and /jo_pick keep every connected order: the first lists them all with
+  // their costs, the second can then take any of them by its number.
   // a cluster kept every connected order and took the first by the network cost model: TPC-H Q05
   // on two nodes joined supplier to customer on the nation first (12 million rows at SF1).
   // Job tag /optimiser_off_join_rows_cluster: several nodes as before.
@@ -241,7 +244,8 @@ void XF_Flatten_Reorder_join::vReorderTables(void)
   Card_StreamSet* p_streamPrmAll = bJoinDp
       ? Card_StreamSet::pComputeConnectedPermutations(m_pCI->E.p_tableList, m_pCI->E.p_joinPredList,
                                                       m_pCI->E.p_filtPredList, pPipeline,
-                                                      bOneNode && ! AM::JOB::bHasTag("<optimiser_off_join_rows>"_Stz))
+                                                      bOneNode && ! AM::JOB::bHasTag("<optimiser_off_join_rows>"_Stz) &&
+                                                      ! AM::JOB::bHasTag("<jo_costs>"_Stz) && ! AM::JOB::bHasTag(C_JO_PICK))
       : Card_StreamSet::pComputeAllPermutations(m_pCI->E.p_tableList, m_pCI->E.p_joinPredList);
   //p_streamPrmAll->vDump(__func__);
 
@@ -317,11 +321,16 @@ void XF_Flatten_Reorder_join::vReorderTables(void)
 
   // Specific join order /jo ?
   if (AM::JOB::bHasTag(C_JO_PICK)) {
-    sJoinOrder= AM::JOB::szTagValue(C_JO_PICK);
-    // a tag without a value (written "/jo_pick=7" instead of "/jo_pick = 7")
-    if (! sJoinOrder)
-      sJoinOrder = "-1"_Stz;
-    i8 iJoinOrder = StrLib::iToI8((char*)sJoinOrder);
+    // "/jo_pick = 7" stores a number, "/jo_pick" alone no value: a number is
+    // not read as a string (that crashed the node)
+    i8 iJoinOrder = -1;
+    TagSet* pJobTags = MY::pJob()->pJobTags();
+    i8 i_Tag = pJobTags ? pJobTags->i_Find(C_JO_PICK) : -1;
+    if (i_Tag >= 0 && pJobTags->bIsInteger(i_Tag))
+      iJoinOrder = pJobTags->iValue(i_Tag);
+    else
+    if (i_Tag >= 0 && pJobTags->bIsString(i_Tag) && pJobTags->szValue(i_Tag))
+      iJoinOrder = StrLib::iToI8((char*) pJobTags->szValue(i_Tag));
     p_joinOrdering =
         Card_JoinOrdering::pPick(p_streamPrmAll, iJoinOrder);
 

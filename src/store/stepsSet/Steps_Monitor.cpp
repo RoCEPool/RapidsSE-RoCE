@@ -104,6 +104,7 @@ void Step::vMonitorUpdateNodeStatus(void) {
             pSock->bClose(sysCall);
             //delete pSock;
           }
+          STORE::DATACONN::vClose(pNode);
 
           //AM::pGrid()->vDecConnectedNodes();
 

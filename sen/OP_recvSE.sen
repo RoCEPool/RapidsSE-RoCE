@@ -19,7 +19,8 @@
 
   "<ansNode>" [job].tagSet@ tagSet.hasName assert
 
-  <ansNode> >int >ptr node.recvSocket@ to Socket[]
+  // (the first connection of the node or one of its data connections: Node.cpp, DATACONN)
+  <ansNode> >int >ptr node.recvSocketClaim to Socket[]
 ;
 
 /*----------------------------------------------------------------------------*/

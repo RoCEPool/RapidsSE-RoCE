@@ -29,9 +29,14 @@ namespace STORE
      bool bExplodes(Card_TableList* p_tableList, Card_FiltPredList* p_filtPredList,
                     Card_Deck* p_pipeline, Card_JoinPredList* p_joinPredList);
 
+     // how the rows of the stream get to the rows of a joined table (nJoinFanOut)
+     enum { JH_UNKNOWN = 0, JH_PTN_COLUMN, JH_REPLICATED, JH_BY_KEY, JH_BROADCAST };
      static i8 nJoinFanOut(Card_Deck* p_pipeline, Card_TableList* p_tableList,
                            char cTblSyn_join, Card_RlnConj* p_rlnConj,
-                    i8* pnProbePtns = nullptr);
+                    i8* pnProbePtns = nullptr, i8* peHow = nullptr);
+     // the cost of a join order on more than one node (Card_StreamPer.cpp)
+     static bool bClusterCost(void);
+     static d8 dClusterMoveWeight(void);
 
      eXK eJoinCast(CardIter* pCI,
                    Card_StreamPtn*  p_streamPtn,

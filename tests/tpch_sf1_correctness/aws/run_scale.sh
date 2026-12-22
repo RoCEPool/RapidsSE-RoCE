@@ -24,6 +24,10 @@
 #               with DuckDB's. tags:<a>,<b>@09,08: only those queries;
 #               tags:<a>,<b>@09,08+09:6: and Q09 six more times in each configuration, each run
 #               checked against DuckDB with its stage rows and hash join probes
+#               tags:<a>@09^09: and the probe of Q09 (aws/probe.py): the cost of every join order, the
+#               cheapest order of each starting table run, where the cores are while it runs
+#               <ref>::tags:<...>: the comparison with <ref> (both builds, all 22 queries), then
+#               the tags part on the same machines
 #   TAG_EXTRA   with tags:, job tags added to every configuration, comma separated
 #
 # A cluster of two nodes (node 1 is this machine and runs this script, DuckDB and the client):
@@ -100,7 +104,7 @@ export DEBIAN_FRONTEND=noninteractive
 $SUDO apt-get update -qq >> "$WORK/deps.log" 2>&1
 $SUDO apt-get install -y -qq build-essential cmake git git-lfs pkg-config autoconf automake libtool bison flex \
     libssl-dev zlib1g-dev uuid-dev openjdk-17-jre-headless python3 python3-pip curl util-linux \
-    bc unzip tar gzip xz-utils clang cpio file wget patch rsync perl m4 gawk procps python3-dev binutils \
+    bc unzip tar gzip xz-utils clang cpio file wget patch rsync perl m4 gawk procps python3-dev binutils gdb \
     >> "$WORK/deps.log" 2>&1 || fail "apt-get install (see deps.log)"
 pip3 install --break-system-packages -q duckdb >> "$WORK/deps.log" 2>&1 || fail "pip install duckdb"
 done_ "duckdb $(python3 -c 'import duckdb; print(duckdb.__version__)')"
@@ -129,7 +133,7 @@ if [ "$NODES" = 2 ]; then
   phase node2 "node 2: packages and its own copy of the node files"
   if [ -n "$NODE2_HOST" ]; then
     # node 2 compiles the generated query code itself and runs the same client-less binary
-    on2 "export DEBIAN_FRONTEND=noninteractive; sudo apt-get update -qq && sudo apt-get install -y -qq build-essential clang util-linux procps iputils-ping" \
+    on2 "export DEBIAN_FRONTEND=noninteractive; sudo apt-get update -qq && sudo apt-get install -y -qq build-essential clang util-linux procps iputils-ping gdb python3" \
       >> "$WORK/deps.log" 2>&1 || fail "packages of node 2 (see deps.log)"
     # node 2 writes its node logs under the same paths as node 1 ($WORK/...), on its own disk
     on2 "sudo mkdir -p $WORK $NODE2_DIR $REPO_DIR/tests/tpch_sf1_correctness/reports && sudo chown \$(id -u):\$(id -g) $WORK $NODE2_DIR && sudo chown -R \$(id -u):\$(id -g) $REPO_DIR/tests/tpch_sf1_correctness/reports" || fail "directories of node 2"
@@ -162,21 +166,47 @@ if [ ! -f "$DATA/lineitem.tbl" ]; then
 fi
 done_ "$(du -sh "$DATA" | cut -f1), lineitem $(wc -l < "$DATA/lineitem.tbl") rows"
 
-if [ -n "${BASE_REF:-}" ] && [ "${BASE_REF#tags:}" != "$BASE_REF" ]; then
-  SWITCHES=${BASE_REF#tags:}
+# The switches of tags:<...> off and on, the probe and the connection sweep (see BASE_REF above).
+# $1: what follows "tags:"; $2: where the report goes.
+run_tags() {
+  SWITCHES=$1
+  TAGS_MATRIX=$2
   # tags:<a>,<b>@<q>,<q>: only those queries (default all 22)
   TAG_QUERIES=
   TAG_REPEAT=
+  TAG_PROBE=
+  # tags:<a>,<b>@<q>^<q>: and the probe of query q (tag_ab.py --probe: join order costs, forced orders, threads)
+  case "$SWITCHES" in *^*) TAG_PROBE=${SWITCHES#*^}; SWITCHES=${SWITCHES%%^*};; esac
   # tags:<a>,<b>@<q>,<q>+<q>:<n>: and run query q n times more in each configuration (tag_ab.py --repeat)
   case "$SWITCHES" in *+*) TAG_REPEAT=${SWITCHES#*+}; SWITCHES=${SWITCHES%%+*};; esac
   case "$SWITCHES" in *@*) TAG_QUERIES=${SWITCHES#*@}; SWITCHES=${SWITCHES%%@*};; esac
   phase tags "one load, the queries with $SWITCHES off and on, the changed plans timed"
   TPCH_SCALE=$SF TPCH_SE_PARTITIONS=$PARTS TPCH_SE_THREADS=$THREADS TPCH_SE_SIZE=$SE_SIZE TPCH_SE_LOAD_TIMEOUT=14400 \
-    python3 -u "$REPO_DIR/tests/tpch_sf1_correctness/aws/tag_ab.py" --switches "$SWITCHES" ${TAG_QUERIES:+--queries "$TAG_QUERIES"} ${TAG_REPEAT:+--repeat "$TAG_REPEAT"} ${TAG_EXTRA:+--extra-tags "$TAG_EXTRA"} --data-dir "$DATA" \
-      --out "$WORK/ab" --timeout "$QTIMEOUT" --matrix "$WORK/matrix.md" 2>&1 \
+    python3 -u "$REPO_DIR/tests/tpch_sf1_correctness/aws/tag_ab.py" --switches "$SWITCHES" ${TAG_QUERIES:+--queries "$TAG_QUERIES"} ${TAG_REPEAT:+--repeat "$TAG_REPEAT"} ${TAG_PROBE:+--probe "$TAG_PROBE" --time-all} ${TAG_EXTRA:+--extra-tags "$TAG_EXTRA"} --data-dir "$DATA" \
+      --out "$WORK/ab" --timeout "$QTIMEOUT" --matrix "$TAGS_MATRIX" 2>&1 \
     | while IFS= read -r l; do echo "$l" >> "$WORK/ab.log"; status "$l"; done
   RC=${PIPESTATUS[0]}
   done_ "tag_ab exit $RC"
+  # with a probe: the same queries with 16 data connections (tag_ab ran with the default, one a
+  # partition), the bytes each machine sends sampled (aws/conn_sweep.py); one load a value
+  if [ -n "$TAG_PROBE" ]; then
+    phase conns "the queries with SE_DATA_SOCKETS ${CONN_VALUES:-16}: time and send rate"
+    TPCH_SCALE=$SF TPCH_SE_PARTITIONS=$PARTS TPCH_SE_THREADS=$THREADS TPCH_SE_SIZE=$SE_SIZE TPCH_SE_LOAD_TIMEOUT=14400 \
+      python3 -u "$REPO_DIR/tests/tpch_sf1_correctness/aws/conn_sweep.py" --values "${CONN_VALUES:-16}" ${TAG_QUERIES:+--queries "$TAG_QUERIES"} \
+        --data-dir "$DATA" --out "$WORK/ab" --timeout "$QTIMEOUT" 2>&1 \
+      | while IFS= read -r l; do echo "$l" >> "$WORK/ab.log"; status "$l"; done
+    RC2=${PIPESTATUS[0]}
+    [ -f "$WORK/ab/conn_sweep.md" ] && cat "$WORK/ab/conn_sweep.md" >> "$TAGS_MATRIX"
+    done_ "conn_sweep exit $RC2"
+  fi
+}
+
+# <ref>::tags:<...>: the comparison with <ref> first, then the tags part on the same machines
+TAGS_AFTER=
+case "${BASE_REF:-}" in *::tags:*) TAGS_AFTER=${BASE_REF#*::tags:}; BASE_REF=${BASE_REF%%::tags:*};; esac
+
+if [ -n "${BASE_REF:-}" ] && [ "${BASE_REF#tags:}" != "$BASE_REF" ]; then
+  run_tags "${BASE_REF#tags:}" "$WORK/matrix.md"
   echo "DONE rc=$RC" > "$WORK/result"
   status "DONE (tag_ab exit $RC)"
   exit 0
@@ -232,6 +262,12 @@ if [ -n "${BASE_REF:-}" ]; then
     | while IFS= read -r l; do echo "$l" >> "$WORK/ab.log"; case "$l" in base*|head*|*"did not come up"*|*rror*) status "$l";; esac; done
   [ -f "$WORK/ab/ab_scale.md" ] && { echo >> "$WORK/matrix.md"; cat "$WORK/ab/ab_scale.md" >> "$WORK/matrix.md"; done_ "comparison added to the report"; } \
     || status "the comparison did not finish (see ab.log; the partial numbers are in ab/)"
+fi
+if [ -n "$TAGS_AFTER" ]; then
+  RC_ALL=$RC
+  run_tags "$TAGS_AFTER" "$WORK/tags_matrix.md"
+  [ -f "$WORK/tags_matrix.md" ] && { echo >> "$WORK/matrix.md"; cat "$WORK/tags_matrix.md" >> "$WORK/matrix.md"; }
+  RC=$RC_ALL
 fi
 echo "DONE rc=$RC" > "$WORK/result"
 status "DONE (run_all exit $RC; exit 1 means not every query passed)"
