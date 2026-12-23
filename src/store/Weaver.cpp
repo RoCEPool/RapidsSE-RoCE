@@ -150,6 +150,12 @@ void Weaver::vTags(void)
   _precondition_(_ADDRESS_, _MAGIC_, CN_WEAVER, _FOOTER_);
 
   vConcat_cmd("  tag <optimised> = 1 endTag\n"_Stz);
+
+  // The pipeline of a query ends with one cascade of markers: an operator
+  // cleans up and exits when it has passed the ending marker on (see
+  // [op].singleEnd?). Switch: job tag <optimiser_off_single_end>.
+  if (! AM::JOB::bHasTag("<optimiser_off_single_end>"_Stz) && ! AM::JOB::bHasTag("<optimiser_off_all>"_Stz))
+    vConcat_cmd("  tag <singleEnd> = 1 endTag\n"_Stz);
 }
 
 /*----------------------------------------------------------------------------*/

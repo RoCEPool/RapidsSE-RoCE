@@ -57,6 +57,34 @@
 ;
 
 /*----------------------------------------------------------------------------*/
+/* handler for EV_M_ENDING operand                                            */
+/* (single end cascade: the marker is sent on, then the operator cleans up    */
+/* and exits; see op__singleEndFinish)                                        */
+/*----------------------------------------------------------------------------*/
+: ptnSendSE_ENDING \handler
+
+  // the marker handed to the operators directly is not sent on
+  [op].endMode@ 2 == if
+    PipeIn[].delete
+    [pipeline].endAllOps
+    LogicUnit[].cleanup
+    [op].ackJobTask
+    false // calling op_loop exits
+    exit
+  then
+
+  PipeIn[].sendToPtnTasks discard
+
+  [op].singleEnd? if
+    LogicUnit[].cleanup
+    [op].ackJobTask
+    false // calling op_loop exits
+  else
+    true
+  then
+;
+
+/*----------------------------------------------------------------------------*/
 /* handler for EV_M_EXITING operand                                           */
 /*----------------------------------------------------------------------------*/
 : ptnSendSE_EXITING \handler
@@ -105,6 +133,7 @@
 
   find: ptnSendSE_CANCELLING  EV_M_CANCELLING  [op].handler!
   find: ptnSendSE_CLEANING    EV_M_CLEANING    [op].handler!
+  find: ptnSendSE_ENDING      EV_M_ENDING      [op].handler!
   find: ptnSendSE_EXITING     EV_M_EXITING     [op].handler!
   find: ptnSendSE_STREAMDEF   EV_D_STREAMDEF   [op].handler!
   find: ptnSendSE_CRWBUFFER   EV_D_CRWBUFFER   [op].handler!

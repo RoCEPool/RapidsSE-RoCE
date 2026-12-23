@@ -182,6 +182,7 @@ namespace STORE
     // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
     bool m_bCompilerToExit;
+    bool m_bSwallowMarkers; // a marker piped out is dropped (single end cascade: the operator's own cleanup)
     bool m_bIsLftCrwBuffer; // left buffer is a CRW buffer (joins)
 
     eEK  m_eExprKind;

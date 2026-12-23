@@ -59,6 +59,8 @@ Pipeline::Pipeline(Job*        pPipelineJob,
   m_bInternalError = false;
   m_bLowMemory    = false;
   m_bNodeLossAbort = false;
+  m_iDirectEnd = 0;
+  m_iEndAll = 0;
     
   m_ixAccum0 = 0;
   m_ixAccum1 = 0;
@@ -298,6 +300,43 @@ bool Pipeline::bLowMemory(void)
     vDebugPoint();
 
   return m_bLowMemory;
+}
+
+/*----------------------------------------------------------------------------*/
+/* single end cascade: does the ending marker go to the operators directly?   */
+/*                                                                            */
+/* Passed from operator to operator, the marker crosses every stage, and at   */
+/* each crossing every partition sends it to every partition (2304 markers a  */
+/* stage on 48 partitions), one stage after the other. Directly: stage 0      */
+/* sends it to stage 1, which is on every node, and the first operator there  */
+/* that gets it hands one marker to each operator of its node (vEndAllOps).   */
+/* When the marker goes out every operator has seen the end of the data and   */
+/* waits, so the order no longer matters. The same on every node: it follows  */
+/* from the stages and operators of the pipeline. Switch: job tag             */
+/* <optimiser_off_direct_end>.                                                */
+/*----------------------------------------------------------------------------*/
+bool Pipeline::bDirectEnd(void)
+{
+  _precondition_(_ADDRESS_,_MAGIC_,CN_PIPELINE,_FOOTER_);
+
+  if (0 == m_iDirectEnd) {
+    bool bDirect = m_pVertexRoot && m_pVertexRoot->bDirectEnd() &&
+                   ! AM::JOB::bHasTag("<optimiser_off_direct_end>"_Stz);
+    m_iDirectEnd = bDirect ? 1 : 2;
+  }
+  return 1 == m_iDirectEnd;
+}
+
+/*----------------------------------------------------------------------------*/
+/* hand the ending marker to every operator of this node, once                */
+/*----------------------------------------------------------------------------*/
+void Pipeline::vEndAllOps(Task* pByTask)
+{
+  _precondition_(_ADDRESS_,_MAGIC_,CN_PIPELINE,_FOOTER_);
+
+  if (! __sync_bool_compare_and_swap(&m_iEndAll, 0, 1))
+    return;
+  m_pVertexRoot->vEndAllOps(pByTask);
 }
 
 /*----------------------------------------------------------------------------*/

@@ -14,6 +14,8 @@
 #include "Job.hpp"
 #include "Node_I.hpp"
 #include "LogicUnit.hpp"
+#include "Stream.hpp"
+#include "Stage.hpp"
 
 #include "MY.hpp"
 #include "TagConstants.h"
@@ -31,6 +33,7 @@ void Step::vAddSteps_LogicUnit(void)
   vAddStep("LogicUnit[].calledAgain@"_Stz,  &Step::vLogicUnitCalledAgainFetch);
   vAddStep("LogicUnit[].calledAgain!"_Stz,  &Step::vLogicUnitCalledAgainStore);
   vAddStep("LogicUnit[].cleanup"_Stz,       &Step::vLogicUnitCleanup);
+  vAddStep("LogicUnit[].swallow!"_Stz,      &Step::vLogicUnitSwallowStore);
   vAddStep("LogicUnit[].compilerToExit"_Stz,&Step::vLogicUnitCompilerToExit);
 
   vAddStep("LogicUnit[].diaryAction"_Stz,   &Step::vLogicUnitDiaryAction);
@@ -119,7 +122,38 @@ void Step::vLogicUnitCleanup(void)
 {
   ENTRY();
 
+  // with /stageTimes: when the operator cleans up and how long it takes, on
+  // the clock of the stage times
+  if (m_pOp.bIsNotNull() && AM::JOB::bHasTag("<stageTimes>"_Stz)) {
+    struct timespec xA, xB;
+    clock_gettime(CLOCK_REALTIME, &xA);
+    m_pLogicUnit->vCleanup();
+    clock_gettime(CLOCK_REALTIME, &xB);
+    i8 iA = (i8) xA.tv_sec * 1000000 + xA.tv_nsec / 1000, iB = (i8) xB.tv_sec * 1000000 + xB.tv_nsec / 1000;
+    vTrace("opClean %s %s ptn %lld at %lld took %lld\n"_Stz, m_pOp->pStream()->pStage()->szStageNm(), m_pOp->szOpNm(),
+           (long long) m_pOp->tLglPtn().iAsI8(), (long long) iA, (long long) (iB - iA));
+    EXIT();
+    return;
+  }
+
   m_pLogicUnit->vCleanup();
+
+  EXIT();
+}
+
+/*----------------------------------------------------------------------------*/
+/* LogicUnit[].swallow! -- markers that this operator pipes out are dropped   */
+/*                                                                            */
+/* Single end cascade (job tag <singleEnd>): an operator that has passed the  */
+/* ending marker on runs its own handler of the cleaning marker on a marker   */
+/* of its own; what that handler pipes out must not reach the next operator,  */
+/* which cleans up when the ending marker gets there.                         */
+/*----------------------------------------------------------------------------*/
+void Step::vLogicUnitSwallowStore(void)
+{
+  ENTRY();
+
+  m_pLogicUnit->m_bSwallowMarkers = m_oDataStack.iPopIntBol(__func__) != 0;
 
   EXIT();
 }

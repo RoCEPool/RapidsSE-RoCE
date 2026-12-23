@@ -201,6 +201,7 @@ LogicUnit::LogicUnit(void)
   m_xpNow = new Now;
 
   m_bCompilerToExit = false;
+  m_bSwallowMarkers = false;
   m_bIsLftCrwBuffer = false;
 
   m_eExprKind = EK_NONE;

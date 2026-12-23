@@ -34,6 +34,8 @@ void Step::vAddSteps_Op(void)
   
   vAddStep("[op]"_Stz,                  &Step::vOpGet);
   vAddStep("[op].ackJobTask"_Stz,       &Step::vOpAckJobTask);
+  vAddStep("[op].singleEnd?"_Stz,       &Step::vOpSingleEnd);
+  vAddStep("[op].endMode@"_Stz,         &Step::vOpEndMode);
   vAddStep("[op].disableAllocate"_Stz,  &Step::vOpDisableAllocate);
   vAddStep("[op].enableAllocate"_Stz,   &Step::vOpEnableAllocate);
   vAddStep("[op].eventCountInc"_Stz,    &Step::vOpEventCountInc);
@@ -65,10 +67,62 @@ void Step::vOpAckJobTask(void)
 {
   ENTRY();
 
+  // with /stageTimes: when each operator of the job ends, on the clock of the
+  // stage times, so that the time after the last call of the last stage (the
+  // markers that end the operators one after the other) can be laid out
+  if (AM::JOB::bHasTag("<stageTimes>"_Stz)) {
+    struct timespec xReal;
+    clock_gettime(CLOCK_REALTIME, &xReal);
+    vTrace("opAck %s %s ptn %lld at %lld\n"_Stz, m_pOp->pStream()->pStage()->szStageNm(), m_pOp->szOpNm(),
+           (long long) m_pOp->tLglPtn().iAsI8(), (long long) ((i8) xReal.tv_sec * 1000000 + xReal.tv_nsec / 1000));
+  }
+
 	if (bIsSecondary())
 		m_pOp->vAckJobTask(this);
 	else
     m_pOp->vAckJobTask();
+}
+
+/*----------------------------------------------------------------------------*/
+/* [op].singleEnd? -- does the job end with one cascade of markers?           */
+/*                                                                            */
+/* The weaver tags the pipelines of queries <singleEnd> (Weaver::vTags). In   */
+/* such a job an operator cleans up and exits when it has passed the ending   */
+/* marker on, and the cleaning and exiting markers do not follow it through   */
+/* every stage: two cascades of markers less, each of which every partition   */
+/* of a stage sends to every partition of the next.                           */
+/*----------------------------------------------------------------------------*/
+void Step::vOpSingleEnd(void)
+{
+  ENTRY();
+
+  m_oDataStack.vPushInt(AM::JOB::bHasTag("<singleEnd>"_Stz) ? 1 : 0);
+
+  EXIT();
+}
+
+/*----------------------------------------------------------------------------*/
+/* [op].endMode@ -- what this operator does with the ending marker            */
+/*                                                                            */
+/*   0  passes it on (the job is not tagged <singleEnd>)                      */
+/*   1  passes it on, then cleans up and exits                                */
+/*   2  cleans up and exits: the marker was handed to it, and to every other  */
+/*      operator of the node, directly (Pipeline::bDirectEnd); stage 0 still  */
+/*      passes it on, to stage 1                                              */
+/*----------------------------------------------------------------------------*/
+void Step::vOpEndMode(void)
+{
+  ENTRY();
+
+  i8 iMode = 0;
+  if (AM::JOB::bHasTag("<singleEnd>"_Stz)) {
+    iMode = 1;
+    if (m_pOp->pStream()->pStage()->i_Stage() >= 1 && m_pOp->pPipeline()->bDirectEnd())
+      iMode = 2;
+  }
+  m_oDataStack.vPushInt(iMode);
+
+  EXIT();
 }
 
 /*----------------------------------------------------------------------------*/
@@ -386,6 +440,13 @@ void Step::vOpPipeOut(void)
   ENTRY();
   
   Operand* pOperand = _pOperand(m_oDataStack.pPopPtr(__func__));
+
+  // single end cascade: the marker of the operator's own cleanup stays here
+  // (markers are not allocated one by one: there is nothing to free)
+  if (m_pLogicUnit->m_bSwallowMarkers && ! BufferId::bIsBufferId(pOperand) && pOperand->bIsMarker()) {
+    EXIT();
+    return;
+  }
 
   if(! BufferId::bIsBufferId(pOperand)) {
     if(DataBuffer::bIsDataBuffer(pOperand->eGetClassNo())) {

@@ -1116,6 +1116,7 @@ void vJobIdLastJobIdFetch(void);
   void vLogicUnitCalledAgainFetch(void);
   void vLogicUnitCalledAgainStore(void);
   void vLogicUnitCleanup(void);
+  void vLogicUnitSwallowStore(void);
   void vLogicUnitCompilerToExit(void);
   void vLogicUnitDiaryAction(void);
   void vLogicUnitDiaryDir(void);
@@ -1323,6 +1324,9 @@ void vJobIdLastJobIdFetch(void);
 
   // op
   void vOpAckJobTask(void);
+  void vOpSingleEnd(void);
+  void vOpEndMode(void);
+  void vPipelineOfOpEndAllOps(void);
   void vOpDisableAllocate(void);
   void vOpEnableAllocate(void);
   void vOpEnqueOperand(void);

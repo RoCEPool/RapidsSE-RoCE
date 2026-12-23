@@ -46,6 +46,8 @@ namespace STORE
     bool m_bInternalError;
     bool m_bLowMemory;
     bool m_bNodeLossAbort;
+    i8   m_iDirectEnd;  // single end cascade: 0 not known yet, 1 the ending marker goes to the operators directly, 2 not
+    i8   m_iEndAll;     // 1 when the operators of this node have been handed the ending marker
         
     // must be last
     Footer m_xFooter;
@@ -76,6 +78,8 @@ namespace STORE
     void vLowMemory(bool bLowMemory);
     bool bLowMemory(void);
     void vNodeLossAbort(void);
+    bool bDirectEnd(void);
+    void vEndAllOps(Task* pByTask);
     i8   iOriginNodeId(void);
     Op*  pOp0(void);
     i8   nOpsOnNode(i8 iNode);

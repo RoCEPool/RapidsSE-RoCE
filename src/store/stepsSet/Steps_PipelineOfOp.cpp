@@ -36,6 +36,7 @@ void Step::vAddSteps_PipelineOfOp(void)
 {
   vAddStep("[pipeline]"_Stz,                &Step::vPipelineOfOpGet);
   
+  vAddStep("[pipeline].endAllOps"_Stz,      &Step::vPipelineOfOpEndAllOps);
   vAddStep("[pipeline].addAccum"_Stz,       &Step::vPipelineOfOpAddAccum);
   vAddStep("[pipeline].cancelled@"_Stz,     &Step::vPipelineOfOpCancelledFetch);
   vAddStep("[pipeline].cancelled!"_Stz,     &Step::vPipelineOfOpCancelledStore);
@@ -308,6 +309,19 @@ void Step::vPipelineOfOpPulsedStore(void)
   
   pPipeline->vPulsed(m_oDataStack.iPopBol(__func__));
   
+  EXIT();
+}
+
+/*----------------------------------------------------------------------------*/
+/* [pipeline].endAllOps -- hand the ending marker to every operator of this   */
+/*                         node (once a pipeline; Pipeline::vEndAllOps)       */
+/*----------------------------------------------------------------------------*/
+void Step::vPipelineOfOpEndAllOps(void)
+{
+  ENTRY();
+
+  m_pOp->pPipeline()->vEndAllOps(this);
+
   EXIT();
 }
 

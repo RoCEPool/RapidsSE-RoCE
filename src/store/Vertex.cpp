@@ -16,6 +16,7 @@
 #include "VertexSpec.hpp"
 #include "StageSpec.hpp"
 #include "Pipeline.hpp"
+#include "Marker.hpp"
 
 #include "SP_PipeWork.hpp"
 
@@ -140,6 +141,70 @@ void Vertex::vNodeLossAbort(void)
       Stream* pStream = pStage->pGet(i_Stream);
 
       pStream->vNodeLossAbort();
+    }
+  }
+}
+
+/*----------------------------------------------------------------------------*/
+/* can the ending marker be handed to every operator of a node directly?      */
+/*                                                                            */
+/* Single end cascade, second step (Pipeline::bDirectEnd). The marker has to  */
+/* reach every node by itself: it does when stage 1, to which stage 0 sends   */
+/* it, is on all partitions. Operators that run as several tasks of one       */
+/* partition (ptnSendSE, ptnConsume) are not handled.                         */
+/*----------------------------------------------------------------------------*/
+bool Vertex::bDirectEnd(void)
+{
+  _precondition_(_ADDRESS_,_MAGIC_,CN_VERTEX,_FOOTER_);
+
+  if (nStages() < 3)
+    return false;
+
+  Stage* pStage1 = m_pDeck->pGet(1);
+  if (pStage1->nItems() < 1)
+    return false;
+  StageSpec* pSpec1 = pStage1->pStageSpec();
+  if (pSpec1->bNodeTopo() || YG_ALL_PARTITIONS != pSpec1->eStageTopology())
+    return false;
+
+  for (i8 i_Stage = 0; i_Stage < nStages(); i_Stage++) {
+    Stage* pStage = m_pDeck->pGet(i_Stage);
+    for (i8 i_Stream = 0; i_Stream < pStage->nItems(); i_Stream++) {
+      Stream* pStream = pStage->pGet(i_Stream);
+      for (i8 i_Op = 0; i_Op < pStream->nItems(); i_Op++) {
+        Stz* szOpNm = pStream->pGet(i_Op)->szOpNm();
+        if (0 == strncmp((const char*) szOpNm->azChar(), "ptn", 3))
+          return false;
+      }
+    }
+  }
+
+  return true;
+}
+
+/*----------------------------------------------------------------------------*/
+/* hand the ending marker to every operator of this node                      */
+/*                                                                            */
+/* Not to stage 0, which has passed it on, nor to the first operator of the   */
+/* streams of stage 1, which get it from stage 0 (one of them calls this).    */
+/*----------------------------------------------------------------------------*/
+void Vertex::vEndAllOps(Task* pByTask)
+{
+  _precondition_(_ADDRESS_,_MAGIC_,CN_VERTEX,_FOOTER_);
+
+  for (i8 i_Stage = 1; i_Stage < nStages(); i_Stage++) {
+    Stage* pStage = m_pDeck->pGet(i_Stage);
+    for (i8 i_Stream = 0; i_Stream < pStage->nItems(); i_Stream++) {
+      Stream* pStream = pStage->pGet(i_Stream);
+      if (! pStream->bOnThisNode())
+        continue;
+      for (i8 i_Op = (1 == i_Stage) ? 1 : 0; i_Op < pStream->nItems(); i_Op++) {
+        Op* pOp = pStream->pGet(i_Op);
+        if (! pOp->pTask())
+          continue;
+        Operand* pOperand = AM::MARKER::pNewMarker(OM_ENDINGMARKER, pOp->pOuterJobOfOp());
+        pOp->vAppendLeft(pOperand, pByTask);
+      }
     }
   }
 }

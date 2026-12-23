@@ -208,6 +208,31 @@ void Stream::vNodeLossAbort(void)
 }
 
 /*----------------------------------------------------------------------------*/
+/* are the operators of this stream on this node?                             */
+/* (the test of vNodeLossAbort)                                               */
+/*----------------------------------------------------------------------------*/
+bool Stream::bOnThisNode(void)
+{
+  _precondition_(_MAGIC_,CN_STREAM,_FOOTER_);
+
+  i8 iThisNodeId = MY::iNodeId();
+  i8 iOnNodeId = -1;
+
+  if (m_p_StageSpec->bNodeTopo()) {
+    if (YG_NEXT_NODE == m_p_StageSpec->eStageTopology()) {
+      if (iThisNodeId != pPipeline()->iOriginNodeId())
+        iOnNodeId = m_iNodeId;
+    }
+    else
+      iOnNodeId = m_iNodeId;
+  }
+  else
+    iOnNodeId = AM::pLglPtnMap()->iNodeId(m_tLglPtn);
+
+  return iOnNodeId == iThisNodeId;
+}
+
+/*----------------------------------------------------------------------------*/
 /* get pipeline for this stream                                               */
 /*----------------------------------------------------------------------------*/
 Pipeline* Stream::pPipeline(void)

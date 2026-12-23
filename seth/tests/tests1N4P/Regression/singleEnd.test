@@ -1,0 +1,79 @@
+/*----------------------------------------------------------------------------*/
+/* singleEnd.test -- a query ends with one cascade of markers                 */
+/*----------------------------------------------------------------------------*/
+
+// After the last row a pipeline used to send three markers through every
+// stage, one after the other: ending, cleaning, exiting. The pipeline of a
+// query (tag <singleEnd>, Weaver::vTags) now sends the ending marker only: an
+// operator cleans up and exits when it has passed it on (op__singleEndFinish).
+// Where stage 1 is on all partitions the ending marker is not passed through
+// the stages either: stage 0 sends it to stage 1 and the first operator of a
+// node that gets it hands it to the other operators of the node
+// (Pipeline::vEndAllOps; switch /optimiser_off_direct_end).
+// The switch /optimiser_off_single_end gives the three cascades back. Rows,
+// the rows of a LIMIT (the pipeline is left early), an empty result and an
+// error at run time must be what they were, and the statement after each of
+// them must run. The data and the expected rows of the joins are those of
+// broadcastKeyed.test.
+
+create table ${testName2}_b (id integer not null, g integer not null, w integer) partition by (g);
+success
+create index ${testName2}_b_Ix on ${testName2}_b (id);
+affected: 0
+create table ${testName2}_a (k integer not null, x integer, s varchar(30), t varchar(4)) partition by (k);
+success
+create index ${testName2}_a_Ix on ${testName2}_a (x);
+affected: 0
+load ${testName2}_b "../DATA/BcKeyed/b.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_a "../DATA/BcKeyed/a.tbl" <field_delimiter> = "|";
+success
+
+select count(*), sum(b.w), sum(a.k), count(a.s) from ${testName2}_a a, ${testName2}_b b where a.x = b.id;
+rows: (2570, 124205, 7581202, 2336)
+
+/optimiser_off_single_end
+select count(*), sum(b.w), sum(a.k), count(a.s) from ${testName2}_a a, ${testName2}_b b where a.x = b.id;
+rows: (2570, 124205, 7581202, 2336)
+
+/optimiser_off_direct_end
+select count(*), sum(b.w), sum(a.k), count(a.s) from ${testName2}_a a, ${testName2}_b b where a.x = b.id;
+rows: (2570, 124205, 7581202, 2336)
+
+/optimiser_off_direct_end
+select a.k from ${testName2}_a a, ${testName2}_b b where a.x = b.id limit 5;
+rows: 5
+
+select count(*), sum(a.k) from ${testName2}_b b, ${testName2}_a a where b.id = a.x and b.w < 20;
+rows: (488, 1441322)
+
+// the pipeline is left early
+select a.k from ${testName2}_a a, ${testName2}_b b where a.x = b.id limit 5;
+rows: 5
+
+/optimiser_off_single_end
+select a.k from ${testName2}_a a, ${testName2}_b b where a.x = b.id limit 5;
+rows: 5
+
+// no rows
+select a.k from ${testName2}_a a, ${testName2}_b b where a.x = b.id and b.w < 0;
+rows: 0
+
+// an error while the rows are read, and the statement after it
+select a.k / (b.w - b.w) from ${testName2}_a a, ${testName2}_b b where a.x = b.id;
+failure contains: 'divide by zero'
+
+select count(*), sum(a.k) from ${testName2}_b b, ${testName2}_a a where b.id = a.x and b.w < 20;
+rows: (488, 1441322)
+
+/optimiser_off_single_end
+select a.k / (b.w - b.w) from ${testName2}_a a, ${testName2}_b b where a.x = b.id;
+failure contains: 'divide by zero'
+
+select count(*), sum(b.w), sum(a.k), count(a.s) from ${testName2}_a a, ${testName2}_b b where a.x = b.id;
+rows: (2570, 124205, 7581202, 2336)
+
+drop table ${testName2}_a;
+success
+drop table ${testName2}_b;
+success
