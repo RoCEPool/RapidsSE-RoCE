@@ -31,3 +31,4 @@ gbyDirectFixed.test
 broadcastKeyed.test
 uniqueDeclared.test
 singleEnd.test
+havingTwoPass.test

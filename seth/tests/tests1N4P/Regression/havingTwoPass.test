@@ -1,0 +1,222 @@
+/*----------------------------------------------------------------------------*/
+/* havingTwoPass.test -- HAVING against a sum over all the groups, two passes */
+/*----------------------------------------------------------------------------*/
+
+// having sum(e) > (select sum(e) * c from the same tables) is answered either
+// from the groups kept in memory at the origin (having_groups) or, on a large
+// grid with many groups, with the sub-query as a first pass and the GROUP BY
+// and the HAVING of the second pass in the partitions (bHavingTwoPass in
+// Steps_SqlCompiler.cpp; the tag /having_two_pass asks for it here). The key
+// k is the partition column of a, which is joined last through its index on
+// x: the groups are final in their partition without a hash cast
+// (/optimiser_off_gbyagg_there: with one). The GROUP BY carries the value of
+// the sub-query as a key (/optimiser_off_scalar_gbyagg: it keeps its merges).
+// Every k has one row, so its sum is the w of its b row; the sum of all is
+// 124205 and 26 groups have w = 100 > 99.364. Expected rows from SQLite.
+// (The sum is a DECIMAL: an integer sum against a sub-query in a HAVING is not
+// implemented, with or without any of this.)
+
+create table ${testName2}_b (id integer not null, g integer not null, w integer) partition by (g);
+success
+create index ${testName2}_b_Ix on ${testName2}_b (id);
+affected: 0
+create table ${testName2}_a (k integer not null, x integer, s varchar(30), t varchar(4)) partition by (k);
+success
+create index ${testName2}_a_Ix on ${testName2}_a (x);
+affected: 0
+load ${testName2}_b "../DATA/BcKeyed/b.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_a "../DATA/BcKeyed/a.tbl" <field_delimiter> = "|";
+success
+
+select a.k, sum(b.w * 1.00) as v from ${testName2}_a a, ${testName2}_b b where a.x = b.id group by a.k having sum(b.w * 1.00) > (select sum(b.w * 1.00) * 0.0008 from ${testName2}_a a, ${testName2}_b b where a.x = b.id) order by a.k;
+ordered rows:
+  (9, 100.0000)
+  (211, 100.0000)
+  (413, 100.0000)
+  (615, 100.0000)
+  (817, 100.0000)
+  (1019, 100.0000)
+  (1221, 100.0000)
+  (1423, 100.0000)
+  (1625, 100.0000)
+  (1827, 100.0000)
+  (2029, 100.0000)
+  (2769, 100.0000)
+  (2971, 100.0000)
+  (3173, 100.0000)
+  (3375, 100.0000)
+  (3577, 100.0000)
+  (3779, 100.0000)
+  (3981, 100.0000)
+  (4183, 100.0000)
+  (4385, 100.0000)
+  (4587, 100.0000)
+  (4923, 100.0000)
+  (5125, 100.0000)
+  (5327, 100.0000)
+  (5529, 100.0000)
+  (5731, 100.0000)
+
+/having_two_pass
+select a.k, sum(b.w * 1.00) as v from ${testName2}_a a, ${testName2}_b b where a.x = b.id group by a.k having sum(b.w * 1.00) > (select sum(b.w * 1.00) * 0.0008 from ${testName2}_a a, ${testName2}_b b where a.x = b.id) order by a.k;
+ordered rows:
+  (9, 100.0000)
+  (211, 100.0000)
+  (413, 100.0000)
+  (615, 100.0000)
+  (817, 100.0000)
+  (1019, 100.0000)
+  (1221, 100.0000)
+  (1423, 100.0000)
+  (1625, 100.0000)
+  (1827, 100.0000)
+  (2029, 100.0000)
+  (2769, 100.0000)
+  (2971, 100.0000)
+  (3173, 100.0000)
+  (3375, 100.0000)
+  (3577, 100.0000)
+  (3779, 100.0000)
+  (3981, 100.0000)
+  (4183, 100.0000)
+  (4385, 100.0000)
+  (4587, 100.0000)
+  (4923, 100.0000)
+  (5125, 100.0000)
+  (5327, 100.0000)
+  (5529, 100.0000)
+  (5731, 100.0000)
+
+/having_two_pass /optimiser_off_gbyagg_there
+select a.k, sum(b.w * 1.00) as v from ${testName2}_a a, ${testName2}_b b where a.x = b.id group by a.k having sum(b.w * 1.00) > (select sum(b.w * 1.00) * 0.0008 from ${testName2}_a a, ${testName2}_b b where a.x = b.id) order by a.k;
+ordered rows:
+  (9, 100.0000)
+  (211, 100.0000)
+  (413, 100.0000)
+  (615, 100.0000)
+  (817, 100.0000)
+  (1019, 100.0000)
+  (1221, 100.0000)
+  (1423, 100.0000)
+  (1625, 100.0000)
+  (1827, 100.0000)
+  (2029, 100.0000)
+  (2769, 100.0000)
+  (2971, 100.0000)
+  (3173, 100.0000)
+  (3375, 100.0000)
+  (3577, 100.0000)
+  (3779, 100.0000)
+  (3981, 100.0000)
+  (4183, 100.0000)
+  (4385, 100.0000)
+  (4587, 100.0000)
+  (4923, 100.0000)
+  (5125, 100.0000)
+  (5327, 100.0000)
+  (5529, 100.0000)
+  (5731, 100.0000)
+
+/having_two_pass /optimiser_off_scalar_gbyagg
+select a.k, sum(b.w * 1.00) as v from ${testName2}_a a, ${testName2}_b b where a.x = b.id group by a.k having sum(b.w * 1.00) > (select sum(b.w * 1.00) * 0.0008 from ${testName2}_a a, ${testName2}_b b where a.x = b.id) order by a.k;
+ordered rows:
+  (9, 100.0000)
+  (211, 100.0000)
+  (413, 100.0000)
+  (615, 100.0000)
+  (817, 100.0000)
+  (1019, 100.0000)
+  (1221, 100.0000)
+  (1423, 100.0000)
+  (1625, 100.0000)
+  (1827, 100.0000)
+  (2029, 100.0000)
+  (2769, 100.0000)
+  (2971, 100.0000)
+  (3173, 100.0000)
+  (3375, 100.0000)
+  (3577, 100.0000)
+  (3779, 100.0000)
+  (3981, 100.0000)
+  (4183, 100.0000)
+  (4385, 100.0000)
+  (4587, 100.0000)
+  (4923, 100.0000)
+  (5125, 100.0000)
+  (5327, 100.0000)
+  (5529, 100.0000)
+  (5731, 100.0000)
+
+/optimiser_off_having_groups
+select a.k, sum(b.w * 1.00) as v from ${testName2}_a a, ${testName2}_b b where a.x = b.id group by a.k having sum(b.w * 1.00) > (select sum(b.w * 1.00) * 0.0008 from ${testName2}_a a, ${testName2}_b b where a.x = b.id) order by a.k;
+ordered rows:
+  (9, 100.0000)
+  (211, 100.0000)
+  (413, 100.0000)
+  (615, 100.0000)
+  (817, 100.0000)
+  (1019, 100.0000)
+  (1221, 100.0000)
+  (1423, 100.0000)
+  (1625, 100.0000)
+  (1827, 100.0000)
+  (2029, 100.0000)
+  (2769, 100.0000)
+  (2971, 100.0000)
+  (3173, 100.0000)
+  (3375, 100.0000)
+  (3577, 100.0000)
+  (3779, 100.0000)
+  (3981, 100.0000)
+  (4183, 100.0000)
+  (4385, 100.0000)
+  (4587, 100.0000)
+  (4923, 100.0000)
+  (5125, 100.0000)
+  (5327, 100.0000)
+  (5529, 100.0000)
+  (5731, 100.0000)
+
+/optimiser_off_having_two_pass
+select a.k, sum(b.w * 1.00) as v from ${testName2}_a a, ${testName2}_b b where a.x = b.id group by a.k having sum(b.w * 1.00) > (select sum(b.w * 1.00) * 0.0008 from ${testName2}_a a, ${testName2}_b b where a.x = b.id) order by a.k;
+ordered rows:
+  (9, 100.0000)
+  (211, 100.0000)
+  (413, 100.0000)
+  (615, 100.0000)
+  (817, 100.0000)
+  (1019, 100.0000)
+  (1221, 100.0000)
+  (1423, 100.0000)
+  (1625, 100.0000)
+  (1827, 100.0000)
+  (2029, 100.0000)
+  (2769, 100.0000)
+  (2971, 100.0000)
+  (3173, 100.0000)
+  (3375, 100.0000)
+  (3577, 100.0000)
+  (3779, 100.0000)
+  (3981, 100.0000)
+  (4183, 100.0000)
+  (4385, 100.0000)
+  (4587, 100.0000)
+  (4923, 100.0000)
+  (5125, 100.0000)
+  (5327, 100.0000)
+  (5529, 100.0000)
+  (5731, 100.0000)
+
+// no group passes
+/having_two_pass
+select a.k, sum(b.w * 1.00) as v from ${testName2}_a a, ${testName2}_b b where a.x = b.id group by a.k having sum(b.w * 1.00) > (select sum(b.w * 1.00) * 0.01 from ${testName2}_a a, ${testName2}_b b where a.x = b.id) order by a.k;
+rows: 0
+
+select a.k, sum(b.w * 1.00) as v from ${testName2}_a a, ${testName2}_b b where a.x = b.id group by a.k having sum(b.w * 1.00) > (select sum(b.w * 1.00) * 0.01 from ${testName2}_a a, ${testName2}_b b where a.x = b.id) order by a.k;
+rows: 0
+
+drop table ${testName2}_a;
+success
+drop table ${testName2}_b;
+success
