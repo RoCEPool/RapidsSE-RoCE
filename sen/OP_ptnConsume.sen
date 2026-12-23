@@ -41,8 +41,28 @@
 : ptnConsume_EndingMarker \handler
 
   //"Operand:- EV_M_ENDING" .verbose
+
+  // single end cascade, the marker handed to the operators directly: one
+  // marker, whatever the number of senders (see EV_M_ENDING_handler)
+  [op].endMode@ 2 == if
+    PipeIn[].delete
+    [pipeline].endAllOps
+    LogicUnit[].cleanup
+    [op].ackJobTask
+    false // calling op_loop exits
+    exit
+  then
+
   Sends[].handleEnding if
     PipeIn[].pipeOut
+
+    // single end cascade: every sender has ended, so clean up and exit
+    [op].singleEnd? if
+      LogicUnit[].cleanup
+      [op].ackJobTask
+      false // calling op_loop exits
+      exit
+    then
   else
     PipeIn[].delete
   then

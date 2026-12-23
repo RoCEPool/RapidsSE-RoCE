@@ -334,6 +334,12 @@ void Step::vPhaseMark(const char* szPoint)
   clock_gettime(CLOCK_MONOTONIC, &xNow);
   double dMs = (double) xNow.tv_sec * 1000.0 + (double) xNow.tv_nsec / 1.0e6;
 
+  // the same moment on the clock of the stage times (/stageTimes), us, so that
+  // a stage's first and last call can be placed between "executing" and "executed"
+  struct timespec xReal;
+  clock_gettime(CLOCK_REALTIME, &xReal);
+  i8 iRealUs = (i8) xReal.tv_sec * 1000000 + xReal.tv_nsec / 1000;
+
   JobId tId = pJob->tJobId();
   // and the scheduler's lock statistics of this node so far (grabs, collisions):
   // the difference between "executing" and "executed" is the query's
@@ -344,11 +350,11 @@ void Step::vPhaseMark(const char* szPoint)
   i8* a = ENGINE::Schedule::gaiTrans;
   i8* y = ENGINE::Schedule::gaiYields;
   vTrace("[phase] %s J%04lld.%04lld %s %.3f sched %lld %lld bide %lld yield %lld wait %lld retire %lld"
-         " yieldWait %lld yieldOpLoop %lld\n"_Stz,
+         " yieldWait %lld yieldOpLoop %lld realtime %lld\n"_Stz,
          AM::pGrid()->pThisNode()->szNodeNm(), tId.uNodeId(), tId.uJobNo(), (Stz*) szPoint, dMs,
          (long long) iGrabs, (long long) iCollisions, (long long) a[TR_BIDE_FOR_OPERAND],
          (long long) a[TR_YIELD_FOR_OTHERS], (long long) a[TR_WAIT_FOR_RESUME], (long long) a[TR_RETIRE_THIS_TASK],
-         (long long) y[0], (long long) y[1]);
+         (long long) y[0], (long long) y[1], (long long) iRealUs);
 }
 
 /*----------------------------------------------------------------------------*/

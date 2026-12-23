@@ -65,6 +65,39 @@
 ;
 
 /*----------------------------------------------------------------------------*/
+/* single end cascade: the operator's own cleanup and exit                    */
+/*                                                                            */
+/* In a job tagged <singleEnd> (the pipeline of a query) an operator that has */
+/* passed the ending marker on does here what the cleaning and the exiting    */
+/* markers would make it do, and those two markers are not sent through the   */
+/* stages. Its handler of the cleaning marker runs on a marker of its own,    */
+/* which goes no further (LogicUnit[].swallow!).                              */
+/*----------------------------------------------------------------------------*/
+: op__singleEndFinish
+
+  PipeIn[].isNull assert
+
+  true LogicUnit[].swallow!
+
+  Marker[].newCleaningMarker
+  Marker[]\clear to PipeIn[]
+
+  EV_M_CLEANING [op].handler@ LogicUnit[].handler!
+  LogicUnit[].handler@ execute discard
+
+  PipeIn[].isNull not if
+    PipeIn[].delete
+  then
+
+  false LogicUnit[].swallow!
+
+  // ack the job task
+  [op].ackJobTask
+
+  false // calling op_loop exits
+;
+
+/*----------------------------------------------------------------------------*/
 /*                          STANDARD EVENT HANDLERS                           */
 /*----------------------------------------------------------------------------*/
 
@@ -87,7 +120,6 @@
 : EV_M_DATAPULSE_handler        \handler STANDARD_PIPEOUT ;
 : EV_M_DESTROY_handler          \handler STANDARD_PIPEOUT ;
 : EV_M_END_handler              \handler STANDARD_PIPEOUT ;
-: EV_M_ENDING_handler           \handler STANDARD_PIPEOUT ;
 : EV_M_EOS_handler              \handler STANDARD_PIPEOUT ;
 : EV_M_ERRORING_handler         \handler STANDARD_PIPEOUT ;
 : EV_M_FLUSH_handler            \handler STANDARD_PIPEOUT ;
@@ -103,6 +135,32 @@
 /*----------------------------------------------------------------------------*/
 /*                       NON-STANDARD EVENT HANDLERS                          */
 /*----------------------------------------------------------------------------*/
+
+/*----------------------------------------------------------------------------*/
+/* default handler for EV_M_ENDING operand                        (pipes out) */
+/* (single end cascade: then the operator cleans up and exits)                */
+/*----------------------------------------------------------------------------*/
+: EV_M_ENDING_handler \handler
+
+  [op].endMode@ locals| iEndMode |
+
+  // the marker was handed to this operator directly: it goes no further (the
+  // first operator of a node that gets it hands it to the others)
+  iEndMode 2 == if
+    PipeIn[].delete
+    [pipeline].endAllOps
+    op__singleEndFinish // calling op_loop exits
+    exit
+  then
+
+  PipeIn[]\clear [op].pipeout
+
+  iEndMode if
+    op__singleEndFinish // calling op_loop exits
+  else
+    true
+  then
+;
 
 /*----------------------------------------------------------------------------*/
 /* handler for eating operand                        (deletes pipein operand) */

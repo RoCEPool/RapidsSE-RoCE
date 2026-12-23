@@ -52,6 +52,25 @@
 
   //"Operand:- EV_M_ENDING" .verbose
   PipeIn[].delete
+
+  // single end cascade: every operator before the sink has cleaned up and
+  // exited, so the sink does the same and tells the start operator that the
+  // pipeline has exited (what sink_Cleaning and sink_Exiting do)
+  [op].singleEnd? if
+    LogicUnit[].cleanup
+
+    Marker[].newExit
+    Marker[].pipeToOutput
+
+    Marker[].newExitedMarker
+    Marker[].pipeOut
+
+    [op].ackJobTask
+
+    false // calling op_loop exits
+    exit
+  then
+
   Marker[].newEndedMarker
   Marker[].pipeOut
   true

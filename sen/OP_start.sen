@@ -83,6 +83,15 @@
   //"Operand:- EV_M_ERRORED" .verbose
   PipeIn[].delete
 
+  // single end cascade: once the ending marker has gone out the operators
+  // exit behind it, so nothing more can be sent through the stages
+  [pipeline].pulsed@ if
+    [op].singleEnd? if
+      true
+      exit
+    then
+  then
+
   // now pipeout a cleanup marker
   Marker[].newCleaningMarker
   Marker[].pipeOut
@@ -154,6 +163,15 @@
   "Operand:- start_InternalError EV_M_INTERNALERROR" .verbose
   PipeIn[].delete
 
+  // single end cascade: once the ending marker has gone out the operators
+  // exit behind it, so nothing more can be sent through the stages
+  [pipeline].pulsed@ if
+    [op].singleEnd? if
+      true
+      exit
+    then
+  then
+
   // toggle to default abnormal handlers for all data operands
   "default_abnormalHandlers" FIND execute
 
@@ -174,6 +192,15 @@
 
   //"Operand:- EV_M_LOWMEMORY" .verbose
   PipeIn[].delete
+
+  // single end cascade: once the ending marker has gone out the operators
+  // exit behind it, so nothing more can be sent through the stages
+  [pipeline].pulsed@ if
+    [op].singleEnd? if
+      true
+      exit
+    then
+  then
 
   // toggle to default abnormal handlers for all data operands
   "default_abnormalHandlers" FIND execute

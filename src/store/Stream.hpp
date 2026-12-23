@@ -53,6 +53,7 @@ namespace STORE
 
     Op*  pOp0(void);
     void vNodeLossAbort(void);
+    bool bOnThisNode(void);
 
     Pipeline* pPipeline(void);
     i8   i_PtnOfNode(void);

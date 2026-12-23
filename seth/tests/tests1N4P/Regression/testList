@@ -30,3 +30,4 @@ splitOriginGbyAgg.test
 gbyDirectFixed.test
 broadcastKeyed.test
 uniqueDeclared.test
+singleEnd.test

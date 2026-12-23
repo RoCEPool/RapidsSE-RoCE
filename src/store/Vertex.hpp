@@ -36,6 +36,8 @@ namespace STORE
     Deck* pDeck(void);
 
     void vNodeLossAbort(void);
+    bool bDirectEnd(void);
+    void vEndAllOps(Task* pByTask);
     Op*  pOp0(void);
     i8   nOpsOnNode(i8 iNode);
   

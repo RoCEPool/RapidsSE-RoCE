@@ -152,7 +152,10 @@ lookups and the rows read, doc/design/join-order-cost-cluster.md) and broadcast_
 (such a broadcast through an index that is declared unique, as `IxO_ORDERKEY` of orders in
 schema.sql, or with the job tag `/broadcast_keyed_unique`, sends another node only the rows
 whose key is not on the sending node; a unique index on other columns than the partition
-columns is declared, not enforced).
+columns is declared, not enforced) and single_end (the pipeline of a query sends one marker
+through its stages after the last row, not three: an operator cleans up and exits when it has
+passed the ending marker on; see doc/design/pipeline-single-end.md) and direct_end (that
+marker is handed to the operators of a node directly, not passed from stage to stage).
 
 Between the nodes of a cluster every node opens `SE_DATA_SOCKETS` (environment of the node,
 default one a partition of a node, 0: none) data connections to every other node next to the first connection; see
