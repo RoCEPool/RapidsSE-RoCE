@@ -19,6 +19,7 @@ namespace STORE
     // and partition, the calls and the rows passed in; logged when it goes
     // (a line "stageTime <stage> ..." per stage and partition)
     bool m_bStageTimes = false;
+    bool m_bDeferFree = false;
     i8   m_nStageNs = 0;
     i8   m_nStageCalls = 0;
     i8   m_nStageRows = 0;

@@ -175,6 +175,10 @@ run_tags() {
   TAG_QUERIES=
   TAG_REPEAT=
   TAG_PROBE=
+  # ...~conns at the end: after a probe, also the queries with other numbers of data connections
+  # (one more load a value; not by default: it is a question of its own)
+  TAG_CONNS=
+  case "$SWITCHES" in *~conns) TAG_CONNS=1; SWITCHES=${SWITCHES%~conns};; esac
   # tags:<a>,<b>@<q>^<q>: and the probe of query q (tag_ab.py --probe: join order costs, forced orders, threads)
   case "$SWITCHES" in *^*) TAG_PROBE=${SWITCHES#*^}; SWITCHES=${SWITCHES%%^*};; esac
   # tags:<a>,<b>@<q>,<q>+<q>:<n>: and run query q n times more in each configuration (tag_ab.py --repeat)
@@ -187,9 +191,9 @@ run_tags() {
     | while IFS= read -r l; do echo "$l" >> "$WORK/ab.log"; status "$l"; done
   RC=${PIPESTATUS[0]}
   done_ "tag_ab exit $RC"
-  # with a probe: the same queries with 16 data connections (tag_ab ran with the default, one a
+  # with a probe and ~conns: the same queries with 16 data connections (tag_ab ran with the default, one a
   # partition), the bytes each machine sends sampled (aws/conn_sweep.py); one load a value
-  if [ -n "$TAG_PROBE" ]; then
+  if [ -n "$TAG_PROBE" ] && [ -n "$TAG_CONNS" ]; then
     phase conns "the queries with SE_DATA_SOCKETS ${CONN_VALUES:-16}: time and send rate"
     TPCH_SCALE=$SF TPCH_SE_PARTITIONS=$PARTS TPCH_SE_THREADS=$THREADS TPCH_SE_SIZE=$SE_SIZE TPCH_SE_LOAD_TIMEOUT=14400 \
       python3 -u "$REPO_DIR/tests/tpch_sf1_correctness/aws/conn_sweep.py" --values "${CONN_VALUES:-16}" ${TAG_QUERIES:+--queries "$TAG_QUERIES"} \
@@ -256,6 +260,7 @@ if [ -n "${BASE_REF:-}" ]; then
 
   phase ab "$BASE_REF, then $REPO_REF: load, first statements, 22 queries each"
   TPCH_SCALE=$SF TPCH_SE_PARTITIONS=$PARTS TPCH_SE_THREADS=$THREADS TPCH_SE_SIZE=$SE_SIZE TPCH_SE_LOAD_TIMEOUT=14400 \
+    TPCH_TIMED_RUNS="${TPCH_TIMED_RUNS:-5}" \
     python3 -u "$REPO_DIR/tests/tpch_sf1_correctness/aws/ab_scale.py" --base "$BASE_DIR" --head "$REPO_DIR" \
       ${BASE2:+--base-node2 "$BASE2" --head-node2 "$HEAD2"} --data-dir "$DATA" --out "$WORK/ab" --timeout "$QTIMEOUT" \
       --labels "$BASE_REF,$REPO_REF" 2>&1 \

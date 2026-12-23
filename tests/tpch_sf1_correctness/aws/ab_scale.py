@@ -15,6 +15,7 @@ Writes <out>/ab_scale.json and <out>/ab_scale.md (base, head, change for the loa
 statements and each query).
 """
 import argparse, json, os, re, sys, time
+import statistics
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'scripts'))
@@ -84,7 +85,7 @@ def stages_of(lines):
     return out
 
 
-def run_with_stages(stmt, timeout, tags='', pattern=None):
+def run_with_stages(stmt, timeout, tags='', pattern=None, keep_stage_lines=False):
     """One run with /stageTimes (and tags): (rc, text, seconds, stages, the log lines matching
     pattern, of every node)."""
     n0 = log_lines()
@@ -92,7 +93,7 @@ def run_with_stages(stmt, timeout, tags='', pattern=None):
     time.sleep(1)
     pat = 'stageTime ' + ('|' + pattern if pattern else '')
     lines = new_log_lines(n0, pat)
-    return rc, text, dt, stages_of(lines), [l for l in lines if 'stageTime ' not in l]
+    return rc, text, dt, stages_of(lines), [l for l in lines if keep_stage_lines or 'stageTime ' not in l]
 
 
 def stage_times(stmt, timeout):
@@ -100,6 +101,36 @@ def stage_times(stmt, timeout):
     partitions of both nodes (ms), the rows it handled, the most of one partition (ms), and
     when it started and ended (ms from the first stage's start). Read from the engine logs."""
     return run_with_stages(stmt, timeout)[3]
+
+
+def end_of(lines):
+    """Where the execution of the run with /phaseTimes /stageTimes went, ms: from "executing" to
+    the first stage call, the stage calls, from the last stage call to "executed", and what the
+    operators spent freeing their structures (opFree lines: only those of 0.2 ms or more are
+    written; summed over the partitions, and the longest one). The phase marks carry the clock
+    of the stage times ("realtime"). None when the marks are not there (an older engine)."""
+    marks, first, last, free = [], None, None, []
+    for l in lines:
+        m = re.search(r'\[phase\] \S+ (J\d+\.\d+) (\w+) [\d.]+.* realtime (\d+)', l)
+        if m:
+            marks.append((m.group(1), m.group(2), int(m.group(3)) / 1000.0))
+        m = re.search(r'stageTime \S+ \d+ us calls \d+ rows \d+ first (\d+) last (\d+)', l)
+        if m:
+            f, e = int(m.group(1)) / 1000.0, int(m.group(2)) / 1000.0
+            first = f if first is None else min(first, f)
+            last = e if last is None else max(last, e)
+        m = re.search(r'opFree \w+ \S+ ptn -?\d+ took (\d+) us', l)
+        if m:
+            free.append(int(m.group(1)) / 1000.0)
+    jobs = [j for j, p, t in marks if p == 'optimise_start']
+    if not jobs or first is None:
+        return None
+    t0 = [t for j, p, t in marks if j == jobs[-1] and p == 'executing']
+    t1 = [t for j, p, t in marks if j == jobs[-1] and p == 'executed']
+    if not t0 or not t1:
+        return None
+    return {'execute': round(t1[-1] - t0[0], 1), 'before': round(first - t0[0], 1), 'stages': round(last - first, 1),
+            'after': round(t1[-1] - last, 1), 'free_sum': round(sum(free), 1), 'free_max': round(max(free, default=0.0), 1)}
 
 
 def run_tree(name, tree, tree2, data_dir, out, timeout):
@@ -125,7 +156,9 @@ def run_tree(name, tree, tree2, data_dir, out, timeout):
             d['sched'] = ph.pop('sched', None)          # the scheduler's statistics (phase_times.py)
             d['phases_ms'] = {k: round(v, 1) for k, v in ph.items()}
             if os.environ.get('TPCH_STAGE_TIMES', '1') != '0' and se.alive():
-                d['stages'] = stage_times(stmt, timeout)
+                rs = run_with_stages(stmt, timeout, tags='/phaseTimes\n', pattern=r'\[phase\]|opFree ', keep_stage_lines=True)
+                d['stages'] = rs[3]
+                d['end'] = end_of(rs[4])
         else:
             d['error'] = text[:200].replace('\n', ' ')
         res['queries'][q] = d
@@ -184,6 +217,33 @@ def main():
                                                           pct(fx, fy), bx if bx is not None else '-', by if by is not None else '-', pct(bx, by)))
     md.append('| **Total** (queries timed on both) | **%d** | **%d** | **%s** | **%d** | **%d** | **%s** |'
               % (tot[0], tot[1], pct(tot[0], tot[1]), tot[2], tot[3], pct(tot[2], tot[3])))
+    # The runs behind "best": the best of a few runs moves by itself (TPC-H Q01 at SF100 on two
+    # machines, the same code on two days: 714 to 785 ms and 630 to 713 ms), so a change is only
+    # a change when the runs of the two builds do not overlap.
+    md += ['', '### The timed runs: median and range, ms', '',
+           '| Query | %s median | %s range | %s median | %s range | change of the median | |' % (lb, lb, lh, lh),
+           '|---|---:|---|---:|---|---:|---|']
+    mt = [0.0, 0.0]
+    for q in c.QIDS:
+        rx, ry = b['queries'].get(q, {}).get('runs_ms') or [], h['queries'].get(q, {}).get('runs_ms') or []
+        if not rx or not ry:
+            continue
+        mx, my = statistics.median(rx), statistics.median(ry)
+        mt[0] += mx
+        mt[1] += my
+        overlap = min(rx) <= max(ry) and min(ry) <= max(rx)
+        md.append('| Q%s | %.0f | %d to %d | %.0f | %d to %d | %s | %s |' % (q, mx, min(rx), max(rx), my, min(ry), max(ry), pct(mx, my),
+                                                                    'the runs overlap' if overlap else ''))
+    md.append('| **Total** | **%.0f** | | **%.0f** | | **%s** | |' % (mt[0], mt[1], pct(mt[0], mt[1])))
+    md += ['', '### The run with the stage times: where its execution went, ms', '',
+           '| Query | %s execute | before the first stage call | after the last | freeing (sum / longest) | %s execute | before | after | freeing (sum / longest) |' % (lb, lh),
+           '|---|---:|---:|---:|---|---:|---:|---:|---|']
+    for q in c.QIDS:
+        ex, ey = b['queries'].get(q, {}).get('end'), h['queries'].get(q, {}).get('end')
+        def cells(e):
+            return '%.0f | %.0f | %.0f | %.0f / %.0f' % (e['execute'], e['before'], e['after'], e['free_sum'], e['free_max']) if e else '- | - | - | -'
+        if ex or ey:
+            md.append('| Q%s | %s | %s |' % (q, cells(ex), cells(ey)))
     md += ['', '### Stages: handler time summed over the partitions (ms), the five largest of each build', '',
            '| Query | %s stages, ms | %s largest | %s stages, ms | %s largest |' % (lb, lb, lh, lh), '|---|---:|---|---:|---|']
     def top(st):
