@@ -46,6 +46,9 @@
 #include "ConstFold.hpp"
 #include "CorrSemiJoin.hpp"
 #include "NameValidator.hpp"
+#include "Card_Table.hpp"
+
+namespace STORE { i8 nColumnDistinct(Table* pTable, i8 iCol); }
 #include "ExprValidator.hpp"
 #include "SetOpValidator.hpp"
 #include "PostProject.hpp"
@@ -1633,6 +1636,80 @@ namespace {
     return std::regex_replace(s, xMarker, "stageMarker");
   }
 
+  // Is the second pass over the tables the better plan for
+  //   having sum(e) > (select sum(e) * c from T where W) ?
+  //
+  // With the groups kept in memory (bRewriteHavingGroups) every group goes to
+  // the origin, which merges them in one thread: TPC-H Q11 at SF100 on two
+  // nodes of 24 partitions merged 3.0 million groups there in 671 ms of its
+  // 1016 ms, while the pass over nation, supplier and partsupp that the
+  // rewrite saves ended after 72 ms on the 48 partitions. With the sub-query
+  // kept the main pass groups in the partitions and the HAVING runs there
+  // (Card_Deck::bRepartition_gbyAgg), so only the groups that pass reach the
+  // origin; DuckDB also evaluates the scalar sub-query first and then filters
+  // the groups in its threads. On few partitions the second pass costs more
+  // than the merge (two nodes of two partitions, SF1: 25.6 against 37.5 ms),
+  // and with few groups the merge is nothing. So: at least 16 partitions in
+  // the grid and a GROUP BY on one integer column of a table with at least
+  // 8 million distinct values (2 s of merging if all of them were groups; Q11
+  // at SF100: 20 million ps_partkey, 3 million of them groups).
+  // Job tag /having_two_pass: always; /optimiser_off_having_two_pass: never.
+  bool bHavingTwoPass(const std::string& sStmt, const std::function<i8(const std::string&)>& nColumns)
+  {
+    if (AM::JOB::bHasTag("<optimiser_off_having_two_pass>"_Stz))
+      return false;
+    if (AM::JOB::bHasTag("<having_two_pass>"_Stz))
+      return true;
+    // the main pipeline: behind the last nested pipeline
+    size_t iEnd = sStmt.rfind("\n  end\n");
+    size_t iMain = sStmt.find("  stage stageStart", iEnd == std::string::npos ? 0 : iEnd);
+    if (iMain == std::string::npos)
+      return false;
+    std::string sMain = sStmt.substr(iMain);
+    static const std::regex xGby("gbyAgg \" groupBy  type INTEGER \\( 19 \\) \\$([0-9]+) aggregates ");
+    std::smatch mg;
+    if (! std::regex_search(sMain, mg, xGby))
+      return false;
+    i8 iKey = std::stoll(mg[1].str());
+
+    // the table and the column that $<iKey> is: the scans in front, in order
+    std::string sFront = sMain.substr(0, (size_t) mg.position(0));
+    static const std::regex xScan("scan rapids public ([A-Za-z0-9_]+)");
+    i8 iFirst = 1;
+    for (std::sregex_iterator it(sFront.begin(), sFront.end(), xScan), itEnd; it != itEnd; ++it) {
+      std::string sTable = (*it)[1].str();
+      i8 nCols = nColumns(sTable);
+      if (nCols <= 0)
+        return false;
+      if (iKey < iFirst + nCols) {
+        s256 sTbl;
+        sTbl.vSprint("%s"_Stz, sTable.c_str());
+        Table* pTable = Card_Table::pAccess_Table((Stz*) sTbl.azChar());
+        // The distinct values of the key: STORE::nColumnDistinct counts them
+        // in a sample of 64K rows and scales the count to the table only when
+        // the sample is mostly distinct; a key with a few rows each (four
+        // rows a ps_partkey: 16.9 thousand in the sample) is scaled here by
+        // the rows of the table.
+        i8 nDistinct = pTable ? STORE::nColumnDistinct(pTable, iKey - iFirst) : -1;
+        i8 jTableSize = 0, jRowSize = 0, nRowCount = 0;
+        if (pTable)
+          pTable->vGetGridEstimates(jTableSize, jRowSize, nRowCount);
+        static const i8 C_SAMPLE = 65536;
+        i8 nGroups = nDistinct;
+        if (nDistinct > 0 && nDistinct < C_SAMPLE / 2 && nRowCount > C_SAMPLE)
+          nGroups = (i8) ((d8) nRowCount * (d8) nDistinct / (d8) C_SAMPLE);
+        bool bTwoPass = AM::PTNMAP::nPtnsInGrid() >= 16 && nGroups >= 8000000;
+        if (AM::JOB::bHasTag(C_OPTIMISER_TRACE))
+          vTrace("having_two_pass: the GROUP BY key is column %lld of %s (%lld rows), about %lld distinct values, %lld partitions: %s\n"_Stz,
+                 (long long) (iKey - iFirst + 1), (Stz*) sTbl.azChar(), (long long) nRowCount, (long long) nGroups,
+                 (long long) AM::PTNMAP::nPtnsInGrid(), bTwoPass ? "second pass" : "groups in memory");
+        return bTwoPass;
+      }
+      iFirst += nCols;
+    }
+    return false;
+  }
+
   bool bRewriteHavingGroups(std::string& sStmt, std::string& sTags)
   {
     // the filter on the sub-query, right behind the group by in its stage
@@ -1866,7 +1943,8 @@ void Step::vSqlCompilerTransliterate(void)
       delete pIter;
       return n;
     };
-    if (bRewriteHavingGroups(sStmt, sHaving) || bRewriteHavingCte(sStmt, sHaving, nColumns)) {
+    if ((! bHavingTwoPass(sStmt, nColumns) && bRewriteHavingGroups(sStmt, sHaving)) ||
+        bRewriteHavingCte(sStmt, sHaving, nColumns)) {
       size_t iBegin = sStmt.find("\nbegin\n");
       if (iBegin != std::string::npos) {
         sStmt.insert(iBegin + 1, "  tag <havingGroups> = " + sHaving + " endTag\n"

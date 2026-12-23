@@ -444,6 +444,9 @@ jobs:
       - name: Data connections between the nodes, broadcast by key to the node that can need the row
         if: always()
         run: cd tests/tpch_sf1_correctness/scripts && python3 cluster_data_conns_check.py 4 2
+      - name: Q11 with its sub-query as a first pass and the groups in the partitions
+        if: always()
+        run: cd tests/tpch_sf1_correctness/scripts && python3 cluster_having_two_pass_check.py
       - name: Cached plans see a change made through the other node
         if: always()
         run: cd tests/tpch_sf1_correctness/scripts && python3 cluster_cache_check.py

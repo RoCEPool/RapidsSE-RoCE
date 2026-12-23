@@ -155,7 +155,12 @@ whose key is not on the sending node; a unique index on other columns than the p
 columns is declared, not enforced) and single_end (the pipeline of a query sends one marker
 through its stages after the last row, not three: an operator cleans up and exits when it has
 passed the ending marker on; see doc/design/pipeline-single-end.md) and direct_end (that
-marker is handed to the operators of a node directly, not passed from stage to stage).
+marker is handed to the operators of a node directly, not passed from stage to stage) and having_two_pass (a HAVING
+against a sum over all the groups keeps its sub-query on a grid of 16 partitions or more with
+many groups, and the GROUP BY and HAVING of the second pass run in the partitions; job tag
+`/having_two_pass` asks for it anywhere; doc/design/having-two-pass.md), scalar_gbyagg (a GROUP
+BY that carries the value of a scalar sub-query is made local or repartitioned like any other)
+and gbyagg_there (no hash cast for a GROUP BY on the partition column of the table joined last).
 
 Between the nodes of a cluster every node opens `SE_DATA_SOCKETS` (environment of the node,
 default one a partition of a node, 0: none) data connections to every other node next to the first connection; see

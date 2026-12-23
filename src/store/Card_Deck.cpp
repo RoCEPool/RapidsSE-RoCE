@@ -258,6 +258,14 @@ namespace
     i8   nOther  = 0;         // anything else but parentheses
   };
 
+  // a GROUP BY behind a scalar subquery, which it carries as a key, is made
+  // local or repartitioned like any other (bShapeOf, bRepartition_gbyAgg);
+  // /optimiser_off_scalar_gbyagg: it keeps its merges, as before
+  bool bScalarGbyAgg(void)
+  {
+    return ! AM::JOB::bHasTag("<optimiser_off_scalar_gbyagg>"_Stz) && ! AM::JOB::bHasTag("<optimiser_off_all>"_Stz);
+  }
+
   bool bShapeOf(Card* p_card, ColShape& rxShape)
   {
     if (! p_card || CK_EXPR != p_card->eCard())
@@ -272,12 +280,15 @@ namespace
         rxShape.szAggFn = pSym->szFacet(SF_AGG_FN);
         rxShape.nAggFn++;
       }
+      // (a key first: the key that carries the value of a scalar subquery
+      // through a GROUP BY, as in TPC-H Q11, is a $Kn that also names the
+      // column $n it was made from)
+      else if (pSym->bHasFacet(SF_KEY_COL) && (! pSym->bHasFacet(SF_EXP_COL) || bScalarGbyAgg()))
+        rxShape.nKeyCol++;
       else if (pSym->bHasFacet(SF_EXP_COL)) {
         rxShape.iExpCol = pSym->iTo_ordinal(SF_EXP_COL);
         rxShape.nExpCol++;
       }
-      else if (pSym->bHasFacet(SF_KEY_COL))
-        rxShape.nKeyCol++;
       else if (! pSym->bHasFacet(SF_PARENTHESIS))
         rxShape.nOther++;
     }
@@ -646,8 +657,9 @@ namespace STORE { i8 nColumnDistinct(Table* pTable, i8 iCol); }
 namespace
 {
   // the symbol of the key column of a GROUP BY to hash on, and its place, or null
-  Symbol* pRepartKey(CardIter* pCI, Card_OP* p_OP, i8 i_Main, i8& ri_Key)
+  Symbol* pRepartKey(CardIter* pCI, Card_OP* p_OP, i8 i_Main, i8& ri_Key, bool& rbThere)
   {
+    rbThere = false;
     Card_Key* p_key = p_OP->pSub_key();
     if (! p_key)
       return nullptr;
@@ -687,10 +699,41 @@ namespace
       if (bKeepOrigin() && pTable && pTable->pStreamDef() &&
           pTable->pStreamDef()->pGetColumn(pSym->iTo_ordinal(SF_TBL_COL) - 1)->bIsPtnKey())
         continue;
+      bool bThereKey = false;
+      // The key is the partition column of the table joined last: its rows
+      // were joined where they are and nothing has moved them since, so the
+      // rows of a key are in one partition and the groups are final there
+      // without a hash cast (rbThere). TPC-H Q11 with its subquery kept:
+      // partsupp is reached through ps_suppkey and grouped by ps_partkey.
+      // (/optimiser_off_gbyagg_there: hash cast as before.)
+      if (pTable && pTable->pStreamDef() &&
+          pTable->pStreamDef()->pGetColumn(pSym->iTo_ordinal(SF_TBL_COL) - 1)->bIsPtnKey() &&
+          ! AM::JOB::bHasTag("<optimiser_off_gbyagg_there>"_Stz) && ! AM::JOB::bHasTag("<optimiser_off_all>"_Stz)) {
+        bool bLast = false, bSeen = false;
+        for (i8 j = i_Main - 1; j >= 0 && ! bSeen; j--) {
+          Card* p_c = pCI->E.p_deck->pGetChild(j);
+          if (! p_c->bIsOp())
+            continue;
+          eCK e_c = p_c->eCard();
+          if (CK_o_HASH == e_c || CK_o_GBYAGG == e_c || CK_o_AGGREG == e_c || CK_o_ORDAGG == e_c ||
+              CK_o_SORT == e_c || CK_o_LIMIT == e_c || CK_o_TOP == e_c)
+            bSeen = true;
+          else if (CK_o_SCAN == e_c || CK_o_INDEXSCAN == e_c || CK_o_INDEXJOIN == e_c || CK_o_CROSSJOIN == e_c ||
+                   CK_o_KEYEXISTS == e_c || CK_o_KEYNOTEXISTS == e_c) {
+            Card_Table* p_table = p_c->pSub_table();
+            bLast = (CK_o_SCAN == e_c || CK_o_INDEXSCAN == e_c || CK_o_INDEXJOIN == e_c) &&
+                    AL_PARTITION == eLevelOf(p_c) &&
+                    p_table && p_table->pSymbol()->cTblSyn() == pSym->cTblSyn();
+            bSeen = true;
+          }
+        }
+        bThereKey = bLast;
+      }
       // (job tag /repart_gbyagg_any: any number, for tests on small tables)
       if (nDistinct < 64 * AM::PTNMAP::nPtnsInGrid() && ! AM::JOB::bHasTag("<repart_gbyagg_any>"_Stz))
         continue;
       ri_Key = i;
+      rbThere = bThereKey;
       return pSym;
     }
     return nullptr;
@@ -741,7 +784,8 @@ bool Card_Deck::bRepartition_gbyAgg(CardIter* pCI)
     // HAVING or filter cuts down (the DISTINCT of the keys a decorrelated
     // subquery joins on, TPC-H Q02) leaves the rows as many: it does not count.
     bool bStraight = true;
-    for (i8 j = 0; j < i_Main && bStraight; j++) {
+    bool bScalarAhead = false;
+    for (i8 j = 0; j < i_Main; j++) {
       Card* p_c = pGetChild(j);
       eCK e_c = p_c->bIsOp() ? p_c->eCard() : CK_NONE;
       if (CK_o_GBYAGG == e_c && AL_PARTITION == eLevelOf(p_c)) {
@@ -756,6 +800,18 @@ bool Card_Deck::bRepartition_gbyAgg(CardIter* pCI)
           CK_o_KEYEXISTS == e_c || CK_o_KEYNOTEXISTS == e_c ||
           CK_o_LIMIT == e_c || CK_o_TOP == e_c)
         bStraight = false;
+      // The one row of a scalar subquery (an aggregate without keys) that is
+      // cross joined with a table: behind it the rows are those of scans and
+      // joins again, as many as without the subquery. TPC-H Q11 with its
+      // subquery kept (/optimiser_off_having_groups or bHavingTwoPass): the
+      // GROUP BY by ps_partkey behind the second pass over partsupp.
+      if (CK_o_CROSSJOIN == e_c && bScalarAhead && bScalarGbyAgg())
+        bStraight = true;
+      if (CK_o_AGGREG == e_c)
+        bScalarAhead = true;
+      else if (CK_o_GBYAGG == e_c || CK_o_ORDAGG == e_c || CK_o_KEYEXISTS == e_c ||
+               CK_o_KEYNOTEXISTS == e_c || CK_o_LIMIT == e_c || CK_o_TOP == e_c)
+        bScalarAhead = false;
     }
     if (! bStraight && ! AM::JOB::bHasTag("<repart_gbyagg_any>"_Stz)) {
       if (bTrace) vTrace("repart_gbyagg: GROUP BY %lld: behind a GROUP BY or a semi join\n"_Stz, i_Main);
@@ -763,11 +819,13 @@ bool Card_Deck::bRepartition_gbyAgg(CardIter* pCI)
     }
 
     i8 i_Key = -1;
-    if (! pRepartKey(pCI, p_OP, i_Main, i_Key)) {
+    bool bThere = false;
+    if (! pRepartKey(pCI, p_OP, i_Main, i_Key, bThere)) {
       if (bTrace) vTrace("repart_gbyagg: GROUP BY %lld: no integer key column with many values in the arriving row\n"_Stz, i_Main);
       continue;
     }
-    if (bTrace) vTrace("repart_gbyagg: GROUP BY %lld: hash cast on key %lld\n"_Stz, i_Main, i_Key + 1);
+    if (bTrace) vTrace("repart_gbyagg: GROUP BY %lld: %s key %lld\n"_Stz, i_Main,
+                       bThere ? "its rows are in the partition of" : "hash cast on", i_Key + 1);
 
     // The groups must reach the origin (job tag <gbyagg_keep_origin>, see
     // bLocalise_gbyAgg): the origin level stays and reads the final groups of
@@ -785,7 +843,8 @@ bool Card_Deck::bRepartition_gbyAgg(CardIter* pCI)
     delete p_origin;
     vRemoveChild(p_node);
     delete p_node;
-    p_OP->pSub_level()->pSymbol()->Y_vSet(P_Repart, i_Key + 1);
+    if (! bThere)
+      p_OP->pSub_level()->pSymbol()->Y_vSet(P_Repart, i_Key + 1);
 
     // the row-by-row operators on the groups run in the partitions too
     for (i8 i = iNextOp(this, i_Main); C_UNKNOWN != i; i = iNextOp(this, i)) {
