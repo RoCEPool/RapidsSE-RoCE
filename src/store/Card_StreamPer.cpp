@@ -269,6 +269,29 @@ static const d8 C_MOVE_KEY    = 8.0;
 static const d8 C_READ_RANDOM = 4.0;
 static const d8 C_SCAN        = 0.3;
 static const d8 C_SCAN_HEAD   = 0.18;
+// A table scanned whole against the arriving rows (job tag
+// /optimiser_off_scan_cost: C_SCAN a row and a lookup for every arriving row,
+// taken when that is less than the lookups). TPC-H Q19 at SF100, 2 x 24
+// partitions, 2026-12-24: lineitem scanned against 0.72 million rows of part
+// took 21.1 s of handlers, the scan of lineitem as the head table 20.2 s, and
+// part first ran in 665 ms where lineitem first took 1068 ms; with C_SCAN a
+// row, part first looked 36% dearer. So:
+//  - a row of the scanned table costs what a row of a head table costs, and
+//    the rows that are kept count once, as they do there;
+//  - an arriving row is stored in the hash table of every partition, which
+//    is not a lookup in an index: C_BUILD (with Q7's and Q9's scans of
+//    lineitem, 29.8 s and 44 s for 3.8 and 48 million stored rows, the three
+//    times give 0.03 us a stored row; a quarter of a lookup bounds it);
+//  - the engine scans when the stored rows are at least one in
+//    C_SCAN_ENTRIES entries of the partition's index (HJ_ENTRIES_PER_ROW in
+//    IndexTree.cpp) and looks them up otherwise, whatever would be less: the
+//    80 thousand suppliers of Q7 are below it, and their 29.8 s are those of
+//    48 million rows read through l_suppkey.
+// With these the estimate keeps the measured order of the orders of Q7, Q9
+// and Q21 above, and puts part first for Q19 (24% cheaper; 23% less handler
+// time was measured).
+static const d8 C_BUILD        = 0.25;
+static const d8 C_SCAN_ENTRIES = 150.0;
 
 static d8 dCostTag(Stz* szTag, d8 dDefault)
 {
@@ -355,6 +378,7 @@ d8 Card_StreamPer::dEstRows(Card_TableList* p_tableList,
   d8 dScanWeight = bCluster ? C_SCAN_HEAD : C_SCAN_WEIGHT_ONE;
   d8 dMoveKeyWeight = bCluster ? dCostTag("<cost_move_key>"_Stz, C_MOVE_KEY) : 0.0;
   i8 nPtnsGrid = AM::PTNMAP::nPtnsInGrid();
+  bool bScanCostOff = AM::JOB::bHasTag("<optimiser_off_scan_cost>"_Stz) || AM::JOB::bHasTag("<optimiser_off_all>"_Stz);
   std::string* psSteps = bCluster && AM::JOB::bHasTag("<jo_costs>"_Stz) ? &gsCostSteps : nullptr;
   if (psSteps)
     psSteps->clear();
@@ -483,9 +507,17 @@ d8 Card_StreamPer::dEstRows(Card_TableList* p_tableList,
           Card_RowCount* p_rowCount_join = p_tableList->pGetRowCount(cTblSyn);
           d8 dTableRows_join = p_rowCount_join ? (d8)p_rowCount_join->pSymbol()->iTo_integer(SF_INT_LIT) : 0.0;
           d8 dByLookups = dProbes + C_READ_RANDOM * dRead;
-          d8 dByScan = dProbes + C_SCAN * dTableRows_join;
-          bScanned = dTableRows_join > 0.0 && dByScan < dByLookups;
-          dAccess = bScanned ? dByScan : dByLookups;
+          if (bScanCostOff) {
+            d8 dByScan = dProbes + C_SCAN * dTableRows_join;
+            bScanned = dTableRows_join > 0.0 && dByScan < dByLookups;
+            dAccess = bScanned ? dByScan : dByLookups;
+          }
+          else {
+            d8 dKept = dRead / dReduce * p_filtPredList->dFilterSelFor(cTblSyn);
+            d8 dByScan = C_BUILD * dProbes + C_SCAN_HEAD * dTableRows_join + dKept;
+            bScanned = dTableRows_join > 0.0 && dProbes * C_SCAN_ENTRIES >= dTableRows_join;
+            dAccess = bScanned ? dByScan : dByLookups;
+          }
         }
       }
     }
