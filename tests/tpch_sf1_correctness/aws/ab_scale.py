@@ -103,6 +103,19 @@ def stage_times(stmt, timeout):
     return run_with_stages(stmt, timeout)[3]
 
 
+def node_joins(lines):
+    """The broadcasts whose rows a node stored once (IndexTree.cpp, NodeJoin; one line a node and
+    stage when the stage goes): rows, buffers, ms the threads that brought them spent storing
+    (summed), ms the table took, the threads that made it, the partitions that probed it."""
+    out = []
+    for l in sorted(set(lines)):                # (two nodes on one machine write one log, read once a node)
+        m = re.search(r'nodeJoin stored (\d+) rows of (\d+) buffers in (\d+) us .*table made in (\d+) us by (\d+) thread\(s\), probed by (\d+)', l)
+        if m:
+            out.append({'rows': int(m.group(1)), 'buffers': int(m.group(2)), 'store_ms': round(int(m.group(3)) / 1000.0, 1),
+                        'table_ms': round(int(m.group(4)) / 1000.0, 1), 'threads': int(m.group(5)), 'partitions': int(m.group(6))})
+    return out
+
+
 def end_of(lines):
     """Where the execution of the run with /phaseTimes /stageTimes went, ms: from "executing" to
     the first stage call, the stage calls, from the last stage call to "executed", and what the
@@ -156,9 +169,10 @@ def run_tree(name, tree, tree2, data_dir, out, timeout):
             d['sched'] = ph.pop('sched', None)          # the scheduler's statistics (phase_times.py)
             d['phases_ms'] = {k: round(v, 1) for k, v in ph.items()}
             if os.environ.get('TPCH_STAGE_TIMES', '1') != '0' and se.alive():
-                rs = run_with_stages(stmt, timeout, tags='/phaseTimes\n', pattern=r'\[phase\]|opFree ', keep_stage_lines=True)
+                rs = run_with_stages(stmt, timeout, tags='/phaseTimes\n', pattern=r'\[phase\]|opFree |nodeJoin ', keep_stage_lines=True)
                 d['stages'] = rs[3]
                 d['end'] = end_of(rs[4])
+                d['node_join'] = node_joins(rs[4])
         else:
             d['error'] = text[:200].replace('\n', ' ')
         res['queries'][q] = d
@@ -244,6 +258,13 @@ def main():
             return '%.0f | %.0f | %.0f | %.0f / %.0f' % (e['execute'], e['before'], e['after'], e['free_sum'], e['free_max']) if e else '- | - | - | -'
         if ex or ey:
             md.append('| Q%s | %s | %s |' % (q, cells(ex), cells(ey)))
+    nj = [(q, n, x) for n, r in ((lb, b), (lh, h)) for q in c.QIDS for x in r['queries'].get(q, {}).get('node_join') or []]
+    if nj:
+        md += ['', '### Broadcasts whose rows a node stored once (one line a node and stage)', '',
+               '| Query | build | rows | buffers | storing, ms summed over the threads | the table, ms | threads | partitions that probed it |',
+               '|---|---|---:|---:|---:|---:|---:|---:|']
+        for q, n, x in nj:
+            md.append('| Q%s | %s | %d | %d | %.1f | %.1f | %d | %d |' % (q, n, x['rows'], x['buffers'], x['store_ms'], x['table_ms'], x['threads'], x['partitions']))
     md += ['', '### Stages: handler time summed over the partitions (ms), the five largest of each build', '',
            '| Query | %s stages, ms | %s largest | %s stages, ms | %s largest |' % (lb, lb, lh, lh), '|---|---:|---|---:|---|']
     def top(st):

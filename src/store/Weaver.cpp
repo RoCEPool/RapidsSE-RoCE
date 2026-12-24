@@ -344,9 +344,32 @@ void Weaver::vDynamic(StageDef* pStageDef)
       for (i8 i_Col = 0; i_Col < pArriving->nColumns(); i_Col++)
         if (DM_VCH == pArriving->pGetColumn(i_Col)->eDatum())
           uStrings |= 1ull << i_Col;
+      // The last argument, 1: when the stage cannot go by key, the rows of a
+      // broadcast to it are stored once a node, not by every partition
+      // (IndexTree.cpp, NodeJoin). The stage's code must then be a hash join:
+      // the conditions of CombinedSrc::bHashJoinEligible, here on the
+      // operators of the stage (one join, inner, first, on one integer key:
+      // vArg_indexJoin; nothing behind it that needs the arriving order). And
+      // a table of at least a million rows a partition: the join hash of a
+      // smaller index fits the cache, a hash join on it stores no rows and
+      // joins each as it arrives (job tag /hash_join_node_any: any size, for
+      // tests). Job tag /optimiser_off_hash_join_node: none.
+      bool bNode = ! AM::JOB::bHasTag("<optimiser_off_hash_join_node>"_Stz) && ! AM::JOB::bHasTag("<optimiser_off_hash_join>"_Stz) &&
+                   (AM::JOB::bHasTag("<hash_join_node_any>"_Stz) ||
+                    m_nKeyedTableRows >= 1000000 * AM::PTNMAP::nPtnsInGrid());
+      i8 nJoins = 0;
+      for (i8 i_Op = 0; i_Op < pStageDef->nItems(); i_Op++) {
+        Stz* szOpNm = pStageDef->pGet(i_Op)->szOpNm();
+        if (szOpNm->bSame("indexJoin"_Stz) || szOpNm->bSame("crossJoin"_Stz))
+          nJoins++;
+        if (szOpNm->bSame("ordAgg"_Stz) || szOpNm->bSame("top"_Stz) || szOpNm->bSame("limit"_Stz) || szOpNm->bSame("sort"_Stz) ||
+            szOpNm->bSame("keyExists"_Stz) || szOpNm->bSame("keyNotExists"_Stz))
+          bNode = false;
+      }
+      bNode = bNode && 1 == nJoins;
       vTabOp();
-      vConcat_cmd("dynamic keyed %s %lld %lld %lld"_Stz, m_sKeyedJoin.szStz(), (long long) m_i_KeyedColumn,
-                  (long long) pArriving->nColumns(), (long long) uStrings);
+      vConcat_cmd("dynamic keyed %s %lld %lld %lld %lld"_Stz, m_sKeyedJoin.szStz(), (long long) m_i_KeyedColumn,
+                  (long long) pArriving->nColumns(), (long long) uStrings, (long long) (bNode ? 1 : 0));
       vEolOp();  m_i_Op_stage++;
       return;
     }
@@ -613,6 +636,9 @@ void Weaver::vArg_indexJoin(String* psOpArgs, Card_IndexJoin* pCard_IndexJoin)
           pIndex->pIndexDef()->eKeyKind() == KE_INT && pIndex->pIndexDef()->nColumns() == 1) {
         m_sKeyedJoin.vSprint("%s %s"_Stz, p_tableNm->szFacet(SF_TBL_NM), p_indexNm->szFacet(SF_IDX_NM));
         m_i_KeyedColumn = iColumn - 1;
+        i8 jTableSize = 0, jRowSize = 0;
+        m_nKeyedTableRows = 0;
+        pTable->vGetGridEstimates(jTableSize, jRowSize, m_nKeyedTableRows);
       }
     }
   }
@@ -1054,6 +1080,7 @@ void Weaver::vWeaveOptStmt(Board* pBoard)
     m_eStageCardPrev = CK_NONE;
     m_sKeyedJoin.vSprint(""_Stz);
     m_i_KeyedColumn = -1;
+    m_nKeyedTableRows = 0;
     while (xDeck.bEach()) {
 
       if (CK_o_STAGE == xDeck.eChild())

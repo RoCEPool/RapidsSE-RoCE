@@ -162,7 +162,9 @@ many groups, and the GROUP BY and HAVING of the second pass run in the partition
 BY that carries the value of a scalar sub-query is made local or repartitioned like any other)
 and gbyagg_there (no hash cast for a GROUP BY on the partition column of the table joined last), and
 defer_free (the table of groups and the stored rows of a hash join are freed by one thread of
-the node behind the query, not by each operator before it ends; doc/design/defer-free.md).
+the node behind the query, not by each operator before it ends; doc/design/defer-free.md), and
+hash_join_node (the rows of a broadcast to a hash join on a large table are stored once a node and
+probed by all its partitions, not stored by each; doc/design/node-hash-join.md).
 
 Between the nodes of a cluster every node opens `SE_DATA_SOCKETS` (environment of the node,
 default one a partition of a node, 0: none) data connections to every other node next to the first connection; see

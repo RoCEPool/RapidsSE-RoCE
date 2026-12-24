@@ -169,6 +169,17 @@
     exit
   then
 
+  // rows that the node stored once for this stage and that its code did not
+  // take (not a hash join): an error, not a result without them
+  dynamic[].nodeJoinMissed@ if
+    Pipein[].delete
+    Tub[].deleteAllBuffers
+    Pot[].deleteAllBuffers
+    EC_INTERNAL_ERROR op__execErr
+    true
+    exit
+  then
+
   // pipeout all Tub[]/Pot[]
   dynamic[].hashRows@ if
     Pot[].pipeOutRemainderPtns

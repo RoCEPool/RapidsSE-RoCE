@@ -56,6 +56,12 @@ struct IndexInfo {
   u8    m_uHjBloomMask;  // its bits - 1
   i8    m_iHjEntries;    // entries of the joined index (0: not looked up yet)
   i8    m_iHjSeen;       // rows joined straight through the index so far
+  // node join (IndexTree.cpp, NodeJoin): the rows of a broadcast to this
+  // stage are stored once a node, where the node hands the buffers out, and
+  // every partition of the node probes that one table. Null: each partition
+  // stores the rows it is sent.
+  void* m_aHjNode;
+  i8    m_bHjNodeDone;   // the stage's end-of-rows code took the node's rows (vExtern_HashJoinNodeAttach)
   // join hash (IndexTree.cpp, JoinHash): the row references of the joined
   // index by key, kept between queries; PositionGE_int hands out the range of
   // the key from it instead of descending the index. Null: the index.

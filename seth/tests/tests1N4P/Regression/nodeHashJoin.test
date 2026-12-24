@@ -1,0 +1,91 @@
+/*----------------------------------------------------------------------------*/
+/* nodeHashJoin.test -- the rows of a broadcast to a hash join, stored once   */
+/*----------------------------------------------------------------------------*/
+
+// A broadcast to a stage that starts with a hash join gave every partition a
+// copy of the rows, and each stored them and made its own table. For a large
+// joined table the node now stores them once, where it hands the buffers out,
+// and every partition probes that one table (IndexTree.cpp, NodeJoin; the tag
+// /hash_join_node_any asks for it with a table of any size, as here;
+// /optimiser_off_hash_join_node: as before).
+// f is joined through its index on id, which is not its partition column and
+// has keys in several partitions, so the stage cannot go by key. The rows of a
+// carry strings, NULL strings and NULL keys; 45% of the keys of a have no row
+// in f, and f has keys that a does not have. Expected rows from SQLite.
+
+create table ${testName2}_f (id integer not null, g integer not null, w integer) partition by (g);
+success
+create index ${testName2}_f_Ix on ${testName2}_f (id);
+affected: 0
+create table ${testName2}_a (k integer not null, x integer, s varchar(30), t varchar(4)) partition by (k);
+success
+create index ${testName2}_a_Ix on ${testName2}_a (x);
+affected: 0
+load ${testName2}_f "../DATA/NodeJoin/f.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_a "../DATA/BcKeyed/a.tbl" <field_delimiter> = "|";
+success
+
+/hash_join_node_any
+select count(*), sum(f.w), sum(a.k), count(a.s), count(f.w) from ${testName2}_a a, ${testName2}_f f where a.x = f.id;
+rows: (7264, 360391, 21998347, 6632, 7206)
+
+/optimiser_off_hash_join_node
+select count(*), sum(f.w), sum(a.k), count(a.s), count(f.w) from ${testName2}_a a, ${testName2}_f f where a.x = f.id;
+rows: (7264, 360391, 21998347, 6632, 7206)
+
+// the strings of the stored rows
+/hash_join_node_any
+select a.t, count(*), sum(f.w), min(a.s), max(a.s) from ${testName2}_a a, ${testName2}_f f where a.x = f.id group by a.t;
+rows: (NULL, 595, 29099, 'a longer name with spaces', 'x')
+      ('n0', 1424, 70551, 'a longer name with spaces', 'x')
+      ('n1', 1363, 67936, 'a longer name with spaces', 'x')
+      ('n2', 1332, 67316, 'a longer name with spaces', 'x')
+      ('n3', 1255, 62066, 'a longer name with spaces', 'x')
+      ('n4', 1295, 63423, 'a longer name with spaces', 'x')
+
+// each way to probe: the index walked, each stored row looked up, the key
+// column scanned
+/hash_join_node_any /hash_join_walk /optimiser_off_hash_join_scan
+select count(*), sum(f.w), sum(a.k), count(a.s), count(f.w) from ${testName2}_a a, ${testName2}_f f where a.x = f.id;
+rows: (7264, 360391, 21998347, 6632, 7206)
+
+/hash_join_node_any /hash_join_walk /optimiser_off_hash_join_scan /optimiser_off_hash_join_bloom
+select count(*), sum(f.w), sum(a.k), count(a.s), count(f.w) from ${testName2}_a a, ${testName2}_f f where a.x = f.id;
+rows: (7264, 360391, 21998347, 6632, 7206)
+
+/hash_join_node_any /hash_join_replay
+select count(*), sum(f.w), sum(a.k), count(a.s), count(f.w) from ${testName2}_a a, ${testName2}_f f where a.x = f.id;
+rows: (7264, 360391, 21998347, 6632, 7206)
+
+/hash_join_node_any /hash_join_walk
+select count(*), sum(f.w), sum(a.k), count(a.s), count(f.w) from ${testName2}_a a, ${testName2}_f f where a.x = f.id;
+rows: (7264, 360391, 21998347, 6632, 7206)
+
+// a filter on each side
+/hash_join_node_any
+select count(*), sum(f.w), sum(a.k) from ${testName2}_a a, ${testName2}_f f where a.x = f.id and f.w > 50 and a.s = 'green';
+rows: (568, 41793, 1752340)
+
+// few rows, and none
+/hash_join_node_any
+select count(*), sum(f.w), sum(a.k) from ${testName2}_a a, ${testName2}_f f where a.x = f.id and a.k < 40;
+rows: (49, 2700, 860)
+
+/hash_join_node_any
+select count(*), sum(f.w) from ${testName2}_a a, ${testName2}_f f where a.x = f.id and a.k < 0;
+rows: (0, NULL)
+
+// a statement that fails in the stage behind the join
+/hash_join_node_any
+select a.k / (f.w - f.w) from ${testName2}_a a, ${testName2}_f f where a.x = f.id;
+failure contains: 'divide by zero'
+
+/hash_join_node_any
+select count(*), sum(f.w), sum(a.k), count(a.s), count(f.w) from ${testName2}_a a, ${testName2}_f f where a.x = f.id;
+rows: (7264, 360391, 21998347, 6632, 7206)
+
+drop table ${testName2}_a;
+success
+drop table ${testName2}_f;
+success

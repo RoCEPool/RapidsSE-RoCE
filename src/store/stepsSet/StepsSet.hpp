@@ -492,6 +492,7 @@ void vDdlLockAssertNone(void);
   void vDynamicDelete(void);
   void vDynamicExecute(void);
   void vDynamicHashRowsFetch(void);
+  void vDynamicNodeJoinMissedFetch(void);
   void vDynamicGet(void);
   void vDynamicIsIndexScanFetch(void);
   void vDynamicIsIndexScanStore(void);
