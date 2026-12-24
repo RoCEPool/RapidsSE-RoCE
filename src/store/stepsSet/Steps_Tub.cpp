@@ -7,6 +7,9 @@
 #include "EnterExit.h"
 #include "StepAccum.hpp"
 #include "Steps.hpp"
+#include "Op.hpp"
+#include "Stream.hpp"
+#include "Stage.hpp"
 
 #include "LogicUnit.hpp"
 
@@ -81,7 +84,19 @@ void Step::vTubDelete(void)
 {
   ENTRY();
   
-  m_pLogicUnit->m_xpTub.vDeleteComponent();
+  // with /stageTimes: what freeing takes, when it is more than a fifth of a millisecond
+  if (m_pOp.bIsNotNull() && AM::JOB::bHasTag("<stageTimes>"_Stz)) {
+    struct timespec xA, xB;
+    clock_gettime(CLOCK_MONOTONIC, &xA);
+    m_pLogicUnit->m_xpTub.vDeleteComponent();
+    clock_gettime(CLOCK_MONOTONIC, &xB);
+    i8 nUs = (i8) (xB.tv_sec - xA.tv_sec) * 1000000 + (xB.tv_nsec - xA.tv_nsec) / 1000;
+    if (nUs >= 200)
+      vTrace("opFree tub %s ptn %lld took %lld us\n"_Stz, m_pOp->pStream()->pStage()->szStageNm(),
+             (long long) m_pOp->tLglPtn().iAsI8(), (long long) nUs);
+  }
+  else
+    m_pLogicUnit->m_xpTub.vDeleteComponent();
   
   EXIT();
 }

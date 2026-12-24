@@ -12,6 +12,8 @@ namespace STORE {
 }
 extern "C" void vExtern_GbyHashFree(void* aIndexInfo);
 extern "C" void vExtern_HashJoinFree(void* aIndexInfo);
+extern "C" void vExtern_GbyHashFreeDeferred(void* aIndexInfo, i8 bDefer);
+extern "C" void vExtern_HashJoinFreeDeferred(void* aIndexInfo, i8 bDefer);
 #include "LogicUnit.hpp"
 #include "AM.hpp"
 
@@ -321,6 +323,8 @@ Dynamic::Dynamic(LogicUnit* pLogicUnit)
 	m_xDynamicT.m_fp_aExtern_ColCacheJoin = nullptr;
 	vColCacheJoinReaderEnter();   // join snapshots stay alive while it lives
 	m_bStageTimes = AM::JOB::bHasTag("<stageTimes>"_Stz);
+  // the hash tables of the stage are freed behind the query (vExtern_GbyHashFreeDeferred)
+  m_bDeferFree = ! AM::JOB::bHasTag("<optimiser_off_defer_free>"_Stz) && ! AM::JOB::bHasTag("<optimiser_off_all>"_Stz);
 	m_xDynamicT.m_pCrwBuffer = nullptr;
 	m_xDynamicT.m_bColCache = false;
 	m_xDynamicT.m_fp_vExtern_EntPayloadCreate = nullptr;
@@ -372,7 +376,18 @@ Dynamic::~Dynamic(void) noexcept(false)
   StreamDef* pStreamDef = _pStreamDef(m_xDynamicT.m_aStreamDefOut);
   delete pStreamDef;
 
+  // with /stageTimes: what freeing the stage's structures takes (the join
+  // tables it shares with the node, its tree of groups, its hash tables)
+  auto nNowUs = [](void) -> i8 {
+    struct timespec x;
+    clock_gettime(CLOCK_MONOTONIC, &x);
+    return (i8) x.tv_sec * 1000000 + x.tv_nsec / 1000;
+  };
+  i8 nUs0 = m_bStageTimes ? nNowUs() : 0;
+
   vColCacheJoinReaderLeave();
+
+  i8 nUs1 = m_bStageTimes ? nNowUs() : 0;
 
   if (m_bStageTimes && m_nStageCalls > 0)
     vTrace("stageTime %s %lld us calls %lld rows %lld first %lld last %lld rowslast %lld marks %lld\n"_Stz, m_sStageName.szStz(),
@@ -380,15 +395,23 @@ Dynamic::~Dynamic(void) noexcept(false)
            (long long) (m_nStageFirstNs / 1000), (long long) (m_nStageLastNs / 1000),
            (long long) (m_nStageRowsLastNs / 1000), (long long) (m_nStageMarkNs / 1000));
 
+  i8 nUs2 = m_bStageTimes ? nNowUs() : 0;
+
   if (m_xDynamicT.m_xIndexInfoPL[0].m_aIndexTree) {
     IndexTree* pIndexTree = _pIndexTree(m_xDynamicT.m_xIndexInfoPL[0].m_aIndexTree);
     delete pIndexTree;
   }
 
+  i8 nUs3 = m_bStageTimes ? nNowUs() : 0;
+
   for (i8 iIndex = 0; iIndex < C_MAX_DUP_OPS; iIndex++) {
-    vExtern_GbyHashFree(&m_xDynamicT.m_xIndexInfoPL[iIndex]);
-    vExtern_HashJoinFree(&m_xDynamicT.m_xIndexInfoJ[iIndex]);
+    vExtern_GbyHashFreeDeferred(&m_xDynamicT.m_xIndexInfoPL[iIndex], m_bDeferFree ? 1 : 0);
+    vExtern_HashJoinFreeDeferred(&m_xDynamicT.m_xIndexInfoJ[iIndex], m_bDeferFree ? 1 : 0);
   }
+
+  if (m_bStageTimes && m_nStageCalls > 0)
+    vTrace("stageFree %s us: join tables of the node %lld, tree of groups %lld, hash tables %lld\n"_Stz, m_sStageName.szStz(),
+           (long long) (nUs1 - nUs0), (long long) (nUs3 - nUs2), (long long) (nNowUs() - nUs3));
 
   if (m_xDynamicT.m_xIndexInfoPL[0].m_aIndexDef) {
     IndexDef* pIndexDef = _pIndexDef(m_xDynamicT.m_xIndexInfoPL[0].m_aIndexDef);

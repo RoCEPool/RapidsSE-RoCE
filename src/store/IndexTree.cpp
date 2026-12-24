@@ -41,6 +41,10 @@
 #include <memory>
 #include <mutex>
 #include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <functional>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <string_view>
@@ -2932,6 +2936,72 @@ static void vJoinHashRange(IndexInfo* pIndexInfo)
   pIndexInfo->m_aEntBuffer = nullptr;
 }
 
+/*----------------------------------------------------------------------------*/
+/* freeing the hash tables of a stage behind the query                        */
+/*----------------------------------------------------------------------------*/
+// The table of groups of a GROUP BY and the stored rows of a hash join are
+// plain heap memory, hundreds of megabytes a partition at SF100 (TPC-H Q18:
+// 3.1 million groups by l_orderkey; Q09: 4.35 million stored rows in front of
+// lineitem). Giving such memory back unmaps it, the kernel does that for one
+// thread of a process at a time, and every operator freed its own before it
+// told the job that it was done: 24 partitions a node, one after the other,
+// 483 ms after the last stage call for Q18 and 553 ms for Q09 (two
+// r6a.12xlarge, 2026-12-23), an eighth of a second for the others together.
+// Nothing reads those tables once the stage has ended, so the query does not
+// have to wait: they are handed to one thread of the node that frees them.
+// More than C_DEFER_MAX waiting: freed in place, as before (the memory of a
+// node must not pile up behind that thread). SE_DEFER_FREE=0 or the job tag
+// /optimiser_off_defer_free (read where the stage is made): in place.
+namespace {
+  struct Reaper {
+    std::mutex oLock;
+    std::condition_variable oWake;
+    std::deque<std::function<void()>> xQueue;
+    bool bStarted = false;
+  };
+  Reaper* gpReaper = new Reaper;   // never destroyed: its thread runs until the process ends
+  static const size_t C_DEFER_MAX = 4096;
+
+  void vReaperLoop(void)
+  {
+    for (;;) {
+      std::function<void()> xFree;
+      {
+        std::unique_lock<std::mutex> oGuard(gpReaper->oLock);
+        gpReaper->oWake.wait(oGuard, [] { return ! gpReaper->xQueue.empty(); });
+        xFree = std::move(gpReaper->xQueue.front());
+        gpReaper->xQueue.pop_front();
+      }
+      xFree();
+    }
+  }
+
+  bool bDeferFreeEnv(void)
+  {
+    static const bool bOn = [] { const char* az = getenv("SE_DEFER_FREE"); return ! (az && az[0] == '0'); }();
+    return bOn;
+  }
+
+  // false: not taken, free it yourself
+  bool bDeferFree(std::function<void()> xFree)
+  {
+    if (! bDeferFreeEnv())
+      return false;
+    {
+      std::lock_guard<std::mutex> oGuard(gpReaper->oLock);
+      if (gpReaper->xQueue.size() >= C_DEFER_MAX)
+        return false;
+      if (! gpReaper->bStarted) {
+        std::thread(vReaperLoop).detach();
+        gpReaper->bStarted = true;
+      }
+      gpReaper->xQueue.push_back(std::move(xFree));
+    }
+    gpReaper->oWake.notify_one();
+    return true;
+  }
+}
+
 extern "C" void vExtern_HashJoinFree(void* aIndexInfo)
 {
   IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
@@ -3183,6 +3253,30 @@ extern "C" void vExtern_GbyHashFree(void* aIndexInfo)
   if (pIndexInfo->m_aGbyHash && pIndexInfo->m_aGbyHash != C_GBYHASH_OFF)
     delete (GbyHash*) pIndexInfo->m_aGbyHash;
   pIndexInfo->m_aGbyHash = nullptr;
+}
+
+// the same two, with the tables handed to the thread that frees behind the
+// query (bDeferFree above)
+extern "C" void vExtern_HashJoinFreeDeferred(void* aIndexInfo, i8 bDefer)
+{
+  IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
+  HashJoin* pHashJoin = (HashJoin*) pIndexInfo->m_aHashJoin;
+  // only the stored rows and their table: the rest is small, and the trace
+  // of vExtern_HashJoinFree belongs to this thread
+  if (bDefer && pHashJoin && ! pHashJoin->bTrace && bDeferFree([pHashJoin] { delete pHashJoin; }))
+    pIndexInfo->m_aHashJoin = nullptr;
+  vExtern_HashJoinFree(aIndexInfo);
+}
+
+extern "C" void vExtern_GbyHashFreeDeferred(void* aIndexInfo, i8 bDefer)
+{
+  IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
+  if (bDefer && pIndexInfo->m_aGbyHash && pIndexInfo->m_aGbyHash != C_GBYHASH_OFF) {
+    GbyHash* pGbyHash = (GbyHash*) pIndexInfo->m_aGbyHash;
+    if (bDeferFree([pGbyHash] { delete pGbyHash; }))
+      pIndexInfo->m_aGbyHash = nullptr;
+  }
+  vExtern_GbyHashFree(aIndexInfo);
 }
 
 // the group of the key (a block laid out as a tree entry); *pbNew when it is
