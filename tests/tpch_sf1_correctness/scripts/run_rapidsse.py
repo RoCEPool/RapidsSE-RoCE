@@ -213,7 +213,7 @@ def _start_nodes_once(node_log):
         env = ' '.join('%s=%s' % (k, shlex.quote(ENV[k])) for k in ('SE_ENV_METACLUE', 'SE_ENV_INTKEY'))
         # what the engine reads from its own environment goes to every node (a node reached
         # through ssh or sudo does not inherit this process's environment)
-        env += ''.join(' %s=%s' % (k, shlex.quote(os.environ[k])) for k in ('SE_DATA_SOCKETS', 'SE_GENERAL_FLOOR') if k in os.environ)
+        env += ''.join(' %s=%s' % (k, shlex.quote(os.environ[k])) for k in ('SE_DATA_SOCKETS', 'SE_GENERAL_FLOOR', 'SE_JOINHASH_MB', 'SE_JOINHASH_TRACE', 'SE_NODE_JOIN_THREADS', 'SE_DEFER_FREE') if k in os.environ)
         # the whole background job is detached from this process's pipes (and from an ssh session)
         script = '(cd %s && exec env %s nohup %s) >> %s 2>&1 < /dev/null &' % (
             shlex.quote(os.path.join(node_dir(i), 'bin')), env, ' '.join(shlex.quote(x) for x in node_command(i)), shlex.quote(log))

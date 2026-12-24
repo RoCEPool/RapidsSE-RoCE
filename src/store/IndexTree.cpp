@@ -38,6 +38,7 @@
 #include <algorithm>
 #include <vector>
 #include <map>
+#include <unistd.h>
 #include <memory>
 #include <mutex>
 #include <atomic>
@@ -2864,6 +2865,24 @@ namespace {
   std::mutex goJoinHashLock;
   std::map<IndexTree*, std::shared_ptr<JoinHash>> goJoinHash;
   static const size_t C_JOINHASH_BUDGET = (size_t) 2 << 30;
+  // The limit of all join hashes of the node together: an eighth of the
+  // memory of the machine, at least C_JOINHASH_BUDGET (the column cache takes
+  // a quarter, ColCache.cpp); SE_JOINHASH_MB in the environment of the node:
+  // that many MB. It was 2 GB on any machine: at SF100 on a machine of 384 GB
+  // with 24 partitions the join hashes of lineitem by l_orderkey alone are
+  // about 4.8 GB, so ten partitions got theirs and fourteen joined through
+  // the tree, and no index first joined after them got one.
+  size_t nJoinHashBudget(void)
+  {
+    static const size_t n = [] {
+      if (getenv("SE_JOINHASH_MB"))
+        return (size_t) atoll(getenv("SE_JOINHASH_MB")) << 20;
+      long nPages = sysconf(_SC_PHYS_PAGES), nPageSize = sysconf(_SC_PAGESIZE);
+      size_t nEighth = nPages > 0 && nPageSize > 0 ? (size_t) nPages * (size_t) nPageSize / 8 : 0;
+      return nEighth > C_JOINHASH_BUDGET ? nEighth : C_JOINHASH_BUDGET;
+    }();
+    return n;
+  }
   // A probe of a join hash of this size stays in the cache (TPC-H SF1: part,
   // partsupp, customer, supplier; not orders or lineitem, where a probe is a
   // cache miss or two and the scan of the stored keys wins once the join has
@@ -2996,6 +3015,9 @@ extern "C" void vExtern_JoinHashAttach(void* aIndexInfo)
       pIndexInfo->m_aJoinHash)
     return;
   std::shared_ptr<JoinHash> pHash;
+  // SE_JOINHASH_TRACE=1 in the environment of the node: a line for every join hash made (why, how large, kept or not)
+  static const bool bTraceEnv = getenv("SE_JOINHASH_TRACE") && atoi(getenv("SE_JOINHASH_TRACE")) > 0;
+  const char* szWhy = "first";
   {
     std::lock_guard<std::mutex> oGuard(goJoinHashLock);
     auto it = goJoinHash.find(pIndexTree);
@@ -3004,8 +3026,10 @@ extern "C" void vExtern_JoinHashAttach(void* aIndexInfo)
       if (p->iEpoch == STORE::iColCacheDataEpoch() && p->nInsert == pIndexTree->nTreeInsertCnt() &&
           p->nDelete == pIndexTree->nTreeDeleteCnt() && p->pRoot == (void*) pIndexTree->pRootBufferAsIs())
         pHash = it->second;
-      else
+      else {
+        szWhy = p->iEpoch != STORE::iColCacheDataEpoch() ? "epoch" : p->pRoot != (void*) pIndexTree->pRootBufferAsIs() ? "root" : "rows";
         goJoinHash.erase(it);
+      }
     }
   }
   if (! pHash) {
@@ -3023,7 +3047,17 @@ extern "C" void vExtern_JoinHashAttach(void* aIndexInfo)
           ++it;
         }
     }
-    size_t nBudget = nUsed < C_JOINHASH_BUDGET ? C_JOINHASH_BUDGET - nUsed : 0;
+    size_t nBudget = nUsed < nJoinHashBudget() ? nJoinHashBudget() - nUsed : 0;
+    // A join hash that fits the cache is made whatever the others have taken. The limit is
+    // taken by whoever asks first, and an index that asked too late was joined through its
+    // tree from then on, however small: at SF100 on 24 partitions a node the join hashes of
+    // lineitem by l_orderkey alone pass it, in Q03, and the indexes first joined after that
+    // (customer, the supplier and nation indexes other than their keys) never got theirs;
+    // one made early and made again later (its index was filled meanwhile) lost it, as
+    // nation's did between two runs of Q07 (2026-12-24: its join 1.3 s of handlers, then 5.4 s).
+    // Job tag none: SE_JOINHASH_MB sets the limit, SE_JOINHASH_TRACE=1 writes each one made.
+    if (nBudget < C_JOINHASH_SMALL)
+      nBudget = C_JOINHASH_SMALL;
     if (pIndexTree->bDeferred()) {
       pHash = pJoinHashBuildScan(pIndexTree, nBudget);
       if (! pHash->bUse) {        // not from the column: an ordinary index from now on
@@ -3033,6 +3067,11 @@ extern "C" void vExtern_JoinHashAttach(void* aIndexInfo)
     }
     else
       pHash = pJoinHashBuild(pIndexTree, nBudget);
+    if (bTraceEnv)
+      vTrace("joinHash made (%s) %s.%s entries %lld: %lld KB, %s; %lld MB were in use of %lld\n"_Stz, (Stz*) szWhy,
+             pIndexInfo->m_aTable ? ((TablePtn*) pIndexInfo->m_aTable)->pTable()->szTableNm() : "?"_Stz, pIndexDef->pGetColumn(0)->szColNm(),
+             (long long) pIndexTree->nEntriesNow(), (long long) (pHash->nBytes() >> 10), pHash->bUse ? "kept" : "NOT USED",
+             (long long) (nUsed >> 20), (long long) (nJoinHashBudget() >> 20));
     std::lock_guard<std::mutex> oGuard(goJoinHashLock);
     goJoinHash[pIndexTree] = pHash;
   }

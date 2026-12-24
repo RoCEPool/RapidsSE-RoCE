@@ -58,7 +58,23 @@ When it is used:
 Validity: the catalogue epoch of the column cache, the insert and delete
 counts of the tree and its root buffer. A stale join hash is rebuilt by the
 next join; a running stage keeps the one it attached (shared pointer). All of
-them together stay below 2 GB; beyond that an index is joined as before.
+them together stay below an eighth of the machine's memory, at least 2 GB
+(`SE_JOINHASH_MB` in the environment of the node: that many MB); beyond that
+an index is joined as before, except that a join hash of at most 16 MB is
+always made.
+
+The limit was 2 GB on any machine, taken by whoever asked first, and an index
+that asked too late was joined through its tree from then on. At SF100 on two
+machines of 384 GB with 24 partitions each (2026-12-24) the join hashes of
+lineitem by `l_orderkey` alone are about 5 GB a node: in Q03 some partitions
+got theirs and the others did not, and no index first joined after that got
+one, however small (customer, supplier by `s_nationkey`, nation by
+`n_regionkey`). One made early and made again later, because its index had
+been filled meanwhile, lost it: the join of nation in Q07 took 1.3 s of
+handlers when Q07 ran in its turn and 5.4 s when it ran again after all 22
+queries. `SE_JOINHASH_TRACE=1` writes a line for every join hash made; the
+comparison of two builds on AWS reports them, and times every query once more
+after all have run.
 
 Job tag `/optimiser_off_join_hash`: as before.
 

@@ -205,6 +205,9 @@ run_tags() {
   fi
 }
 
+# every join hash made is written to the node log (aws/ab_scale.py reports them)
+export SE_JOINHASH_TRACE=1
+
 # <ref>::tags:<...>: the comparison with <ref> first, then the tags part on the same machines
 TAGS_AFTER=
 case "${BASE_REF:-}" in *::tags:*) TAGS_AFTER=${BASE_REF#*::tags:}; BASE_REF=${BASE_REF%%::tags:*};; esac

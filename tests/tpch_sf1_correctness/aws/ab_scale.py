@@ -116,6 +116,21 @@ def node_joins(lines):
     return out
 
 
+def join_hashes(acc, lines, q):
+    """The join hashes made (lines of SE_JOINHASH_TRACE=1), added to acc: by table.column, how
+    many partitions kept theirs and how many were refused, their KB, why they were made (first,
+    or again: epoch, root, rows) and during which query first."""
+    for l in sorted(set(lines)):
+        m = re.search(r'joinHash made \((\w+)\) (\S+) entries (\d+): (\d+) KB, (kept|NOT USED); (\d+) MB were in use of (\d+)', l)
+        if not m:
+            continue
+        a = acc.setdefault(m.group(2), {'kept': 0, 'not_used': 0, 'kb': 0, 'why': {}, 'first_in': 'Q' + q, 'limit_mb': int(m.group(7))})
+        a['kept' if m.group(5) == 'kept' else 'not_used'] += 1
+        a['kb'] += int(m.group(4))
+        w = m.group(1) + (' (not used)' if m.group(5) != 'kept' else '')
+        a['why'].setdefault(w, []).append('Q' + q)
+
+
 def end_of(lines):
     """Where the execution of the run with /phaseTimes /stageTimes went, ms: from "executing" to
     the first stage call, the stage calls, from the last stage call to "executed", and what the
@@ -160,6 +175,7 @@ def run_tree(name, tree, tree2, data_dir, out, timeout):
     print('%s: load %.1f s, first count(*) %s' % (name, res['load_seconds'], res['count_seconds']), flush=True)
     for q in c.QIDS:
         stmt = open(os.path.join(c.QUERIES, 'q%s.sql' % q)).read().strip().rstrip(';')
+        nq0 = log_lines()
         rc, text, dt = se.shell(stmt + ';', timeout)
         d = {'first_wall_ms': int(dt * 1000), 'first_ok': rc == 0 and 'rror' not in text[:200]}
         if d['first_ok'] and se.alive():
@@ -175,6 +191,7 @@ def run_tree(name, tree, tree2, data_dir, out, timeout):
                 d['node_join'] = node_joins(rs[4])
         else:
             d['error'] = text[:200].replace('\n', ' ')
+        join_hashes(res.setdefault('join_hash', {}), new_log_lines(nq0, 'joinHash made'), q)
         res['queries'][q] = d
         print('%s Q%s: first %d ms, best %s ms %s' % (name, q, d['first_wall_ms'], d.get('best_ms'), d.get('error', '')), flush=True)
         json.dump(res, open(os.path.join(out, 'ab_scale_%s.partial.json' % name), 'w'), indent=1)
@@ -182,6 +199,27 @@ def run_tree(name, tree, tree2, data_dir, out, timeout):
             res['died_on'] = q
             print('%s: a node died on Q%s' % (name, q), flush=True)
             break
+    # Once more, now that every query has run: the stage times of each again. A query is timed
+    # above when only those before it have run; what the later ones leave behind (join hashes
+    # made again, the caches full) shows here (2026-12-24: Q09 2.8 s in turn, 4.2 s afterwards).
+    if os.environ.get('TPCH_STAGE_TIMES', '1') != '0' and se.alive() and 'died_on' not in res:
+        for q in c.QIDS:
+            d = res['queries'].get(q)
+            if not d or not d.get('first_ok'):
+                continue
+            stmt = open(os.path.join(c.QUERIES, 'q%s.sql' % q)).read().strip().rstrip(';')
+            nq0 = log_lines()
+            ph = {}
+            keep, se.TIMED_RUNS = se.TIMED_RUNS, 2
+            try:
+                d['again_ms'] = se.engine_time(stmt, timeout, ph)
+            finally:
+                se.TIMED_RUNS = keep
+            d['again_stages'] = run_with_stages(stmt, timeout)[3]
+            join_hashes(res.setdefault('join_hash', {}), new_log_lines(nq0, 'joinHash made'), q + ' again')
+            if not se.alive():
+                break
+        print('%s: every query once more after all had run' % name, flush=True)
     se.stop()
     res['seconds'] = round(time.time() - t0)
     return res
@@ -265,6 +303,26 @@ def main():
                '|---|---|---:|---:|---:|---:|---:|---:|']
         for q, n, x in nj:
             md.append('| Q%s | %s | %d | %d | %.1f | %.1f | %d | %d |' % (q, n, x['rows'], x['buffers'], x['store_ms'], x['table_ms'], x['threads'], x['partitions']))
+    for n, r in ((lb, b), (lh, h)):
+        jh = r.get('join_hash') or {}
+        if jh:
+            md += ['', '### Join hashes made, %s (limit %s MB a node)' % (n, max(x['limit_mb'] for x in jh.values())), '',
+                   '| Index | first in | partitions that kept one | refused | MB kept | made again (why: during) |', '|---|---|---:|---:|---:|---|']
+            for k, x in sorted(jh.items()):
+                again = '; '.join('%s: %s' % (w, ', '.join(sorted(set(v)))) for w, v in sorted(x['why'].items()) if not w.startswith('first') or 'not used' in w)
+                md.append('| %s | %s | %d | %d | %.0f | %s |' % (k, x['first_in'], x['kept'], x['not_used'], x['kb'] / 1024.0, again))
+    rows = []
+    for q in c.QIDS:
+        for n, r in ((lb, b), (lh, h)):
+            d = r['queries'].get(q, {})
+            s0, s1 = d.get('stages') or {}, d.get('again_stages') or {}
+            ch = ['%s %.0f -> %.0f' % (k, s0[k][0], s1[k][0]) for k in sorted(s0)
+                  if k in s1 and max(s0[k][0], s1[k][0]) >= 1000 and (s1[k][0] > 1.25 * s0[k][0] or s0[k][0] > 1.25 * s1[k][0])]
+            if d.get('again_ms') and d.get('best_ms') and (ch or abs(d['again_ms'] - d['best_ms']) > 0.15 * d['best_ms']):
+                rows.append('| Q%s | %s | %.0f | %.0f | %s | %s |' % (q, n, d['best_ms'], d['again_ms'], pct(d['best_ms'], d['again_ms']), ', '.join(ch)))
+    if rows:
+        md += ['', '### Run again after all 22 had run: the queries that changed (best of two; stages: handler ms in turn -> afterwards)', '',
+               '| Query | build | in turn, ms | afterwards, ms | change | stages that changed by more than a quarter |', '|---|---|---:|---:|---:|---|'] + rows
     md += ['', '### Stages: handler time summed over the partitions (ms), the five largest of each build', '',
            '| Query | %s stages, ms | %s largest | %s stages, ms | %s largest |' % (lb, lb, lh, lh), '|---|---:|---|---:|---|']
     def top(st):
