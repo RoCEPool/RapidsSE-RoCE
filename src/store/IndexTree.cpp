@@ -4353,11 +4353,21 @@ extern "C" bool bExtern_BroadcastOnce(void* aStage, void* aOperand, void* aTask)
   return true;
 }
 
-// the node's store of the stage, or null (Steps_Dynamic.cpp: IndexInfo::m_aHjNode)
+// The node's store of the stage, or null (Steps_Dynamic.cpp: IndexInfo::m_aHjNode).
+// Only looked at, never made here: it is made when the first buffer of a
+// broadcast comes (bExtern_BroadcastOnce), which is before the rows of any
+// partition end. Making it asks for the directory of the index's keys, which
+// for a stage that is not sent a broadcast nothing else asks for: at SF100
+// (2026-12-24) that read the key columns of lineitem and orders into the
+// column cache on every node and every join through those tables ran two to
+// five times longer, in a run where this function made it.
 extern "C" void* aExtern_HashJoinNodeOf(void* aStage)
 {
   Stage* pStage = (Stage*) aStage;
-  return pStage ? (void*) pKeyedCastOf(pStage)->pNode : nullptr;
+  if (! pStage)
+    return nullptr;
+  KeyedCast* pK = (KeyedCast*) __atomic_load_n(pStage->paKeyedCast(), __ATOMIC_SEQ_CST);
+  return pK ? (void*) pK->pNode : nullptr;
 }
 
 // The rows of this partition have ended (the stage's end-of-rows code, before
