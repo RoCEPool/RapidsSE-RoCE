@@ -1,0 +1,1177 @@
+Opened trace file ../se.log for append
+SE Heartbeat: unicast to 2 node address(es)
+
+Args:
+  --name n2
+  --region /SE_n2
+  --size 3GB
+  --node n2 127.0.0.1 9102 9124
+  --heartbeat 127.0.0.1 9202
+  --heartbeat 127.0.0.1 9201
+  --cid 1
+  --partitionsPerNode 2
+  --threads 4
+  --metadata
+  --munged
+  --metadata
+
+With:
+  WITH_LINUX
+  WITH_LOCK_TRACKING
+  WITH_MUNGED_SEN
+  WITH_RELEASE_VERSION
+[n2: job bootSystem 21.551us] compiling munged dictionary...
+std_start
+
+
+NodeId 9640
+
+>>> recvSE_StartMarker
+Node n1 has been added
+data connection 1 from node 9639 answered
+>>> recvSE_StartMarker
+>>> recvSE_StartMarker
+data connection 2 from node 9639 answered
+>>> recvSE_StartMarker
+data connection 3 from node 9639 answered
+>>> recvSE_StartMarker
+data connection 4 from node 9639 answered
+data connection 1 of 8 to node 9639
+>>> recvSE_StartMarker
+data connection 5 from node 9639 answered
+data connection 2 of 8 to node 9639
+>>> recvSE_StartMarker
+data connection 6 from node 9639 answered
+data connection 3 of 8 to node 9639
+>>> recvSE_StartMarker
+data connection 7 from node 9639 answered
+data connection 4 of 8 to node 9639
+>>> recvSE_StartMarker
+data connection 8 from node 9639 answered
+data connection 5 of 8 to node 9639
+>>> recvSE_StartMarker
+data connection 6 of 8 to node 9639
+data connection 7 of 8 to node 9639
+data connection 8 of 8 to node 9639
+[n2: op     insert] insert_Replicated
+[n2: op     insert] insert_Replicated
+[n2: op     insert] insert_Replicated
+[n2: op     insert] insert_Replicated
+[n2: op     insert] insert_Replicated
+[n2: op     insert] insert_Replicated
+[n2: op     insert] insert_Replicated
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageSend stage 1 to node 9639 through the data connections
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageTime S01 20220 us calls 11 rows 50018 first 1797833632101915 last 1797833632123277 rowslast 1797833632123259 marks 16
+stageTime S01 14192 us calls 11 rows 49780 first 1797833632106777 last 1797833632121145 rowslast 1797833632121135 marks 37
+stageTime S02 97368 us calls 4 rows 2695 first 1797833632102064 last 1797833632220785 rowslast 1797833632220751 marks 5
+stageTime S02 92772 us calls 4 rows 2675 first 1797833632102161 last 1797833632222689 rowslast 1797833632222656 marks 2
+stageTime S03 1720 us calls 7 rows 10853 first 1797833632102262 last 1797833632223382 rowslast 1797833632223202 marks 2
+stageTime S03 1815 us calls 7 rows 10923 first 1797833632102886 last 1797833632223934 rowslast 1797833632223923 marks 2
+stageTime S04 795 us calls 4 rows 10853 first 1797833632101358 last 1797833632225335 rowslast 1797833632225098 marks 2
+stageTime S04 794 us calls 4 rows 10923 first 1797833632101471 last 1797833632226195 rowslast 1797833632226158 marks 1
+stageTime S05 965726 us calls 7 rows 42656 first 1797833632101577 last 1797833633818181 rowslast 1797833633761183 marks 56978
+stageTime S05 1023722 us calls 7 rows 42656 first 1797833632101508 last 1797833633873446 rowslast 1797833633837414 marks 36013
+stageTime S06 198183 us calls 31 rows 80312 first 1797833632101686 last 1797833633919707 rowslast 1797833633887740 marks 25981
+stageTime S06 200119 us calls 31 rows 80328 first 1797833632101786 last 1797833633922349 rowslast 1797833633889659 marks 28628
+stageTime S07 89 us calls 5 rows 350 first 1797833632102565 last 1797833633922541 rowslast 1797833633922520 marks 13
+stageSend stage 7 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 6 to node 9639 through the data connections
+stageSend stage 1 to node 9639 through the data connections
+stageTime S01 13 us calls 7 rows 25 first 1797833635515306 last 1797833635515363 rowslast 1797833635515358 marks 6
+stageTime S01 7 us calls 7 rows 25 first 1797833635516096 last 1797833635516143 rowslast 1797833635516138 marks 2
+stageTime S02 2359 us calls 4 rows 2 first 1797833635514396 last 1797833635518886 rowslast 1797833635518876 marks 5
+stageTime S02 2447 us calls 4 rows 2 first 1797833635514433 last 1797833635518729 rowslast 1797833635518715 marks 14
+stageTime S03 820294 us calls 7 rows 798 first 1797833635514540 last 1797833636422090 rowslast 1797833636422042 marks 16
+stageTime S03 883988 us calls 7 rows 798 first 1797833635514576 last 1797833636483431 rowslast 1797833636483353 marks 5
+stageTime S04 150188 us calls 19 rows 36911 first 1797833635514702 last 1797833636510083 rowslast 1797833636498162 marks 11925
+stageTime S04 125070 us calls 19 rows 36204 first 1797833635514778 last 1797833636521621 rowslast 1797833636497605 marks 24006
+stageTime S05 39798 us calls 7 rows 36911 first 1797833635514092 last 1797833636553634 rowslast 1797833636553382 marks 7
+stageTime S05 34979 us calls 7 rows 36204 first 1797833635514930 last 1797833636561229 rowslast 1797833636560986 marks 14
+stageTime S06 1840 us calls 7 rows 36911 first 1797833635515134 last 1797833636569251 rowslast 1797833636554744 marks 15
+stageTime S06 1734 us calls 7 rows 36204 first 1797833635515015 last 1797833636569385 rowslast 1797833636562832 marks 5
+stageTime S07 238 us calls 4 rows 3101 first 1797833635514025 last 1797833636571092 rowslast 1797833636569723 marks 10
+stageTime S07 247 us calls 4 rows 3079 first 1797833635515140 last 1797833636571048 rowslast 1797833636569830 marks 14
+stageTime S08 198 us calls 4 rows 1541 first 1797833635514265 last 1797833636572033 rowslast 1797833636571392 marks 9
+stageTime S08 410 us calls 4 rows 1570 first 1797833635514244 last 1797833636572007 rowslast 1797833636571556 marks 13
+stageTime S09 128 us calls 5 rows 8 first 1797833635516244 last 1797833636572248 rowslast 1797833636572237 marks 10
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageSend stage 6 to node 9639 through the data connections
+stageSend stage 7 to node 9639 through the data connections
+stageSend stage 8 to node 9639 through the data connections
+stageSend stage 1 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageTime S01 12 us calls 7 rows 25 first 1797833638155916 last 1797833638156661 rowslast 1797833638156657 marks 6
+stageTime S01 14 us calls 7 rows 25 first 1797833638155770 last 1797833638156578 rowslast 1797833638156573 marks 4
+stageTime S02 457 us calls 4 rows 1 first 1797833638157668 last 1797833638169744 rowslast 1797833638158155 marks 5
+stageTime S02 382 us calls 4 rows 1 first 1797833638154600 last 1797833638162215 rowslast 1797833638158103 marks 8
+stageTime S03 487494 us calls 7 rows 411 first 1797833638159005 last 1797833638662136 rowslast 1797833638662089 marks 5
+stageTime S03 510457 us calls 7 rows 411 first 1797833638156325 last 1797833638672937 rowslast 1797833638672899 marks 5
+stageTime S04 169576 us calls 19 rows 39492 first 1797833638154639 last 1797833638797116 rowslast 1797833638762586 marks 34528
+stageTime S04 183880 us calls 19 rows 39303 first 1797833638154713 last 1797833638809772 rowslast 1797833638766009 marks 43754
+stageTime S05 263906 us calls 7 rows 18919 first 1797833638154755 last 1797833639037237 rowslast 1797833639037204 marks 5
+stageTime S05 265785 us calls 7 rows 19150 first 1797833638154884 last 1797833639035655 rowslast 1797833639035619 marks 6
+stageTime S06 159 us calls 4 rows 1728 first 1797833638155020 last 1797833639039596 rowslast 1797833639036009 marks 5
+stageTime S06 167 us calls 4 rows 1764 first 1797833638154929 last 1797833639039582 rowslast 1797833639037559 marks 3
+stageTime S07 679 us calls 4 rows 1728 first 1797833638155154 last 1797833639040774 rowslast 1797833639040613 marks 3
+stageTime S07 613 us calls 4 rows 1764 first 1797833638155060 last 1797833639040887 rowslast 1797833639040475 marks 4
+stageTime S08 69 us calls 4 rows 1044 first 1797833638155201 last 1797833639041490 rowslast 1797833639041411 marks 6
+stageTime S08 124 us calls 4 rows 1039 first 1797833638155297 last 1797833639041557 rowslast 1797833639041344 marks 4
+stageTime S09 231 us calls 4 rows 1039 first 1797833638155434 last 1797833639042303 rowslast 1797833639041990 marks 34
+stageTime S09 268 us calls 4 rows 1044 first 1797833638155393 last 1797833639042546 rowslast 1797833639042515 marks 25
+stageTime S10 886 us calls 5 rows 747 first 1797833638156125 last 1797833639043360 rowslast 1797833639043004 marks 350
+keyedCast 86966 us buffersIn 16 rowsIn 156739 rowsOut 78795 buffersOut 32 toOtherNodes 0 of 0
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 1 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageTime S01 30 us calls 6 rows 5 first 1797833640643195 last 1797833640643948 rowslast 1797833640643943 marks 7
+stageTime S01 34 us calls 6 rows 5 first 1797833640643070 last 1797833640643950 rowslast 1797833640643945 marks 5
+stageTime S02 42 us calls 4 rows 1 first 1797833640643683 last 1797833640645188 rowslast 1797833640645004 marks 5
+stageTime S02 11 us calls 4 rows 1 first 1797833640643743 last 1797833640645201 rowslast 1797833640645020 marks 6
+stageTime S03 2856 us calls 4 rows 5 first 1797833640649694 last 1797833640656314 rowslast 1797833640652587 marks 7
+stageTime S03 3190 us calls 4 rows 5 first 1797833640643016 last 1797833640653177 rowslast 1797833640648476 marks 9
+stageTime S04 82217 us calls 4 rows 7568 first 1797833640643365 last 1797833640735767 rowslast 1797833640735701 marks 12
+stageTime S04 82582 us calls 4 rows 7485 first 1797833640643699 last 1797833640744473 rowslast 1797833640744448 marks 8
+stageTime S05 23058 us calls 7 rows 11442 first 1797833640643625 last 1797833640766885 rowslast 1797833640745792 marks 21067
+stageTime S05 25026 us calls 7 rows 11517 first 1797833640643505 last 1797833640765178 rowslast 1797833640745434 marks 19743
+stageTime S06 1446 us calls 8 rows 46943 first 1797833640643773 last 1797833640777464 rowslast 1797833640777446 marks 10
+stageTime S06 2006 us calls 7 rows 46739 first 1797833640643853 last 1797833640777462 rowslast 1797833640777408 marks 8
+stageTime S07 168 us calls 5 rows 10 first 1797833640644543 last 1797833640777790 rowslast 1797833640777779 marks 10
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 1 to node 9639 through the data connections
+stageTime S01 18217 us calls 11 rows 37402 first 1797833642360039 last 1797833642378412 rowslast 1797833642378404 marks 8
+stageTime S01 16048 us calls 11 rows 37550 first 1797833642355780 last 1797833642372048 rowslast 1797833642372038 marks 3
+stageTime S02 102584 us calls 4 rows 7614 first 1797833642355454 last 1797833642484600 rowslast 1797833642484197 marks 6
+stageTime S02 104911 us calls 4 rows 7525 first 1797833642355510 last 1797833642483854 rowslast 1797833642483771 marks 5
+stageTime S03 14507 us calls 7 rows 36459 first 1797833642362063 last 1797833642499836 rowslast 1797833642487130 marks 12567
+stageTime S03 25904 us calls 7 rows 37155 first 1797833642355154 last 1797833642509260 rowslast 1797833642486550 marks 22007
+stageTime S04 1661 us calls 4 rows 2985 first 1797833642355224 last 1797833642518959 rowslast 1797833642511031 marks 11
+stageTime S04 1549 us calls 4 rows 2901 first 1797833642355282 last 1797833642519190 rowslast 1797833642501504 marks 11
+stageSend stage 1 to node 9639 through the data connections
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageSend stage 6 to node 9639 through the data connections
+stageSend stage 7 to node 9639 through the data connections
+stageTime S01 2618 us calls 49 rows 375267 first 1797833644139006 last 1797833644147225 rowslast 1797833644146349 marks 6
+stageTime S01 20100 us calls 49 rows 377339 first 1797833644139098 last 1797833644162477 rowslast 1797833644162469 marks 11
+stageTime S02 449650 us calls 7 rows 14252 first 1797833644139393 last 1797833644603351 rowslast 1797833644355340 marks 248005
+stageTime S02 460150 us calls 7 rows 14278 first 1797833644139450 last 1797833644608617 rowslast 1797833644352656 marks 255955
+stageTime S03 2556 us calls 7 rows 28594 first 1797833644139487 last 1797833644610590 rowslast 1797833644609419 marks 934
+stageTime S03 6200 us calls 7 rows 28836 first 1797833644139582 last 1797833644617630 rowslast 1797833644612930 marks 4689
+stageTime S04 18790 us calls 4 rows 9522 first 1797833644146447 last 1797833644629981 rowslast 1797833644629480 marks 5
+stageTime S04 20473 us calls 4 rows 9488 first 1797833644139672 last 1797833644641831 rowslast 1797833644641313 marks 4
+stageTime S05 1510 us calls 6 rows 9488 first 1797833644139744 last 1797833644651366 rowslast 1797833644646635 marks 4
+stageTime S05 1694 us calls 6 rows 9522 first 1797833644139708 last 1797833644652829 rowslast 1797833644631702 marks 5
+stageTime S06 6420 us calls 6 rows 9488 first 1797833644139903 last 1797833644659464 rowslast 1797833644652641 marks 2507
+stageTime S06 10518 us calls 6 rows 9522 first 1797833644139780 last 1797833644656848 rowslast 1797833644654104 marks 2591
+stageTime S07 11669 us calls 6 rows 9488 first 1797833644139982 last 1797833644678214 rowslast 1797833644678191 marks 15
+stageTime S07 16368 us calls 6 rows 9522 first 1797833644139944 last 1797833644676528 rowslast 1797833644676509 marks 13
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageSend stage 1 to node 9639 through the data connections
+stageTime S01 26943 us calls 11 rows 50018 first 1797833646226358 last 1797833646258325 rowslast 1797833646258313 marks 4
+stageTime S01 14097 us calls 11 rows 49780 first 1797833646229867 last 1797833646252180 rowslast 1797833646252165 marks 5
+stageTime S02 5365 us calls 4 rows 7608 first 1797833646226597 last 1797833646269671 rowslast 1797833646257920 marks 14
+stageTime S02 6406 us calls 4 rows 7626 first 1797833646226427 last 1797833646271023 rowslast 1797833646264917 marks 3
+stageTime S03 4497 us calls 7 rows 31016 first 1797833646226639 last 1797833646273753 rowslast 1797833646273734 marks 3
+stageTime S03 4084 us calls 7 rows 31470 first 1797833646226722 last 1797833646275778 rowslast 1797833646275765 marks 5
+stageTime S04 2275 us calls 6 rows 31016 first 1797833646226922 last 1797833646288136 rowslast 1797833646278912 marks 2
+stageTime S04 2304 us calls 6 rows 31452 first 1797833646226963 last 1797833646285907 rowslast 1797833646279707 marks 3
+stageTime S05 24081 us calls 6 rows 30004 first 1797833646227072 last 1797833646304384 rowslast 1797833646294827 marks 7655
+stageTime S05 10992 us calls 6 rows 30410 first 1797833646227110 last 1797833646296641 rowslast 1797833646288072 marks 1905
+stageTime S06 10136 us calls 6 rows 29997 first 1797833646227279 last 1797833646315102 rowslast 1797833646308909 marks 6179
+stageTime S06 10545 us calls 6 rows 30404 first 1797833646227321 last 1797833646312226 rowslast 1797833646311350 marks 860
+stageTime S07 5992 us calls 7 rows 29079 first 1797833646227465 last 1797833646319009 rowslast 1797833646317925 marks 1074
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageSend stage 1 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageTime S01 100209 us calls 167 rows 1499002 first 1797833648430681 last 1797833648536074 rowslast 1797833648528533 marks 7538
+stageTime S01 111804 us calls 166 rows 1498780 first 1797833648430573 last 1797833648545427 rowslast 1797833648541861 marks 3559
+stageTime S02 13 us calls 4 rows 12 first 1797833648430155 last 1797833648546039 rowslast 1797833648536355 marks 6
+stageTime S02 14 us calls 4 rows 13 first 1797833648429824 last 1797833648545987 rowslast 1797833648545594 marks 7
+stageTime S03 13 us calls 4 rows 12 first 1797833648426023 last 1797833648546258 rowslast 1797833648546130 marks 9
+stageTime S03 15 us calls 4 rows 13 first 1797833648430620 last 1797833648553923 rowslast 1797833648546082 marks 10
+stageTime S04 24635 us calls 7 rows 13 first 1797833648432516 last 1797833648571083 rowslast 1797833648571057 marks 10
+stageTime S04 26612 us calls 7 rows 22 first 1797833648432555 last 1797833648573650 rowslast 1797833648573628 marks 13
+stageTime S05 53 us calls 4 rows 13 first 1797833648430528 last 1797833648574424 rowslast 1797833648571248 marks 8
+stageTime S05 71 us calls 4 rows 22 first 1797833648430485 last 1797833648574363 rowslast 1797833648573814 marks 7
+stageTime S06 74 us calls 7 rows 13 first 1797833648430069 last 1797833648574842 rowslast 1797833648574713 marks 16
+stageTime S06 79 us calls 6 rows 12 first 1797833648430197 last 1797833648574932 rowslast 1797833648574867 marks 7
+stageTime S07 30 us calls 5 rows 25 first 1797833648432795 last 1797833648575343 rowslast 1797833648574969 marks 8
+keyedCast 80 us buffersIn 4 rowsIn 57 rowsOut 35 buffersOut 8 toOtherNodes 0 of 0
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageSend stage 1 to node 9639 through the data connections
+stageTime S01 753 us calls 11 rows 49780 first 1797833650186684 last 1797833650187524 rowslast 1797833650187520 marks 4
+stageTime S01 771 us calls 11 rows 50018 first 1797833650182333 last 1797833650186521 rowslast 1797833650186516 marks 5
+stageTime S02 1868 us calls 4 rows 2695 first 1797833650180399 last 1797833650194760 rowslast 1797833650189436 marks 4
+stageTime S02 1682 us calls 4 rows 2675 first 1797833650178431 last 1797833650191176 rowslast 1797833650191150 marks 5
+stageTime S03 974 us calls 7 rows 10923 first 1797833650178549 last 1797833650196521 rowslast 1797833650196511 marks 4
+stageTime S03 1070 us calls 7 rows 10853 first 1797833650180040 last 1797833650195375 rowslast 1797833650195368 marks 12
+stageTime S04 4654 us calls 4 rows 10923 first 1797833650178651 last 1797833650201830 rowslast 1797833650201793 marks 5
+stageTime S04 5485 us calls 4 rows 10853 first 1797833650178614 last 1797833650201109 rowslast 1797833650201087 marks 3
+stageTime S05 66985 us calls 7 rows 42656 first 1797833650178732 last 1797833650268592 rowslast 1797833650204410 marks 64074
+stageTime S05 63861 us calls 7 rows 42656 first 1797833650178881 last 1797833650262305 rowslast 1797833650206035 marks 56257
+stageTime S06 27184 us calls 31 rows 80312 first 1797833650178994 last 1797833650333233 rowslast 1797833650309787 marks 23442
+stageTime S06 22018 us calls 31 rows 80328 first 1797833650179095 last 1797833650328762 rowslast 1797833650311010 marks 17744
+stageTime S07 90 us calls 5 rows 350 first 1797833650179155 last 1797833650333404 rowslast 1797833650333381 marks 15
+keyedCast 37070 us buffersIn 28 rowsIn 239798 rowsOut 160640 buffersOut 56 toOtherNodes 79158 of 159501
+stageSend stage 1 to node 9639 through the data connections
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageSend stage 6 to node 9639 through the data connections
+stageSend stage 7 to node 9639 through the data connections
+stageSend stage 8 to node 9639 through the data connections
+stageTime S01 19 us calls 7 rows 25 first 1797833651959025 last 1797833651959941 rowslast 1797833651959937 marks 10
+stageTime S01 13 us calls 7 rows 25 first 1797833651957497 last 1797833651961233 rowslast 1797833651961229 marks 7
+stageTime S02 33 us calls 4 rows 1 first 1797833651957644 last 1797833651973604 rowslast 1797833651961680 marks 2
+stageTime S02 38 us calls 4 rows 1 first 1797833651958681 last 1797833651965995 rowslast 1797833651960973 marks 2
+stageTime S03 44864 us calls 7 rows 411 first 1797833651957749 last 1797833652016692 rowslast 1797833652016664 marks 5
+stageTime S03 31961 us calls 7 rows 411 first 1797833651957711 last 1797833652013578 rowslast 1797833652011444 marks 6
+stageTime S04 17442 us calls 19 rows 39492 first 1797833651957857 last 1797833652041479 rowslast 1797833652025049 marks 15734
+stageTime S04 22549 us calls 19 rows 39303 first 1797833651957896 last 1797833652050260 rowslast 1797833652025007 marks 21113
+stageTime S05 13395 us calls 7 rows 19150 first 1797833651958015 last 1797833652058346 rowslast 1797833652058324 marks 1
+stageTime S05 6351 us calls 7 rows 18919 first 1797833651957978 last 1797833652054018 rowslast 1797833652053995 marks 1
+stageTime S06 103 us calls 4 rows 1764 first 1797833651958092 last 1797833652059364 rowslast 1797833652054198 marks 1
+stageTime S06 89 us calls 4 rows 1728 first 1797833651958127 last 1797833652058603 rowslast 1797833652058494 marks 1
+stageTime S07 723 us calls 4 rows 1764 first 1797833651958237 last 1797833652060404 rowslast 1797833652060180 marks 1
+stageTime S07 666 us calls 4 rows 1728 first 1797833651958272 last 1797833652060257 rowslast 1797833652059348 marks 1
+stageTime S08 58 us calls 4 rows 1039 first 1797833651958385 last 1797833652060529 rowslast 1797833652060389 marks 1
+stageTime S08 57 us calls 4 rows 1044 first 1797833651958347 last 1797833652060961 rowslast 1797833652060509 marks 1
+stageTime S09 315 us calls 4 rows 1039 first 1797833651958495 last 1797833652061383 rowslast 1797833652060868 marks 24
+stageTime S09 213 us calls 4 rows 1044 first 1797833651958460 last 1797833652061348 rowslast 1797833652061243 marks 24
+stageTime S10 233 us calls 5 rows 747 first 1797833651958552 last 1797833652061996 rowslast 1797833652061967 marks 25
+keyedCast 30486 us buffersIn 16 rowsIn 117582 rowsOut 78795 buffersOut 32 toOtherNodes 38787 of 78362
+Opened trace file ../se.log for append
+SE Heartbeat: unicast to 2 node address(es)
+
+Args:
+  --name n2
+  --region /SE_n2
+  --size 3GB
+  --node n2 127.0.0.1 9102 9124
+  --heartbeat 127.0.0.1 9202
+  --heartbeat 127.0.0.1 9201
+  --cid 1
+  --partitionsPerNode 2
+  --threads 4
+  --metadata
+  --munged
+  --metadata
+
+With:
+  WITH_LINUX
+  WITH_LOCK_TRACKING
+  WITH_MUNGED_SEN
+  WITH_RELEASE_VERSION
+[n2: job bootSystem 18.678us] compiling munged dictionary...
+std_start
+
+>>> recvSE_StartMarker
+
+NodeId 9640
+
+Node n1 has been added
+data connection 1 of 8 to node 9639
+data connection 2 of 8 to node 9639
+data connection 1 from node 9639 answered
+data connection 3 of 8 to node 9639
+>>> recvSE_StartMarker
+>>> recvSE_StartMarker
+data connection 2 from node 9639 answered
+data connection 4 of 8 to node 9639
+>>> recvSE_StartMarker
+data connection 3 from node 9639 answered
+data connection 5 of 8 to node 9639
+>>> recvSE_StartMarker
+data connection 4 from node 9639 answered
+data connection 6 of 8 to node 9639
+>>> recvSE_StartMarker
+data connection 5 from node 9639 answered
+>>> recvSE_StartMarker
+data connection 7 of 8 to node 9639
+data connection 6 from node 9639 answered
+>>> recvSE_StartMarker
+data connection 8 of 8 to node 9639
+data connection 7 from node 9639 answered
+>>> recvSE_StartMarker
+data connection 8 from node 9639 answered
+>>> recvSE_StartMarker
+[n2: op     insert] insert_Replicated
+[n2: op     insert] insert_Replicated
+[n2: op     insert] insert_Replicated
+[n2: op     insert] insert_Replicated
+[n2: op     insert] insert_Replicated
+[n2: op     insert] insert_Replicated
+[n2: op     insert] insert_Replicated
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageSend stage 1 to node 9639 through the data connections
+stageTime S01 14765 us calls 11 rows 50018 first 1797838884190020 last 1797838884210667 rowslast 1797838884210654 marks 5
+stageTime S01 17037 us calls 11 rows 49780 first 1797838884190136 last 1797838884209923 rowslast 1797838884209911 marks 4
+stageTime S02 117023 us calls 4 rows 2675 first 1797838884189050 last 1797838884332906 rowslast 1797838884332820 marks 2
+stageTime S02 112424 us calls 4 rows 2695 first 1797838884191471 last 1797838884323261 rowslast 1797838884323207 marks 6
+stageTime S03 2782 us calls 7 rows 10923 first 1797838884189092 last 1797838884335745 rowslast 1797838884335730 marks 1
+stageTime S03 2438 us calls 7 rows 10853 first 1797838884190444 last 1797838884334071 rowslast 1797838884334000 marks 2
+stageTime S04 5001 us calls 4 rows 10923 first 1797838884189182 last 1797838884344695 rowslast 1797838884344660 marks 2
+stageTime S04 1958 us calls 4 rows 10853 first 1797838884189137 last 1797838884336941 rowslast 1797838884336811 marks 2
+stageTime S05 929499 us calls 7 rows 42656 first 1797838884189350 last 1797838886200600 rowslast 1797838886165307 marks 35269
+stageTime S05 896503 us calls 7 rows 42656 first 1797838884189239 last 1797838886167426 rowslast 1797838886131179 marks 36217
+stageTime S06 225727 us calls 31 rows 80312 first 1797838884189454 last 1797838886238653 rowslast 1797838886211896 marks 26672
+stageTime S06 204493 us calls 31 rows 80328 first 1797838884189658 last 1797838886243111 rowslast 1797838886212121 marks 30989
+stageTime S07 176 us calls 5 rows 350 first 1797838884190288 last 1797838886245398 rowslast 1797838886245195 marks 19
+keyedCast 11882 us buffersIn 14 rowsIn 159501 rowsOut 80343 buffersOut 28 toOtherNodes 79158 of 159501
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageSend stage 7 to node 9639 through the data connections
+stageSend stage 1 to node 9639 through the data connections
+stageSend stage 6 to node 9639 through the data connections
+stageTime S01 14 us calls 7 rows 25 first 1797838887960785 last 1797838887963950 rowslast 1797838887963945 marks 4
+stageTime S01 17 us calls 7 rows 25 first 1797838887962027 last 1797838887964019 rowslast 1797838887964016 marks 13
+stageTime S02 144 us calls 4 rows 2 first 1797838887960136 last 1797838887965355 rowslast 1797838887965330 marks 5
+stageTime S02 171 us calls 4 rows 2 first 1797838887960838 last 1797838887965342 rowslast 1797838887965175 marks 5
+stageTime S03 849941 us calls 7 rows 798 first 1797838887960693 last 1797838888905018 rowslast 1797838888904986 marks 4
+stageTime S03 831661 us calls 7 rows 798 first 1797838887960129 last 1797838888901000 rowslast 1797838888900964 marks 6
+stageTime S04 119412 us calls 19 rows 36204 first 1797838887960632 last 1797838889046690 rowslast 1797838889024284 marks 22401
+stageTime S04 187308 us calls 19 rows 36911 first 1797838887960202 last 1797838889062779 rowslast 1797838889040356 marks 22420
+stageTime S05 33090 us calls 7 rows 36204 first 1797838887960448 last 1797838889083409 rowslast 1797838889082701 marks 3
+stageTime S05 21373 us calls 7 rows 36911 first 1797838887960592 last 1797838889089756 rowslast 1797838889089714 marks 11
+stageTime S06 2058 us calls 7 rows 36911 first 1797838887966655 last 1797838889091000 rowslast 1797838889090993 marks 7
+stageTime S06 1989 us calls 7 rows 36204 first 1797838887960895 last 1797838889091227 rowslast 1797838889083694 marks 6
+stageTime S07 200 us calls 4 rows 3079 first 1797838887960930 last 1797838889092213 rowslast 1797838889091862 marks 4
+stageTime S07 259 us calls 4 rows 3101 first 1797838887960535 last 1797838889092233 rowslast 1797838889091649 marks 4
+stageTime S08 776 us calls 4 rows 1541 first 1797838887960493 last 1797838889093591 rowslast 1797838889093576 marks 8
+stageTime S08 552 us calls 4 rows 1570 first 1797838887960348 last 1797838889093080 rowslast 1797838889092894 marks 12
+stageTime S09 132 us calls 5 rows 8 first 1797838887963006 last 1797838889093704 rowslast 1797838889093680 marks 11
+keyedCast 27097 us buffersIn 16 rowsIn 109463 rowsOut 73115 buffersOut 32 toOtherNodes 36348 of 72777
+stageSend stage 1 to node 9639 through the data connections
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageSend stage 6 to node 9639 through the data connections
+stageSend stage 7 to node 9639 through the data connections
+stageSend stage 8 to node 9639 through the data connections
+stageTime S01 14 us calls 7 rows 25 first 1797838890764757 last 1797838890768484 rowslast 1797838890768479 marks 6
+stageTime S01 9 us calls 7 rows 25 first 1797838890769301 last 1797838890769358 rowslast 1797838890769354 marks 1
+stageTime S02 401 us calls 4 rows 1 first 1797838890764962 last 1797838890775801 rowslast 1797838890769293 marks 3
+stageTime S02 3205 us calls 4 rows 1 first 1797838890764917 last 1797838890776342 rowslast 1797838890772641 marks 5
+stageTime S03 505631 us calls 7 rows 411 first 1797838890765220 last 1797838891278535 rowslast 1797838891278483 marks 7
+stageTime S03 616775 us calls 7 rows 411 first 1797838890765173 last 1797838891391584 rowslast 1797838891390391 marks 8
+stageTime S04 219037 us calls 19 rows 39492 first 1797838890765339 last 1797838891506856 rowslast 1797838891480264 marks 26583
+stageTime S04 153063 us calls 19 rows 39303 first 1797838890765380 last 1797838891438442 rowslast 1797838891407543 marks 30887
+stageTime S05 278240 us calls 7 rows 18919 first 1797838890765584 last 1797838891710197 rowslast 1797838891710160 marks 2
+stageTime S05 194583 us calls 7 rows 19150 first 1797838890765790 last 1797838891630599 rowslast 1797838891630559 marks 2
+stageTime S06 142 us calls 4 rows 1764 first 1797838890766035 last 1797838891710722 rowslast 1797838891710708 marks 6
+stageTime S06 163 us calls 4 rows 1728 first 1797838890766086 last 1797838891710441 rowslast 1797838891638414 marks 18
+stageTime S07 990 us calls 4 rows 1728 first 1797838890767849 last 1797838891713315 rowslast 1797838891711725 marks 13
+stageTime S07 796 us calls 4 rows 1764 first 1797838890775711 last 1797838891713093 rowslast 1797838891712764 marks 10
+stageTime S08 66 us calls 4 rows 1044 first 1797838890768268 last 1797838891713964 rowslast 1797838891713263 marks 6
+stageTime S08 71 us calls 4 rows 1039 first 1797838890768297 last 1797838891714005 rowslast 1797838891713515 marks 14
+stageTime S09 238 us calls 4 rows 1044 first 1797838890768339 last 1797838891715002 rowslast 1797838891714492 marks 42
+stageTime S09 166 us calls 4 rows 1039 first 1797838890768382 last 1797838891714775 rowslast 1797838891714199 marks 40
+stageTime S10 202 us calls 5 rows 747 first 1797838890768919 last 1797838891715151 rowslast 1797838891715124 marks 26
+keyedCast 47327 us buffersIn 16 rowsIn 117582 rowsOut 78795 buffersOut 32 toOtherNodes 38787 of 78362
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageSend stage 1 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageTime S01 22 us calls 6 rows 5 first 1797838893406773 last 1797838893408781 rowslast 1797838893408777 marks 18
+stageTime S01 40 us calls 6 rows 5 first 1797838893406762 last 1797838893408691 rowslast 1797838893408684 marks 2
+stageTime S02 66 us calls 4 rows 1 first 1797838893406149 last 1797838893414428 rowslast 1797838893409166 marks 21
+stageTime S02 44 us calls 4 rows 1 first 1797838893406410 last 1797838893410766 rowslast 1797838893410057 marks 26
+stageTime S03 4048 us calls 4 rows 5 first 1797838893407025 last 1797838893419928 rowslast 1797838893418694 marks 3
+stageTime S03 8833 us calls 4 rows 5 first 1797838893407087 last 1797838893422250 rowslast 1797838893419692 marks 4
+stageTime S04 109090 us calls 4 rows 7485 first 1797838893406202 last 1797838893531439 rowslast 1797838893531363 marks 2
+stageTime S04 109308 us calls 4 rows 7568 first 1797838893406228 last 1797838893540756 rowslast 1797838893540697 marks 3
+stageTime S05 35310 us calls 7 rows 11517 first 1797838893406327 last 1797838893576349 rowslast 1797838893544147 marks 32194
+stageTime S05 43506 us calls 7 rows 11442 first 1797838893406296 last 1797838893581038 rowslast 1797838893548667 marks 32354
+stageTime S06 3028 us calls 7 rows 46739 first 1797838893406406 last 1797838893588290 rowslast 1797838893588251 marks 13
+stageTime S06 3210 us calls 8 rows 46943 first 1797838893406350 last 1797838893586871 rowslast 1797838893586823 marks 20
+stageTime S07 170 us calls 5 rows 10 first 1797838893406843 last 1797838893588742 rowslast 1797838893588690 marks 13
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 1 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageTime S01 17187 us calls 11 rows 37550 first 1797838895203655 last 1797838895221010 rowslast 1797838895220992 marks 8
+stageTime S01 5973 us calls 11 rows 37402 first 1797838895201466 last 1797838895208097 rowslast 1797838895208088 marks 2
+stageTime S02 116876 us calls 4 rows 7614 first 1797838895200878 last 1797838895338340 rowslast 1797838895338290 marks 12
+stageTime S02 114208 us calls 4 rows 7525 first 1797838895200411 last 1797838895322646 rowslast 1797838895322540 marks 16
+stageTime S03 28905 us calls 7 rows 37155 first 1797838895201318 last 1797838895366694 rowslast 1797838895339059 marks 26756
+stageTime S03 25734 us calls 7 rows 36459 first 1797838895201025 last 1797838895367202 rowslast 1797838895339823 marks 23553
+stageTime S04 1253 us calls 4 rows 2985 first 1797838895210977 last 1797838895371602 rowslast 1797838895371274 marks 15
+stageTime S04 2167 us calls 4 rows 2901 first 1797838895207775 last 1797838895371709 rowslast 1797838895369682 marks 14
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 6 to node 9639 through the data connections
+stageSend stage 7 to node 9639 through the data connections
+stageSend stage 1 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageTime S01 7880 us calls 49 rows 377339 first 1797838897167762 last 1797838897176562 rowslast 1797838897176553 marks 13
+stageTime S01 11922 us calls 49 rows 375267 first 1797838897163152 last 1797838897180670 rowslast 1797838897180654 marks 10
+stageTime S02 564937 us calls 7 rows 14252 first 1797838897162897 last 1797838897737819 rowslast 1797838897412437 marks 325381
+stageTime S02 532006 us calls 7 rows 14278 first 1797838897163301 last 1797838897711770 rowslast 1797838897410417 marks 301346
+stageTime S03 2987 us calls 7 rows 28594 first 1797838897162875 last 1797838897742355 rowslast 1797838897738859 marks 1110
+stageTime S03 3269 us calls 7 rows 28836 first 1797838897162985 last 1797838897741205 rowslast 1797838897740093 marks 1086
+stageTime S04 35409 us calls 4 rows 9488 first 1797838897167857 last 1797838897792107 rowslast 1797838897783171 marks 6
+stageTime S04 42129 us calls 4 rows 9522 first 1797838897167817 last 1797838897787662 rowslast 1797838897784825 marks 4
+stageTime S05 2499 us calls 6 rows 9488 first 1797838897170053 last 1797838897793015 rowslast 1797838897792978 marks 5
+stageTime S05 1690 us calls 6 rows 9522 first 1797838897167978 last 1797838897792315 rowslast 1797838897789555 marks 3
+stageTime S06 11281 us calls 6 rows 9488 first 1797838897163114 last 1797838897800425 rowslast 1797838897795412 marks 3186
+stageTime S06 10747 us calls 6 rows 9522 first 1797838897163001 last 1797838897805533 rowslast 1797838897797059 marks 3301
+stageTime S07 15369 us calls 6 rows 9522 first 1797838897163084 last 1797838897826977 rowslast 1797838897826941 marks 18
+stageTime S07 21471 us calls 6 rows 9488 first 1797838897163046 last 1797838897822169 rowslast 1797838897822122 marks 19
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 1 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageTime S01 28087 us calls 11 rows 50018 first 1797838900153509 last 1797838900184376 rowslast 1797838900184350 marks 2
+stageTime S01 18272 us calls 11 rows 49780 first 1797838900152592 last 1797838900173087 rowslast 1797838900173057 marks 11
+stageTime S02 9713 us calls 4 rows 7626 first 1797838900153735 last 1797838900197788 rowslast 1797838900194778 marks 2
+stageTime S02 11453 us calls 4 rows 7608 first 1797838900152746 last 1797838900185139 rowslast 1797838900184823 marks 6
+stageTime S03 6862 us calls 7 rows 31016 first 1797838900153088 last 1797838900207955 rowslast 1797838900207931 marks 2
+stageTime S03 11719 us calls 7 rows 31470 first 1797838900152976 last 1797838900206164 rowslast 1797838900206143 marks 1
+stageTime S04 2123 us calls 6 rows 31016 first 1797838900153367 last 1797838900211653 rowslast 1797838900210308 marks 2
+stageTime S04 7095 us calls 6 rows 31452 first 1797838900154054 last 1797838900212008 rowslast 1797838900211972 marks 1
+stageTime S05 13352 us calls 6 rows 30004 first 1797838900153414 last 1797838900222278 rowslast 1797838900220413 marks 1850
+stageTime S05 21358 us calls 6 rows 30410 first 1797838900153459 last 1797838900224027 rowslast 1797838900218852 marks 5151
+stageTime S06 5171 us calls 6 rows 29997 first 1797838900153666 last 1797838900229345 rowslast 1797838900228452 marks 881
+stageTime S06 9099 us calls 6 rows 30404 first 1797838900153757 last 1797838900236892 rowslast 1797838900235907 marks 951
+stageTime S07 7389 us calls 7 rows 29079 first 1797838900153824 last 1797838900241956 rowslast 1797838900240854 marks 1081
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 1 to node 9639 through the data connections
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageTime S01 119372 us calls 166 rows 1498780 first 1797838902466265 last 1797838902591407 rowslast 1797838902587730 marks 3671
+stageTime S01 54809 us calls 167 rows 1499002 first 1797838902466472 last 1797838902527575 rowslast 1797838902524011 marks 3569
+stageTime S02 24 us calls 4 rows 13 first 1797838902466059 last 1797838902592059 rowslast 1797838902591580 marks 16
+stageTime S02 12 us calls 4 rows 12 first 1797838902466380 last 1797838902591908 rowslast 1797838902527740 marks 7
+stageTime S03 8 us calls 4 rows 13 first 1797838902466421 last 1797838902603576 rowslast 1797838902592174 marks 3
+stageTime S03 7 us calls 4 rows 12 first 1797838902466758 last 1797838902603572 rowslast 1797838902591985 marks 2
+stageTime S04 16102 us calls 7 rows 13 first 1797838902466431 last 1797838902619038 rowslast 1797838902619024 marks 2
+stageTime S04 24633 us calls 7 rows 22 first 1797838902466217 last 1797838902619633 rowslast 1797838902619624 marks 2
+stageTime S05 48 us calls 4 rows 13 first 1797838902466339 last 1797838902619848 rowslast 1797838902619299 marks 2
+stageTime S05 49 us calls 4 rows 22 first 1797838902466315 last 1797838902620464 rowslast 1797838902619786 marks 1
+stageTime S06 996 us calls 6 rows 12 first 1797838902466171 last 1797838902621442 rowslast 1797838902621432 marks 7
+stageTime S06 219 us calls 7 rows 13 first 1797838902466296 last 1797838902621199 rowslast 1797838902621164 marks 7
+stageTime S07 173 us calls 5 rows 25 first 1797838902466791 last 1797838902621712 rowslast 1797838902621702 marks 8
+keyedCast 17 us buffersIn 2 rowsIn 25 rowsOut 14 buffersOut 4 toOtherNodes 11 of 25
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageSend stage 1 to node 9639 through the data connections
+stageTime S01 1118 us calls 11 rows 50018 first 1797838904288463 last 1797838904291772 rowslast 1797838904291764 marks 25
+stageTime S01 1124 us calls 11 rows 49780 first 1797838904288514 last 1797838904293065 rowslast 1797838904293057 marks 12
+stageTime S02 6670 us calls 4 rows 2675 first 1797838904287767 last 1797838904300283 rowslast 1797838904300232 marks 6
+stageTime S02 2911 us calls 4 rows 2695 first 1797838904288975 last 1797838904299176 rowslast 1797838904299100 marks 7
+stageTime S03 1403 us calls 7 rows 10853 first 1797838904289107 last 1797838904307830 rowslast 1797838904306518 marks 3
+stageTime S03 3256 us calls 7 rows 10923 first 1797838904287916 last 1797838904307887 rowslast 1797838904306834 marks 2
+stageTime S04 789 us calls 4 rows 10853 first 1797838904288017 last 1797838904310026 rowslast 1797838904308928 marks 3
+stageTime S04 1191 us calls 4 rows 10923 first 1797838904288315 last 1797838904310423 rowslast 1797838904309295 marks 2
+stageTime S05 136451 us calls 7 rows 42656 first 1797838904288190 last 1797838904450336 rowslast 1797838904324092 marks 126216
+stageTime S05 128981 us calls 7 rows 42656 first 1797838904288142 last 1797838904444751 rowslast 1797838904328999 marks 115722
+stageTime S06 32471 us calls 31 rows 80312 first 1797838904288418 last 1797838904511884 rowslast 1797838904483764 marks 28108
+stageTime S06 29192 us calls 31 rows 80328 first 1797838904288438 last 1797838904497160 rowslast 1797838904476687 marks 20456
+stageTime S07 213 us calls 5 rows 350 first 1797838904288692 last 1797838904512125 rowslast 1797838904512067 marks 20
+keyedCast 25357 us buffersIn 14 rowsIn 159501 rowsOut 80343 buffersOut 28 toOtherNodes 79158 of 159501
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageSend stage 1 to node 9639 through the data connections
+stageTime S01 789 us calls 11 rows 50018 first 1797838906207131 last 1797838906213651 rowslast 1797838906213641 marks 5
+stageTime S01 858 us calls 11 rows 49780 first 1797838906207228 last 1797838906212678 rowslast 1797838906212668 marks 6
+stageTime S02 1679 us calls 4 rows 2675 first 1797838906206323 last 1797838906217165 rowslast 1797838906217124 marks 3
+stageTime S02 1607 us calls 4 rows 2695 first 1797838906206760 last 1797838906219044 rowslast 1797838906219016 marks 11
+stageTime S03 1100 us calls 7 rows 10923 first 1797838906206410 last 1797838906222540 rowslast 1797838906222520 marks 2
+stageTime S03 795 us calls 7 rows 10853 first 1797838906206803 last 1797838906222254 rowslast 1797838906222249 marks 6
+stageTime S04 741 us calls 4 rows 10853 first 1797838906206469 last 1797838906224816 rowslast 1797838906224803 marks 2
+stageTime S04 729 us calls 4 rows 10923 first 1797838906206502 last 1797838906229871 rowslast 1797838906229856 marks 1
+stageTime S05 94333 us calls 7 rows 42656 first 1797838906206576 last 1797838906320858 rowslast 1797838906235438 marks 85391
+stageTime S05 65962 us calls 7 rows 42656 first 1797838906206649 last 1797838906296894 rowslast 1797838906233717 marks 63117
+stageTime S06 29877 us calls 31 rows 80328 first 1797838906207698 last 1797838906366924 rowslast 1797838906340336 marks 26576
+stageTime S06 26909 us calls 31 rows 80312 first 1797838906206861 last 1797838906364163 rowslast 1797838906340310 marks 23845
+stageTime S07 243 us calls 5 rows 350 first 1797838906206924 last 1797838906367159 rowslast 1797838906367111 marks 13
+keyedCast 27822 us buffersIn 28 rowsIn 319404 rowsOut 160640 buffersOut 56 toOtherNodes 0 of 0
+stageSend stage 1 to node 9639 through the data connections
+stageSend stage 8 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 7 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageSend stage 6 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageTime S01 10 us calls 7 rows 25 first 1797838908064485 last 1797838908068840 rowslast 1797838908068835 marks 5
+stageTime S01 23 us calls 7 rows 25 first 1797838908065308 last 1797838908068378 rowslast 1797838908068373 marks 4
+stageTime S02 41 us calls 4 rows 1 first 1797838908064973 last 1797838908075134 rowslast 1797838908068947 marks 3
+stageTime S02 44 us calls 4 rows 1 first 1797838908064587 last 1797838908072014 rowslast 1797838908068535 marks 5
+stageTime S03 45382 us calls 7 rows 411 first 1797838908064840 last 1797838908127151 rowslast 1797838908127107 marks 3
+stageTime S03 27369 us calls 7 rows 411 first 1797838908064423 last 1797838908105569 rowslast 1797838908105524 marks 6
+stageTime S04 36540 us calls 19 rows 39303 first 1797838908064888 last 1797838908176360 rowslast 1797838908147679 marks 28674
+stageTime S04 24351 us calls 19 rows 39492 first 1797838908064489 last 1797838908168345 rowslast 1797838908146150 marks 22182
+stageTime S05 10139 us calls 7 rows 18919 first 1797838908064770 last 1797838908179323 rowslast 1797838908179290 marks 6
+stageTime S05 17191 us calls 7 rows 19150 first 1797838908065188 last 1797838908184321 rowslast 1797838908184291 marks 6
+stageTime S06 87 us calls 4 rows 1728 first 1797838908065027 last 1797838908188050 rowslast 1797838908184495 marks 1
+stageTime S06 134 us calls 4 rows 1764 first 1797838908064878 last 1797838908188184 rowslast 1797838908179544 marks 2
+stageTime S07 812 us calls 4 rows 1728 first 1797838908064748 last 1797838908191723 rowslast 1797838908189909 marks 1
+stageTime S07 780 us calls 4 rows 1764 first 1797838908065013 last 1797838908191414 rowslast 1797838908189056 marks 2
+stageTime S08 52 us calls 4 rows 1039 first 1797838908065116 last 1797838908192108 rowslast 1797838908191851 marks 1
+stageTime S08 138 us calls 4 rows 1044 first 1797838908064420 last 1797838908192373 rowslast 1797838908191689 marks 2
+stageTime S09 210 us calls 4 rows 1039 first 1797838908065079 last 1797838908193299 rowslast 1797838908192358 marks 28
+stageTime S09 205 us calls 4 rows 1044 first 1797838908065062 last 1797838908193650 rowslast 1797838908192590 marks 27
+stageTime S10 206 us calls 5 rows 747 first 1797838908065915 last 1797838908193755 rowslast 1797838908193724 marks 27
+keyedCast 36258 us buffersIn 16 rowsIn 117582 rowsOut 78795 buffersOut 32 toOtherNodes 38787 of 78362
+stageSend stage 1 to node 9639 through the data connections
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageSend stage 7 to node 9639 through the data connections
+stageSend stage 8 to node 9639 through the data connections
+stageSend stage 6 to node 9639 through the data connections
+stageTime S01 17 us calls 7 rows 25 first 1797838909834750 last 1797838909837753 rowslast 1797838909837748 marks 7
+stageTime S01 16 us calls 7 rows 25 first 1797838909834738 last 1797838909837740 rowslast 1797838909837735 marks 7
+stageTime S02 50 us calls 4 rows 1 first 1797838909835702 last 1797838909838031 rowslast 1797838909838025 marks 11
+stageTime S02 54 us calls 4 rows 1 first 1797838909836257 last 1797838909838081 rowslast 1797838909838076 marks 3
+stageTime S03 50238 us calls 7 rows 411 first 1797838909835748 last 1797838909901637 rowslast 1797838909895475 marks 4
+stageTime S03 57961 us calls 7 rows 411 first 1797838909835790 last 1797838909896349 rowslast 1797838909896312 marks 7
+stageTime S04 23413 us calls 19 rows 39492 first 1797838909835835 last 1797838909924954 rowslast 1797838909907830 marks 17111
+stageTime S04 27509 us calls 19 rows 39303 first 1797838909835946 last 1797838909921499 rowslast 1797838909907775 marks 13294
+stageTime S05 7881 us calls 7 rows 18919 first 1797838909835904 last 1797838909942347 rowslast 1797838909942317 marks 4
+stageTime S05 11146 us calls 7 rows 19150 first 1797838909835953 last 1797838909940576 rowslast 1797838909940542 marks 4
+stageTime S06 100 us calls 4 rows 1764 first 1797838909836734 last 1797838909947448 rowslast 1797838909943907 marks 2
+stageTime S06 263 us calls 4 rows 1728 first 1797838909836779 last 1797838909947436 rowslast 1797838909943928 marks 2
+stageTime S07 791 us calls 4 rows 1764 first 1797838909836343 last 1797838909948425 rowslast 1797838909948413 marks 3
+stageTime S07 840 us calls 4 rows 1728 first 1797838909836385 last 1797838909948477 rowslast 1797838909948465 marks 4
+stageTime S08 97 us calls 4 rows 1044 first 1797838909836427 last 1797838909951156 rowslast 1797838909948568 marks 2
+stageTime S08 84 us calls 4 rows 1039 first 1797838909836470 last 1797838909951465 rowslast 1797838909948676 marks 5
+stageTime S09 214 us calls 4 rows 1044 first 1797838909836512 last 1797838909951933 rowslast 1797838909951419 marks 28
+stageTime S09 226 us calls 4 rows 1039 first 1797838909836656 last 1797838909952200 rowslast 1797838909951739 marks 27
+stageTime S10 211 us calls 5 rows 747 first 1797838909837472 last 1797838909952310 rowslast 1797838909952256 marks 25
+Thread 3; Task 0x204810580040; read lock count 1000Thread 3; Task 0x204810580040; read lock count 2000Thread 3; Task 0x204810580040; read lock count 3000Thread 3; Task 0x204810580040; read lock count 4000Thread 3; Task 0x204810580040; read lock count 5000Thread 3; Task 0x204810580040; read lock count 6000Thread 3; Task 0x204810580040; read lock count 7000Thread 3; Task 0x204810580040; read lock count 8000Thread 3; Task 0x204810580040; read lock count 9000Thread 3; Task 0x204810580040; read lock count 10000Opened trace file ../se.log for append
+SE Heartbeat: unicast to 2 node address(es)
+
+Args:
+  --name n2
+  --region /SE_n2
+  --size 3GB
+  --node n2 127.0.0.1 9102 9124
+  --heartbeat 127.0.0.1 9202
+  --heartbeat 127.0.0.1 9201
+  --cid 1
+  --partitionsPerNode 2
+  --threads 4
+  --metadata
+  --munged
+  --metadata
+
+With:
+  WITH_LINUX
+  WITH_LOCK_TRACKING
+  WITH_MUNGED_SEN
+  WITH_RELEASE_VERSION
+[n2: job bootSystem 20.055us] compiling munged dictionary...
+std_start
+
+
+NodeId 9640
+
+>>> recvSE_StartMarker
+Node n1 has been added
+data connection 1 of 2 to node 9639
+data connection 2 of 2 to node 9639
+data connection 1 from node 9639 answered
+>>> recvSE_StartMarker
+>>> recvSE_StartMarker
+data connection 2 from node 9639 answered
+>>> recvSE_StartMarker
+[n2: op     insert] insert_Replicated
+[n2: op     insert] insert_Replicated
+[n2: op     insert] insert_Replicated
+[n2: op     insert] insert_Replicated
+[n2: op     insert] insert_Replicated
+[n2: op     insert] insert_Replicated
+[n2: op     insert] insert_Replicated
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 1 to node 9639 through the data connections
+stageTime S01 16809 us calls 11 rows 50018 first 1797851532340634 last 1797851532369922 rowslast 1797851532369902 marks 12
+stageTime S01 29794 us calls 11 rows 49780 first 1797851532343053 last 1797851532373075 rowslast 1797851532373059 marks 9
+stageTime S02 82944 us calls 4 rows 2675 first 1797851532340512 last 1797851532461666 rowslast 1797851532461592 marks 2
+stageTime S02 92356 us calls 4 rows 2695 first 1797851532340027 last 1797851532465801 rowslast 1797851532465751 marks 5
+stageTime S03 2244 us calls 7 rows 10853 first 1797851532339516 last 1797851532466746 rowslast 1797851532466458 marks 4
+stageTime S03 2072 us calls 7 rows 10923 first 1797851532340367 last 1797851532468540 rowslast 1797851532468025 marks 4
+stageTime S04 835 us calls 4 rows 10923 first 1797851532339255 last 1797851532475312 rowslast 1797851532475282 marks 4
+stageTime S04 1127 us calls 4 rows 10853 first 1797851532339895 last 1797851532470465 rowslast 1797851532470117 marks 3
+stageTime S05 1058693 us calls 7 rows 42656 first 1797851532339305 last 1797851534192389 rowslast 1797851534160810 marks 31561
+stageTime S05 981407 us calls 7 rows 42656 first 1797851532339779 last 1797851534120335 rowslast 1797851534085912 marks 34410
+stageTime S06 216530 us calls 31 rows 80328 first 1797851532339176 last 1797851534240857 rowslast 1797851534210700 marks 30142
+stageTime S06 239542 us calls 31 rows 80312 first 1797851532339652 last 1797851534238037 rowslast 1797851534205947 marks 32086
+stageTime S07 123 us calls 5 rows 350 first 1797851532344191 last 1797851534241144 rowslast 1797851534241120 marks 16
+keyedCast 16990 us buffersIn 14 rowsIn 159501 rowsOut 80343 buffersOut 28 toOtherNodes 79158 of 159501
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 1 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageSend stage 6 to node 9639 through the data connections
+stageSend stage 7 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageTime S01 14 us calls 7 rows 25 first 1797851537135633 last 1797851537135695 rowslast 1797851537135690 marks 4
+stageTime S01 16 us calls 7 rows 25 first 1797851537130631 last 1797851537130694 rowslast 1797851537130689 marks 6
+stageTime S02 188 us calls 4 rows 2 first 1797851537130790 last 1797851537139007 rowslast 1797851537138999 marks 16
+stageTime S02 180 us calls 4 rows 2 first 1797851537134849 last 1797851537136265 rowslast 1797851537136105 marks 11
+stageTime S03 785716 us calls 7 rows 798 first 1797851537135119 last 1797851538016405 rowslast 1797851538016361 marks 6
+stageTime S03 835588 us calls 7 rows 798 first 1797851537135125 last 1797851538072323 rowslast 1797851538072279 marks 6
+stageTime S04 139279 us calls 19 rows 36204 first 1797851537135197 last 1797851538145728 rowslast 1797851538133215 marks 12517
+stageTime S04 141232 us calls 19 rows 36911 first 1797851537135198 last 1797851538153162 rowslast 1797851538132664 marks 20501
+stageTime S05 34289 us calls 7 rows 36204 first 1797851537134440 last 1797851538186921 rowslast 1797851538186875 marks 19
+stageTime S05 19015 us calls 7 rows 36911 first 1797851537135340 last 1797851538173805 rowslast 1797851538173785 marks 4
+stageTime S06 2001 us calls 7 rows 36204 first 1797851537134613 last 1797851538193468 rowslast 1797851538188040 marks 16
+stageTime S06 2031 us calls 7 rows 36911 first 1797851537134550 last 1797851538193466 rowslast 1797851538175616 marks 8
+stageTime S07 216 us calls 4 rows 3101 first 1797851537134696 last 1797851538195270 rowslast 1797851538193860 marks 6
+stageTime S07 218 us calls 4 rows 3079 first 1797851537134699 last 1797851538195272 rowslast 1797851538193883 marks 12
+stageTime S08 139 us calls 4 rows 1541 first 1797851537134843 last 1797851538196052 rowslast 1797851538195465 marks 23
+stageTime S08 620 us calls 4 rows 1570 first 1797851537130143 last 1797851538196070 rowslast 1797851538195624 marks 355
+stageTime S09 72 us calls 5 rows 8 first 1797851537135794 last 1797851538196588 rowslast 1797851538196576 marks 9
+keyedCast 51559 us buffersIn 16 rowsIn 109463 rowsOut 73115 buffersOut 32 toOtherNodes 36348 of 72777
+stageSend stage 1 to node 9639 through the data connections
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageSend stage 6 to node 9639 through the data connections
+stageSend stage 7 to node 9639 through the data connections
+stageSend stage 8 to node 9639 through the data connections
+stageTime S01 26 us calls 7 rows 25 first 1797851540582762 last 1797851540585022 rowslast 1797851540585017 marks 15
+stageTime S01 13 us calls 7 rows 25 first 1797851540587468 last 1797851540587628 rowslast 1797851540587623 marks 6
+stageTime S02 457 us calls 4 rows 1 first 1797851540586374 last 1797851540594592 rowslast 1797851540586871 marks 50
+stageTime S02 397 us calls 4 rows 1 first 1797851540583070 last 1797851540591247 rowslast 1797851540590911 marks 9
+stageTime S03 541630 us calls 7 rows 411 first 1797851540594685 last 1797851541136596 rowslast 1797851541136533 marks 8
+stageTime S03 566484 us calls 7 rows 411 first 1797851540583172 last 1797851541157994 rowslast 1797851541157940 marks 3
+stageTime S04 183748 us calls 19 rows 39492 first 1797851540583339 last 1797851541211300 rowslast 1797851541177235 marks 33905
+stageTime S04 199264 us calls 19 rows 39303 first 1797851540583465 last 1797851541208302 rowslast 1797851541177253 marks 29845
+stageTime S05 321134 us calls 7 rows 18919 first 1797851540583697 last 1797851541520340 rowslast 1797851541520303 marks 2
+stageTime S05 312476 us calls 7 rows 19150 first 1797851540583750 last 1797851541515253 rowslast 1797851541515201 marks 2
+stageTime S06 128 us calls 4 rows 1728 first 1797851540583976 last 1797851541522048 rowslast 1797851541515529 marks 2
+stageTime S06 1523 us calls 4 rows 1764 first 1797851540583865 last 1797851541522177 rowslast 1797851541522159 marks 2
+stageTime S07 884 us calls 4 rows 1764 first 1797851540584146 last 1797851541523637 rowslast 1797851541523622 marks 2
+stageTime S07 916 us calls 4 rows 1728 first 1797851540584261 last 1797851541523696 rowslast 1797851541523676 marks 2
+stageTime S08 97 us calls 4 rows 1044 first 1797851540584570 last 1797851541524930 rowslast 1797851541524074 marks 2
+stageTime S08 59 us calls 4 rows 1039 first 1797851540584620 last 1797851541524980 rowslast 1797851541524279 marks 1
+stageTime S09 239 us calls 4 rows 1044 first 1797851540584736 last 1797851541525434 rowslast 1797851541525256 marks 29
+stageTime S09 241 us calls 4 rows 1039 first 1797851540584801 last 1797851541525534 rowslast 1797851541525281 marks 24
+stageTime S10 246 us calls 5 rows 747 first 1797851540585309 last 1797851541526048 rowslast 1797851541525952 marks 26
+keyedCast 31213 us buffersIn 12 rowsIn 98033 rowsOut 59246 buffersOut 24 toOtherNodes 38787 of 78362
+stageSend stage 5 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 1 to node 9639 through the data connections
+stageSend stage 2 to node 9639 through the data connections
+stageTime S01 91 us calls 6 rows 5 first 1797851544329424 last 1797851544329561 rowslast 1797851544329554 marks 4
+stageTime S01 61 us calls 6 rows 5 first 1797851544329462 last 1797851544329569 rowslast 1797851544329565 marks 54
+stageTime S02 19 us calls 4 rows 1 first 1797851544329792 last 1797851544333990 rowslast 1797851544330693 marks 5
+stageTime S02 44 us calls 4 rows 1 first 1797851544330115 last 1797851544330716 rowslast 1797851544330554 marks 3
+stageTime S03 6945 us calls 4 rows 5 first 1797851544328648 last 1797851544343888 rowslast 1797851544343864 marks 6
+stageTime S03 3083 us calls 4 rows 5 first 1797851544329353 last 1797851544334028 rowslast 1797851544333832 marks 7
+stageTime S04 70916 us calls 4 rows 7485 first 1797851544329195 last 1797851544415047 rowslast 1797851544415014 marks 7
+stageTime S04 72475 us calls 4 rows 7568 first 1797851544329265 last 1797851544406677 rowslast 1797851544406612 marks 6
+stageTime S05 31189 us calls 7 rows 11442 first 1797851544328506 last 1797851544459648 rowslast 1797851544425872 marks 25119
+stageTime S05 26995 us calls 7 rows 11517 first 1797851544328404 last 1797851544450801 rowslast 1797851544425360 marks 24916
+stageTime S06 2155 us calls 8 rows 46943 first 1797851544329327 last 1797851544460740 rowslast 1797851544460719 marks 15
+stageTime S06 1666 us calls 7 rows 46739 first 1797851544328289 last 1797851544461627 rowslast 1797851544461514 marks 18
+stageTime S07 142 us calls 5 rows 10 first 1797851544329923 last 1797851544461860 rowslast 1797851544461847 marks 11
+stageSend stage 1 to node 9639 through the data connections
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageTime S01 16171 us calls 11 rows 37402 first 1797851546603547 last 1797851546622954 rowslast 1797851546622948 marks 5
+stageTime S01 15219 us calls 11 rows 37550 first 1797851546602876 last 1797851546626095 rowslast 1797851546626089 marks 3
+stageTime S02 88698 us calls 4 rows 7614 first 1797851546603627 last 1797851546719358 rowslast 1797851546719302 marks 10
+stageTime S02 102827 us calls 4 rows 7525 first 1797851546603017 last 1797851546731727 rowslast 1797851546731686 marks 1
+stageTime S03 12926 us calls 7 rows 37155 first 1797851546603375 last 1797851546745550 rowslast 1797851546732674 marks 11097
+stageTime S03 23296 us calls 7 rows 36459 first 1797851546603090 last 1797851546762032 rowslast 1797851546740369 marks 21648
+stageTime S04 1419 us calls 4 rows 2985 first 1797851546603213 last 1797851546763742 rowslast 1797851546747086 marks 8
+stageTime S04 1324 us calls 4 rows 2901 first 1797851546603254 last 1797851546763564 rowslast 1797851546763466 marks 6
+stageSend stage 1 to node 9639 through the data connections
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageSend stage 6 to node 9639 through the data connections
+stageSend stage 7 to node 9639 through the data connections
+stageTime S01 2680 us calls 49 rows 377339 first 1797851549163291 last 1797851549173648 rowslast 1797851549173640 marks 7
+stageTime S01 14853 us calls 49 rows 375267 first 1797851549163277 last 1797851549184286 rowslast 1797851549184277 marks 7
+stageTime S02 423467 us calls 7 rows 14252 first 1797851549163414 last 1797851549602215 rowslast 1797851549378775 marks 223442
+stageTime S02 390903 us calls 7 rows 14278 first 1797851549163384 last 1797851549565565 rowslast 1797851549392649 marks 172909
+stageTime S03 2659 us calls 7 rows 28836 first 1797851549163565 last 1797851549608755 rowslast 1797851549607109 marks 1103
+stageTime S03 2450 us calls 7 rows 28594 first 1797851549163450 last 1797851549609355 rowslast 1797851549606333 marks 778
+stageTime S04 21023 us calls 4 rows 9522 first 1797851549163602 last 1797851549637674 rowslast 1797851549637634 marks 3
+stageTime S04 25763 us calls 4 rows 9488 first 1797851549163627 last 1797851549635279 rowslast 1797851549635232 marks 2
+stageTime S05 2261 us calls 6 rows 9488 first 1797851549163693 last 1797851549648221 rowslast 1797851549638151 marks 2
+stageTime S05 1718 us calls 6 rows 9522 first 1797851549163683 last 1797851549647959 rowslast 1797851549640118 marks 2
+stageTime S06 22804 us calls 6 rows 9522 first 1797851549163756 last 1797851549663230 rowslast 1797851549652553 marks 10654
+stageTime S06 7036 us calls 6 rows 9488 first 1797851549163791 last 1797851549652581 rowslast 1797851549649778 marks 2786
+stageTime S07 14214 us calls 6 rows 9488 first 1797851549163902 last 1797851549667027 rowslast 1797851549666986 marks 14
+stageTime S07 9339 us calls 6 rows 9522 first 1797851549163866 last 1797851549673288 rowslast 1797851549673271 marks 13
+stageSend stage 1 to node 9639 through the data connections
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageTime S01 18647 us calls 11 rows 49780 first 1797851551722951 last 1797851551742356 rowslast 1797851551742348 marks 11
+stageTime S01 16123 us calls 11 rows 50018 first 1797851551722901 last 1797851551742187 rowslast 1797851551742179 marks 7
+stageTime S02 9700 us calls 4 rows 7608 first 1797851551723245 last 1797851551756996 rowslast 1797851551752274 marks 2
+stageTime S02 6280 us calls 4 rows 7626 first 1797851551723205 last 1797851551759457 rowslast 1797851551751723 marks 6
+stageTime S03 6634 us calls 7 rows 31470 first 1797851551723423 last 1797851551772782 rowslast 1797851551768253 marks 2
+stageTime S03 6359 us calls 7 rows 31016 first 1797851551723370 last 1797851551776162 rowslast 1797851551766157 marks 2
+stageTime S04 2275 us calls 6 rows 31452 first 1797851551724756 last 1797851551776341 rowslast 1797851551773578 marks 1
+stageTime S04 2276 us calls 6 rows 31016 first 1797851551724704 last 1797851551779020 rowslast 1797851551778788 marks 2
+stageTime S05 7010 us calls 6 rows 30004 first 1797851551734823 last 1797851551788467 rowslast 1797851551782874 marks 1740
+stageTime S05 11687 us calls 6 rows 30410 first 1797851551725013 last 1797851551794774 rowslast 1797851551778064 marks 6003
+stageTime S06 5425 us calls 6 rows 30404 first 1797851551725092 last 1797851551800792 rowslast 1797851551799886 marks 886
+stageTime S06 4592 us calls 6 rows 29997 first 1797851551725054 last 1797851551799408 rowslast 1797851551794297 marks 849
+stageTime S07 7795 us calls 7 rows 29079 first 1797851551725276 last 1797851551810964 rowslast 1797851551809847 marks 1104
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 1 to node 9639 through the data connections
+stageTime S01 109492 us calls 166 rows 1498780 first 1797851554762582 last 1797851554877963 rowslast 1797851554874038 marks 3918
+stageTime S01 111295 us calls 167 rows 1499002 first 1797851554760975 last 1797851554874052 rowslast 1797851554870738 marks 3310
+stageTime S02 12 us calls 4 rows 13 first 1797851554752313 last 1797851554878344 rowslast 1797851554878177 marks 5
+stageTime S02 9 us calls 4 rows 12 first 1797851554751153 last 1797851554878235 rowslast 1797851554874268 marks 4
+stageTime S03 8 us calls 4 rows 13 first 1797851554751595 last 1797851554878793 rowslast 1797851554878698 marks 3
+stageTime S03 9 us calls 4 rows 12 first 1797851554751641 last 1797851554878810 rowslast 1797851554878304 marks 4
+stageTime S04 23385 us calls 7 rows 22 first 1797851554750962 last 1797851554902358 rowslast 1797851554902334 marks 4
+stageTime S04 13602 us calls 7 rows 13 first 1797851554750855 last 1797851554894056 rowslast 1797851554894042 marks 4
+stageTime S05 106 us calls 4 rows 22 first 1797851554751331 last 1797851554903194 rowslast 1797851554902639 marks 4
+stageTime S05 47 us calls 4 rows 13 first 1797851554751282 last 1797851554903596 rowslast 1797851554894199 marks 5
+stageTime S06 269 us calls 6 rows 12 first 1797851554751721 last 1797851554903972 rowslast 1797851554903959 marks 15
+stageTime S06 240 us calls 7 rows 13 first 1797851554751428 last 1797851554903966 rowslast 1797851554903762 marks 21
+stageTime S07 130 us calls 5 rows 25 first 1797851554751801 last 1797851554904320 rowslast 1797851554904310 marks 8
+keyedCast 65 us buffersIn 4 rowsIn 46 rowsOut 35 buffersOut 8 toOtherNodes 11 of 25
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 1 to node 9639 through the data connections
+stageTime S01 2931 us calls 11 rows 50018 first 1797851556492111 last 1797851556495143 rowslast 1797851556495138 marks 6
+stageTime S01 912 us calls 11 rows 49780 first 1797851556491222 last 1797851556493045 rowslast 1797851556493039 marks 4
+stageTime S02 2125 us calls 4 rows 2695 first 1797851556490672 last 1797851556497437 rowslast 1797851556497373 marks 8
+stageTime S02 7811 us calls 4 rows 2675 first 1797851556490741 last 1797851556501552 rowslast 1797851556501513 marks 7
+stageTime S03 875 us calls 7 rows 10923 first 1797851556490461 last 1797851556502054 rowslast 1797851556502047 marks 26
+stageTime S03 1840 us calls 7 rows 10853 first 1797851556490173 last 1797851556505395 rowslast 1797851556505379 marks 14
+stageTime S04 790 us calls 4 rows 10923 first 1797851556490899 last 1797851556505701 rowslast 1797851556503252 marks 11
+stageTime S04 882 us calls 4 rows 10853 first 1797851556490994 last 1797851556509471 rowslast 1797851556506514 marks 6
+stageTime S05 104045 us calls 7 rows 42656 first 1797851556490830 last 1797851556617997 rowslast 1797851556518811 marks 99168
+stageTime S05 116095 us calls 7 rows 42656 first 1797851556490661 last 1797851556627994 rowslast 1797851556523342 marks 104652
+stageTime S06 21265 us calls 31 rows 80328 first 1797851556492603 last 1797851556657172 rowslast 1797851556640875 marks 16298
+stageTime S06 37331 us calls 31 rows 80312 first 1797851556490748 last 1797851556674616 rowslast 1797851556641910 marks 32705
+stageTime S07 220 us calls 5 rows 350 first 1797851556493207 last 1797851556677363 rowslast 1797851556677325 marks 18
+keyedCast 16183 us buffersIn 14 rowsIn 159501 rowsOut 80343 buffersOut 28 toOtherNodes 79158 of 159501
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 1 to node 9639 through the data connections
+stageTime S01 1124 us calls 11 rows 49780 first 1797851558569405 last 1797851558573141 rowslast 1797851558573132 marks 23
+stageTime S01 1042 us calls 11 rows 50018 first 1797851558569167 last 1797851558575778 rowslast 1797851558575769 marks 12
+stageTime S02 8726 us calls 4 rows 2695 first 1797851558568133 last 1797851558585935 rowslast 1797851558585876 marks 11
+stageTime S02 10477 us calls 4 rows 2675 first 1797851558567971 last 1797851558583862 rowslast 1797851558583797 marks 3
+stageTime S03 1271 us calls 7 rows 10853 first 1797851558568443 last 1797851558592434 rowslast 1797851558592423 marks 2
+stageTime S03 1162 us calls 7 rows 10923 first 1797851558568797 last 1797851558591235 rowslast 1797851558591226 marks 2
+stageTime S04 812 us calls 4 rows 10923 first 1797851558568070 last 1797851558601380 rowslast 1797851558593388 marks 2
+stageTime S04 1108 us calls 4 rows 10853 first 1797851558568065 last 1797851558594965 rowslast 1797851558594925 marks 3
+stageTime S05 97896 us calls 7 rows 42656 first 1797851558568184 last 1797851558703915 rowslast 1797851558615666 marks 88230
+stageTime S05 60204 us calls 7 rows 42656 first 1797851558573659 last 1797851558660041 rowslast 1797851558603744 marks 56264
+stageTime S06 42889 us calls 31 rows 80328 first 1797851558568391 last 1797851558787859 rowslast 1797851558749074 marks 38776
+stageTime S06 38273 us calls 31 rows 80312 first 1797851558568247 last 1797851558785931 rowslast 1797851558751716 marks 34209
+stageTime S07 138 us calls 5 rows 350 first 1797851558568698 last 1797851558788150 rowslast 1797851558788070 marks 17
+keyedCast 46239 us buffersIn 28 rowsIn 319404 rowsOut 160640 buffersOut 56 toOtherNodes 0 of 0
+stageSend stage 1 to node 9639 through the data connections
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageSend stage 6 to node 9639 through the data connections
+stageSend stage 7 to node 9639 through the data connections
+stageSend stage 8 to node 9639 through the data connections
+stageTime S01 15 us calls 7 rows 25 first 1797851560458919 last 1797851560463644 rowslast 1797851560463639 marks 5
+stageTime S01 28 us calls 7 rows 25 first 1797851560460306 last 1797851560462083 rowslast 1797851560462078 marks 17
+stageTime S02 48 us calls 4 rows 1 first 1797851560460196 last 1797851560466126 rowslast 1797851560463813 marks 6
+stageTime S02 49 us calls 4 rows 1 first 1797851560459068 last 1797851560466119 rowslast 1797851560462324 marks 2
+stageTime S03 58868 us calls 7 rows 411 first 1797851560459142 last 1797851560525259 rowslast 1797851560525222 marks 1
+stageTime S03 56584 us calls 7 rows 411 first 1797851560460118 last 1797851560530181 rowslast 1797851560530122 marks 3
+stageTime S04 18729 us calls 19 rows 39492 first 1797851560459212 last 1797851560559288 rowslast 1797851560542462 marks 16795
+stageTime S04 32810 us calls 19 rows 39303 first 1797851560459277 last 1797851560558385 rowslast 1797851560541149 marks 17226
+stageTime S05 14275 us calls 7 rows 18919 first 1797851560459365 last 1797851560578261 rowslast 1797851560578229 marks 2
+stageTime S05 13977 us calls 7 rows 19150 first 1797851560459406 last 1797851560578266 rowslast 1797851560578232 marks 1
+stageTime S06 134 us calls 4 rows 1728 first 1797851560459576 last 1797851560579222 rowslast 1797851560578967 marks 1
+stageTime S06 102 us calls 4 rows 1764 first 1797851560459529 last 1797851560579309 rowslast 1797851560579091 marks 2
+stageTime S07 967 us calls 4 rows 1728 first 1797851560459718 last 1797851560582982 rowslast 1797851560582911 marks 1
+stageTime S07 941 us calls 4 rows 1764 first 1797851560459676 last 1797851560581560 rowslast 1797851560580392 marks 2
+stageTime S08 87 us calls 4 rows 1044 first 1797851560459802 last 1797851560583896 rowslast 1797851560582528 marks 1
+stageTime S08 110 us calls 4 rows 1039 first 1797851560459843 last 1797851560583285 rowslast 1797851560583168 marks 6
+stageTime S09 394 us calls 4 rows 1039 first 1797851560459963 last 1797851560584257 rowslast 1797851560583747 marks 28
+stageTime S09 228 us calls 4 rows 1044 first 1797851560459925 last 1797851560584363 rowslast 1797851560584254 marks 23
+stageTime S10 211 us calls 5 rows 747 first 1797851560460028 last 1797851560584900 rowslast 1797851560584871 marks 25
+keyedCast 56577 us buffersIn 16 rowsIn 117582 rowsOut 78795 buffersOut 32 toOtherNodes 38787 of 78362
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageSend stage 6 to node 9639 through the data connections
+stageSend stage 7 to node 9639 through the data connections
+stageSend stage 8 to node 9639 through the data connections
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 1 to node 9639 through the data connections
+stageTime S01 9 us calls 7 rows 25 first 1797851562252944 last 1797851562252998 rowslast 1797851562252994 marks 2
+stageTime S01 4 us calls 7 rows 25 first 1797851562253049 last 1797851562253085 rowslast 1797851562253082 marks 2
+stageTime S02 45 us calls 4 rows 1 first 1797851562251231 last 1797851562254298 rowslast 1797851562253375 marks 11
+stageTime S02 62 us calls 4 rows 1 first 1797851562251124 last 1797851562271324 rowslast 1797851562253510 marks 2
+stageTime S03 19510 us calls 7 rows 411 first 1797851562249892 last 1797851562287107 rowslast 1797851562283235 marks 2
+stageTime S03 38764 us calls 7 rows 411 first 1797851562249997 last 1797851562306064 rowslast 1797851562300505 marks 2
+stageTime S04 23393 us calls 19 rows 39492 first 1797851562250153 last 1797851562362062 rowslast 1797851562340219 marks 21845
+stageTime S04 21906 us calls 19 rows 39303 first 1797851562250193 last 1797851562356232 rowslast 1797851562335706 marks 20454
+stageTime S05 8009 us calls 7 rows 18919 first 1797851562250451 last 1797851562368013 rowslast 1797851562365857 marks 2
+stageTime S05 10236 us calls 7 rows 19150 first 1797851562250523 last 1797851562367895 rowslast 1797851562367870 marks 2
+stageTime S06 133 us calls 4 rows 1728 first 1797851562250692 last 1797851562370207 rowslast 1797851562368565 marks 1
+stageTime S06 112 us calls 4 rows 1764 first 1797851562250636 last 1797851562370153 rowslast 1797851562369938 marks 2
+stageTime S07 1051 us calls 4 rows 1728 first 1797851562250840 last 1797851562372576 rowslast 1797851562371347 marks 2
+stageTime S07 816 us calls 4 rows 1764 first 1797851562250795 last 1797851562371229 rowslast 1797851562371123 marks 2
+stageTime S08 60 us calls 4 rows 1039 first 1797851562250981 last 1797851562373086 rowslast 1797851562372735 marks 1
+stageTime S08 56 us calls 4 rows 1044 first 1797851562250936 last 1797851562373001 rowslast 1797851562371345 marks 2
+stageTime S09 226 us calls 4 rows 1039 first 1797851562251132 last 1797851562373816 rowslast 1797851562373364 marks 29
+stageTime S09 254 us calls 4 rows 1044 first 1797851562251072 last 1797851562373770 rowslast 1797851562373308 marks 32
+stageTime S10 200 us calls 5 rows 747 first 1797851562251201 last 1797851562374357 rowslast 1797851562374328 marks 27
+keyedCast 36597 us buffersIn 16 rowsIn 156739 rowsOut 78795 buffersOut 32 toOtherNodes 0 of 0
+Opened trace file ../se.log for append
+SE Heartbeat: unicast to 2 node address(es)
+
+Args:
+  --name n2
+  --region /SE_n2
+  --size 3GB
+  --node n2 127.0.0.1 9102 9124
+  --heartbeat 127.0.0.1 9202
+  --heartbeat 127.0.0.1 9201
+  --cid 1
+  --partitionsPerNode 2
+  --threads 4
+  --metadata
+  --munged
+  --metadata
+
+With:
+  WITH_LINUX
+  WITH_LOCK_TRACKING
+  WITH_MUNGED_SEN
+  WITH_RELEASE_VERSION
+[n2: job bootSystem 24.346us] compiling munged dictionary...
+std_start
+
+>>> recvSE_StartMarker
+
+NodeId 9640
+
+Node n1 has been added
+data connection 1 of 2 to node 9639
+data connection 1 from node 9639 answered
+>>> recvSE_StartMarker
+>>> recvSE_StartMarker
+data connection 2 of 2 to node 9639
+data connection 2 from node 9639 answered
+>>> recvSE_StartMarker
+[n2: op     insert] insert_Replicated
+[n2: op     insert] insert_Replicated
+[n2: op     insert] insert_Replicated
+[n2: op     insert] insert_Replicated
+[n2: op     insert] insert_Replicated
+[n2: op     insert] insert_Replicated
+[n2: op     insert] insert_Replicated
+stageSend stage 1 to node 9639 through the data connections
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageTime S01 14812 us calls 11 rows 49780 first 1797863066807218 last 1797863066837123 rowslast 1797863066837112 marks 6
+stageTime S01 28609 us calls 11 rows 50018 first 1797863066807171 last 1797863066839193 rowslast 1797863066839184 marks 3
+stageTime S02 50925 us calls 4 rows 2695 first 1797863066807327 last 1797863066890324 rowslast 1797863066890291 marks 7
+stageTime S02 86674 us calls 4 rows 2675 first 1797863066807364 last 1797863066925075 rowslast 1797863066925000 marks 25
+stageTime S03 1712 us calls 7 rows 10853 first 1797863066807512 last 1797863066927105 rowslast 1797863066925577 marks 6
+stageTime S03 1687 us calls 7 rows 10923 first 1797863066807615 last 1797863066926020 rowslast 1797863066926011 marks 4
+stageTime S04 759 us calls 4 rows 10853 first 1797863066807761 last 1797863066928974 rowslast 1797863066928959 marks 5
+stageTime S04 1040 us calls 4 rows 10923 first 1797863066807861 last 1797863066928255 rowslast 1797863066927793 marks 5
+stageTime S05 1040202 us calls 7 rows 42656 first 1797863066808003 last 1797863068499854 rowslast 1797863068463279 marks 36563
+stageTime S05 1168755 us calls 7 rows 42656 first 1797863066808148 last 1797863068632386 rowslast 1797863068559749 marks 72625
+stageTime S06 137331 us calls 31 rows 80328 first 1797863066808582 last 1797863068680920 rowslast 1797863068649458 marks 26668
+stageTime S06 186378 us calls 31 rows 80312 first 1797863066808466 last 1797863068685922 rowslast 1797863068652196 marks 27752
+stageTime S07 93 us calls 5 rows 350 first 1797863066808705 last 1797863068686173 rowslast 1797863068686086 marks 14
+keyedCast 656115026 us buffersIn 23 rowsIn 210261 rowsOut 131103 buffersOut 46 toOtherNodes 79158 of 159501
+stageSend stage 1 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageSend stage 6 to node 9639 through the data connections
+stageSend stage 7 to node 9639 through the data connections
+stageSend stage 2 to node 9639 through the data connections
+stageTime S01 11 us calls 7 rows 25 first 1797863070288573 last 1797863070290628 rowslast 1797863070290624 marks 2
+stageTime S01 10 us calls 7 rows 25 first 1797863070286880 last 1797863070290688 rowslast 1797863070290684 marks 4
+stageTime S02 21221 us calls 4 rows 2 first 1797863070291498 last 1797863070312774 rowslast 1797863070312744 marks 2
+stageTime S02 33603 us calls 4 rows 2 first 1797863070290607 last 1797863070324482 rowslast 1797863070324453 marks 8
+stageTime S03 273259 us calls 4 rows 3049 first 1797863070287239 last 1797863070598057 rowslast 1797863070597979 marks 7
+stageTime S03 205357 us calls 4 rows 3060 first 1797863070287279 last 1797863070520725 rowslast 1797863070520649 marks 15
+stageTime S04 738577 us calls 7 rows 30401 first 1797863070287605 last 1797863071137189 rowslast 1797863071105555 marks 31627
+stageTime S04 753465 us calls 7 rows 30605 first 1797863070287421 last 1797863071152184 rowslast 1797863071104983 marks 47137
+stageTime S05 5795 us calls 7 rows 37777 first 1797863070287745 last 1797863071187399 rowslast 1797863071184822 marks 2
+stageTime S05 4263 us calls 7 rows 38168 first 1797863070287834 last 1797863071187846 rowslast 1797863071187295 marks 2
+stageTime S06 1879 us calls 7 rows 38168 first 1797863070288014 last 1797863071189497 rowslast 1797863071188859 marks 2
+stageTime S06 1710 us calls 7 rows 37777 first 1797863070287915 last 1797863071188644 rowslast 1797863071187753 marks 3
+stageTime S07 184 us calls 4 rows 2832 first 1797863070288210 last 1797863071190093 rowslast 1797863071188929 marks 3
+stageTime S07 206 us calls 4 rows 3073 first 1797863070288319 last 1797863071190754 rowslast 1797863071190744 marks 1
+stageTime S08 196 us calls 4 rows 1555 first 1797863070288448 last 1797863071191477 rowslast 1797863071191021 marks 9
+stageTime S08 193 us calls 4 rows 1402 first 1797863070288408 last 1797863071191489 rowslast 1797863071190441 marks 9
+stageTime S09 131 us calls 5 rows 8 first 1797863070288518 last 1797863071191879 rowslast 1797863071191871 marks 5
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageSend stage 1 to node 9639 through the data connections
+stageSend stage 6 to node 9639 through the data connections
+stageSend stage 7 to node 9639 through the data connections
+stageSend stage 8 to node 9639 through the data connections
+stageTime S01 15 us calls 7 rows 25 first 1797863072784088 last 1797863072784166 rowslast 1797863072784162 marks 7
+stageTime S01 7 us calls 7 rows 25 first 1797863072784282 last 1797863072784977 rowslast 1797863072784974 marks 3
+stageTime S02 3847 us calls 4 rows 1 first 1797863072782608 last 1797863072790446 rowslast 1797863072790430 marks 38
+stageTime S02 514 us calls 4 rows 1 first 1797863072782651 last 1797863072788981 rowslast 1797863072788268 marks 6
+stageTime S03 850040 us calls 7 rows 411 first 1797863072782803 last 1797863073733212 rowslast 1797863073733174 marks 6
+stageTime S03 815919 us calls 7 rows 411 first 1797863072782690 last 1797863073710193 rowslast 1797863073706934 marks 7
+stageTime S04 17499 us calls 7 rows 39065 first 1797863072782900 last 1797863073743530 rowslast 1797863073712532 marks 5
+stageTime S04 23508 us calls 7 rows 39297 first 1797863072782996 last 1797863073756734 rowslast 1797863073756716 marks 4
+stageTime S05 246 us calls 4 rows 3423 first 1797863072783928 last 1797863073762173 rowslast 1797863073757224 marks 2
+stageTime S05 192 us calls 4 rows 3510 first 1797863072783706 last 1797863073762902 rowslast 1797863073743864 marks 5
+stageTime S06 99526 us calls 7 rows 3436 first 1797863072784777 last 1797863073859834 rowslast 1797863073857283 marks 2546
+stageTime S06 91359 us calls 7 rows 3462 first 1797863072784888 last 1797863073851640 rowslast 1797863073847868 marks 3767
+stageTime S07 1009 us calls 7 rows 1728 first 1797863072785447 last 1797863073860910 rowslast 1797863073860579 marks 6
+stageTime S07 963 us calls 7 rows 1764 first 1797863072785399 last 1797863073860910 rowslast 1797863073860233 marks 4
+stageTime S08 56 us calls 4 rows 1044 first 1797863072785501 last 1797863073861882 rowslast 1797863073861159 marks 6
+stageTime S08 75 us calls 4 rows 1039 first 1797863072785594 last 1797863073861690 rowslast 1797863073861089 marks 5
+stageTime S09 245 us calls 4 rows 1044 first 1797863072785747 last 1797863073862686 rowslast 1797863073862157 marks 25
+stageTime S09 197 us calls 4 rows 1039 first 1797863072785813 last 1797863073862824 rowslast 1797863073862018 marks 23
+stageTime S10 115 us calls 5 rows 747 first 1797863072787705 last 1797863073863076 rowslast 1797863073863020 marks 26
+keyedCast 687 us buffersIn 3 rowsIn 8646 rowsOut 5195 buffersOut 6 toOtherNodes 3451 of 6933
+stageSend stage 1 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageSend stage 2 to node 9639 through the data connections
+stageTime S01 38 us calls 6 rows 5 first 1797863075456699 last 1797863075458596 rowslast 1797863075458592 marks 8
+stageTime S01 11 us calls 6 rows 5 first 1797863075463764 last 1797863075463834 rowslast 1797863075463826 marks 4
+stageTime S02 47 us calls 4 rows 1 first 1797863075457567 last 1797863075464398 rowslast 1797863075464015 marks 3
+stageTime S02 817 us calls 4 rows 1 first 1797863075457525 last 1797863075465171 rowslast 1797863075465159 marks 8
+stageTime S03 1389 us calls 4 rows 5 first 1797863075456790 last 1797863075465915 rowslast 1797863075465823 marks 3
+stageTime S03 820 us calls 4 rows 5 first 1797863075459073 last 1797863075466731 rowslast 1797863075466718 marks 5
+stageTime S04 14184 us calls 4 rows 7485 first 1797863075457014 last 1797863075480479 rowslast 1797863075480441 marks 3
+stageTime S04 14048 us calls 4 rows 7568 first 1797863075456906 last 1797863075485217 rowslast 1797863075485194 marks 4
+stageTime S05 25343 us calls 7 rows 11517 first 1797863075457159 last 1797863075513740 rowslast 1797863075490245 marks 23482
+stageTime S05 32443 us calls 7 rows 11442 first 1797863075457284 last 1797863075517805 rowslast 1797863075487473 marks 30324
+stageTime S06 1704 us calls 7 rows 46739 first 1797863075457433 last 1797863075523682 rowslast 1797863075523666 marks 8
+stageTime S06 1815 us calls 8 rows 46943 first 1797863075457382 last 1797863075523222 rowslast 1797863075522331 marks 10
+stageTime S07 153 us calls 5 rows 10 first 1797863075458243 last 1797863075523945 rowslast 1797863075523937 marks 7
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 1 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageTime S01 5562 us calls 11 rows 37550 first 1797863077045390 last 1797863077051410 rowslast 1797863077051399 marks 2
+stageTime S01 13229 us calls 11 rows 37402 first 1797863077041048 last 1797863077056950 rowslast 1797863077056943 marks 12
+stageTime S02 82539 us calls 4 rows 7525 first 1797863077043375 last 1797863077139849 rowslast 1797863077139766 marks 6
+stageTime S02 117454 us calls 4 rows 7614 first 1797863077041238 last 1797863077175978 rowslast 1797863077175883 marks 5
+stageTime S03 33030 us calls 7 rows 37155 first 1797863077041274 last 1797863077216814 rowslast 1797863077183070 marks 30481
+stageTime S03 26838 us calls 7 rows 36459 first 1797863077041385 last 1797863077214782 rowslast 1797863077183352 marks 24474
+stageTime S04 2470 us calls 4 rows 2985 first 1797863077041501 last 1797863077219455 rowslast 1797863077219409 marks 10
+stageTime S04 1633 us calls 4 rows 2901 first 1797863077041600 last 1797863077218369 rowslast 1797863077217886 marks 6
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 7 to node 9639 through the data connections
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageSend stage 6 to node 9639 through the data connections
+stageSend stage 1 to node 9639 through the data connections
+stageTime S01 3126 us calls 49 rows 377339 first 1797863078912609 last 1797863078924465 rowslast 1797863078924396 marks 7
+stageTime S01 2782 us calls 49 rows 375267 first 1797863078911644 last 1797863078924407 rowslast 1797863078923664 marks 5
+stageTime S02 456290 us calls 7 rows 14278 first 1797863078917339 last 1797863079373808 rowslast 1797863079122475 marks 251330
+stageTime S02 481095 us calls 7 rows 14252 first 1797863078910865 last 1797863079392163 rowslast 1797863079113555 marks 278593
+stageTime S03 2837 us calls 7 rows 28594 first 1797863078910648 last 1797863079395821 rowslast 1797863079394657 marks 1157
+stageTime S03 2855 us calls 7 rows 28836 first 1797863078910980 last 1797863079395117 rowslast 1797863079394211 marks 890
+stageTime S04 31673 us calls 4 rows 9522 first 1797863078911187 last 1797863079427952 rowslast 1797863079427848 marks 6
+stageTime S04 32565 us calls 4 rows 9488 first 1797863078911251 last 1797863079434861 rowslast 1797863079434810 marks 6
+stageTime S05 1756 us calls 6 rows 9522 first 1797863078911312 last 1797863079447750 rowslast 1797863079430225 marks 6
+stageTime S05 1581 us calls 6 rows 9488 first 1797863078911370 last 1797863079449476 rowslast 1797863079437535 marks 6
+stageTime S06 12257 us calls 6 rows 9522 first 1797863078911430 last 1797863079455685 rowslast 1797863079448909 marks 6001
+stageTime S06 12239 us calls 6 rows 9488 first 1797863078918388 last 1797863079459350 rowslast 1797863079452585 marks 6737
+stageTime S07 21191 us calls 6 rows 9522 first 1797863078911585 last 1797863079477642 rowslast 1797863079477604 marks 25
+stageTime S07 20322 us calls 6 rows 9488 first 1797863078910822 last 1797863079481868 rowslast 1797863079481838 marks 23
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageSend stage 1 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageTime S01 26410 us calls 11 rows 50018 first 1797863081219612 last 1797863081247374 rowslast 1797863081247341 marks 21
+stageTime S01 26862 us calls 11 rows 49780 first 1797863081219681 last 1797863081253419 rowslast 1797863081253388 marks 10
+stageTime S02 14410 us calls 4 rows 7626 first 1797863081218579 last 1797863081262955 rowslast 1797863081262829 marks 7
+stageTime S02 12829 us calls 4 rows 7608 first 1797863081218873 last 1797863081267095 rowslast 1797863081267057 marks 12
+stageTime S03 4229 us calls 7 rows 31470 first 1797863081219268 last 1797863081286235 rowslast 1797863081286215 marks 75
+stageTime S03 5848 us calls 7 rows 31016 first 1797863081218950 last 1797863081280997 rowslast 1797863081280974 marks 10
+stageTime S04 2337 us calls 6 rows 31016 first 1797863081218639 last 1797863081288873 rowslast 1797863081281853 marks 11
+stageTime S04 6767 us calls 6 rows 31452 first 1797863081218657 last 1797863081287385 rowslast 1797863081287352 marks 11
+stageTime S05 16063 us calls 6 rows 30004 first 1797863081218704 last 1797863081300599 rowslast 1797863081298647 marks 1946
+stageTime S05 15519 us calls 6 rows 30410 first 1797863081219475 last 1797863081304669 rowslast 1797863081298000 marks 6609
+stageTime S06 5977 us calls 6 rows 29997 first 1797863081219558 last 1797863081311757 rowslast 1797863081309582 marks 965
+stageTime S06 5648 us calls 6 rows 30404 first 1797863081218984 last 1797863081311398 rowslast 1797863081310413 marks 940
+stageTime S07 10701 us calls 7 rows 29079 first 1797863081220621 last 1797863081322477 rowslast 1797863081321292 marks 1172
+stageSend stage 1 to node 9639 through the data connections
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageTime S01 99742 us calls 166 rows 1498780 first 1797863083799183 last 1797863083903674 rowslast 1797863083899808 marks 3874
+stageTime S01 122729 us calls 167 rows 1499002 first 1797863083799976 last 1797863083929921 rowslast 1797863083926562 marks 3377
+stageTime S02 12 us calls 4 rows 13 first 1797863083799375 last 1797863083930612 rowslast 1797863083903845 marks 6
+stageTime S02 13 us calls 4 rows 12 first 1797863083799424 last 1797863083930623 rowslast 1797863083930156 marks 4
+stageTime S03 9 us calls 4 rows 13 first 1797863083799501 last 1797863083938170 rowslast 1797863083930709 marks 5
+stageTime S03 10 us calls 4 rows 12 first 1797863083799515 last 1797863083934379 rowslast 1797863083930695 marks 4
+stageTime S04 15910 us calls 7 rows 13 first 1797863083799635 last 1797863083949591 rowslast 1797863083949578 marks 6
+stageTime S04 24878 us calls 7 rows 22 first 1797863083799679 last 1797863083958773 rowslast 1797863083958753 marks 4
+stageTime S05 52 us calls 4 rows 22 first 1797863083799765 last 1797863083959074 rowslast 1797863083958940 marks 6
+stageTime S05 50 us calls 4 rows 13 first 1797863083800556 last 1797863083959118 rowslast 1797863083949765 marks 7
+stageTime S06 84 us calls 7 rows 13 first 1797863083799839 last 1797863083960230 rowslast 1797863083960213 marks 10
+stageTime S06 149 us calls 6 rows 12 first 1797863083799880 last 1797863083959993 rowslast 1797863083959766 marks 11
+stageTime S07 126 us calls 5 rows 25 first 1797863083799946 last 1797863083960280 rowslast 1797863083960272 marks 8
+keyedCast 34 us buffersIn 3 rowsIn 37 rowsOut 26 buffersOut 6 toOtherNodes 11 of 25
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageSend stage 1 to node 9639 through the data connections
+stageTime S01 888 us calls 11 rows 49780 first 1797863085570391 last 1797863085571397 rowslast 1797863085571390 marks 8
+stageTime S01 906 us calls 11 rows 50018 first 1797863085565231 last 1797863085572472 rowslast 1797863085572466 marks 9
+stageTime S02 4420 us calls 4 rows 2675 first 1797863085565745 last 1797863085578695 rowslast 1797863085578651 marks 6
+stageTime S02 7001 us calls 4 rows 2695 first 1797863085565698 last 1797863085581438 rowslast 1797863085581406 marks 15
+stageTime S03 806 us calls 7 rows 10923 first 1797863085565836 last 1797863085583001 rowslast 1797863085582993 marks 2
+stageTime S03 1217 us calls 7 rows 10853 first 1797863085565789 last 1797863085582276 rowslast 1797863085582259 marks 2
+stageTime S04 785 us calls 4 rows 10853 first 1797863085565940 last 1797863085584571 rowslast 1797863085583240 marks 3
+stageTime S04 786 us calls 4 rows 10923 first 1797863085565992 last 1797863085588330 rowslast 1797863085584262 marks 2
+stageTime S05 139812 us calls 7 rows 42656 first 1797863085566234 last 1797863085731065 rowslast 1797863085597758 marks 133297
+stageTime S05 127438 us calls 7 rows 42656 first 1797863085566180 last 1797863085715847 rowslast 1797863085591781 marks 124057
+stageTime S06 36250 us calls 31 rows 80328 first 1797863085566633 last 1797863085778017 rowslast 1797863085744296 marks 32070
+stageTime S06 37858 us calls 31 rows 80312 first 1797863085566583 last 1797863085777711 rowslast 1797863085744176 marks 33357
+stageTime S07 209 us calls 5 rows 350 first 1797863085566704 last 1797863085778546 rowslast 1797863085778506 marks 15
+keyedCast 1802323 us buffersIn 21 rowsIn 199608 rowsOut 120450 buffersOut 42 toOtherNodes 79158 of 159501
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 1 to node 9639 through the data connections
+stageTime S01 980 us calls 11 rows 50018 first 1797863087444424 last 1797863087446501 rowslast 1797863087446494 marks 14
+stageTime S01 949 us calls 11 rows 49780 first 1797863087444216 last 1797863087448263 rowslast 1797863087448256 marks 2
+stageTime S02 6475 us calls 4 rows 2695 first 1797863087444112 last 1797863087456845 rowslast 1797863087456825 marks 5
+stageTime S02 6199 us calls 4 rows 2675 first 1797863087444109 last 1797863087454915 rowslast 1797863087454872 marks 2
+stageTime S03 3426 us calls 7 rows 10923 first 1797863087447019 last 1797863087460322 rowslast 1797863087460309 marks 6
+stageTime S03 983 us calls 7 rows 10853 first 1797863087443401 last 1797863087459299 rowslast 1797863087459286 marks 2
+stageTime S04 831 us calls 4 rows 10923 first 1797863087443477 last 1797863087461748 rowslast 1797863087461520 marks 1
+stageTime S04 757 us calls 4 rows 10853 first 1797863087443439 last 1797863087461720 rowslast 1797863087460730 marks 2
+stageTime S05 105437 us calls 7 rows 42656 first 1797863087443654 last 1797863087573002 rowslast 1797863087471151 marks 101827
+stageTime S05 121152 us calls 7 rows 42656 first 1797863087443609 last 1797863087589843 rowslast 1797863087478588 marks 111239
+stageTime S06 34123 us calls 31 rows 80328 first 1797863087443790 last 1797863087649866 rowslast 1797863087620424 marks 29437
+stageTime S06 35219 us calls 31 rows 80312 first 1797863087443747 last 1797863087651739 rowslast 1797863087622243 marks 29466
+stageTime S07 235 us calls 5 rows 350 first 1797863087443859 last 1797863087651943 rowslast 1797863087651915 marks 18
+keyedCast 63541 us buffersIn 28 rowsIn 319404 rowsOut 160640 buffersOut 56 toOtherNodes 0 of 0
+stageSend stage 1 to node 9639 through the data connections
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageSend stage 6 to node 9639 through the data connections
+stageSend stage 7 to node 9639 through the data connections
+stageSend stage 8 to node 9639 through the data connections
+stageTime S01 17 us calls 7 rows 25 first 1797863089273953 last 1797863089279134 rowslast 1797863089279128 marks 5
+stageTime S01 15 us calls 7 rows 25 first 1797863089274076 last 1797863089279140 rowslast 1797863089279135 marks 2
+stageTime S02 58 us calls 4 rows 1 first 1797863089274324 last 1797863089279888 rowslast 1797863089279873 marks 3
+stageTime S02 70 us calls 4 rows 1 first 1797863089274234 last 1797863089283387 rowslast 1797863089279380 marks 10
+stageTime S03 54987 us calls 7 rows 411 first 1797863089274473 last 1797863089343080 rowslast 1797863089342998 marks 7
+stageTime S03 55872 us calls 7 rows 411 first 1797863089275964 last 1797863089341445 rowslast 1797863089341396 marks 3
+stageTime S04 46729 us calls 7 rows 39297 first 1797863089274579 last 1797863089357109 rowslast 1797863089357077 marks 7
+stageTime S04 58473 us calls 7 rows 39065 first 1797863089275584 last 1797863089369561 rowslast 1797863089369540 marks 6
+stageTime S05 188 us calls 4 rows 3423 first 1797863089274725 last 1797863089369772 rowslast 1797863089362482 marks 8
+stageTime S05 206 us calls 4 rows 3510 first 1797863089274674 last 1797863089370012 rowslast 1797863089370005 marks 3
+stageTime S06 6299 us calls 7 rows 3462 first 1797863089274881 last 1797863089380938 rowslast 1797863089375375 marks 5557
+stageTime S06 5715 us calls 7 rows 3436 first 1797863089274832 last 1797863089383149 rowslast 1797863089378364 marks 4767
+stageTime S07 1187 us calls 7 rows 1764 first 1797863089274984 last 1797863089384962 rowslast 1797863089384174 marks 4
+stageTime S07 1227 us calls 7 rows 1728 first 1797863089275067 last 1797863089385249 rowslast 1797863089384859 marks 3
+stageTime S08 80 us calls 4 rows 1044 first 1797863089275175 last 1797863089385458 rowslast 1797863089385124 marks 3
+stageTime S08 424 us calls 4 rows 1039 first 1797863089275223 last 1797863089385776 rowslast 1797863089385767 marks 3
+stageTime S09 291 us calls 4 rows 1039 first 1797863089275372 last 1797863089386624 rowslast 1797863089386122 marks 31
+stageTime S09 250 us calls 4 rows 1044 first 1797863089275322 last 1797863089386252 rowslast 1797863089385752 marks 32
+stageTime S10 305 us calls 5 rows 747 first 1797863089275447 last 1797863089386731 rowslast 1797863089386704 marks 25
+keyedCast 3672 us buffersIn 4 rowsIn 10349 rowsOut 6898 buffersOut 8 toOtherNodes 3451 of 6933
+stageSend stage 1 to node 9639 through the data connections
+stageSend stage 2 to node 9639 through the data connections
+stageSend stage 3 to node 9639 through the data connections
+stageSend stage 4 to node 9639 through the data connections
+stageSend stage 5 to node 9639 through the data connections
+stageSend stage 6 to node 9639 through the data connections
+stageSend stage 7 to node 9639 through the data connections
+stageSend stage 8 to node 9639 through the data connections
+stageTime S01 13 us calls 7 rows 25 first 1797863091052143 last 1797863091056753 rowslast 1797863091056749 marks 5
+stageTime S01 25 us calls 7 rows 25 first 1797863091052402 last 1797863091055293 rowslast 1797863091055288 marks 14
+stageTime S02 35 us calls 4 rows 1 first 1797863091052510 last 1797863091058232 rowslast 1797863091058226 marks 7
+stageTime S02 53 us calls 4 rows 1 first 1797863091052470 last 1797863091058272 rowslast 1797863091056385 marks 8
+stageTime S03 40896 us calls 7 rows 411 first 1797863091052659 last 1797863091134377 rowslast 1797863091134341 marks 2
+stageTime S03 29779 us calls 7 rows 411 first 1797863091052616 last 1797863091128354 rowslast 1797863091128315 marks 4
+stageTime S04 36241 us calls 7 rows 39297 first 1797863091052772 last 1797863091148185 rowslast 1797863091148157 marks 3
+stageTime S04 32498 us calls 7 rows 39065 first 1797863091052730 last 1797863091145450 rowslast 1797863091145157 marks 2
+stageTime S05 178 us calls 4 rows 3423 first 1797863091052898 last 1797863091156925 rowslast 1797863091148469 marks 4
+stageTime S05 190 us calls 4 rows 3510 first 1797863091052855 last 1797863091156886 rowslast 1797863091145798 marks 4
+stageTime S06 4478 us calls 7 rows 3462 first 1797863091053067 last 1797863091168533 rowslast 1797863091164664 marks 3864
+stageTime S06 3778 us calls 7 rows 3436 first 1797863091052983 last 1797863091164386 rowslast 1797863091161396 marks 2982
+stageTime S07 1024 us calls 7 rows 1764 first 1797863091053162 last 1797863091170302 rowslast 1797863091169819 marks 2
+stageTime S07 1864 us calls 7 rows 1728 first 1797863091053203 last 1797863091170819 rowslast 1797863091170813 marks 1
+stageTime S08 59 us calls 4 rows 1044 first 1797863091053288 last 1797863091171142 rowslast 1797863091170426 marks 2
+stageTime S08 61 us calls 4 rows 1039 first 1797863091053334 last 1797863091171094 rowslast 1797863091170928 marks 4
+stageTime S09 327 us calls 4 rows 1039 first 1797863091053481 last 1797863091172518 rowslast 1797863091171515 marks 30
+stageTime S09 235 us calls 4 rows 1044 first 1797863091053431 last 1797863091172832 rowslast 1797863091171851 marks 29
+stageTime S10 216 us calls 5 rows 747 first 1797863091053645 last 1797863091172947 rowslast 1797863091172912 marks 25
+keyedCast 3379 us buffersIn 4 rowsIn 13859 rowsOut 6898 buffersOut 8 toOtherNodes 0 of 0

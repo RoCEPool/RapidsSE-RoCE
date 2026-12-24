@@ -160,9 +160,12 @@ against a sum over all the groups keeps its sub-query on a grid of 16 partitions
 many groups, and the GROUP BY and HAVING of the second pass run in the partitions; job tag
 `/having_two_pass` asks for it anywhere; doc/design/having-two-pass.md), scalar_gbyagg (a GROUP
 BY that carries the value of a scalar sub-query is made local or repartitioned like any other)
-and gbyagg_there (no hash cast for a GROUP BY on the partition column of the table joined last), and
+and gbyagg_there (no hash cast for a GROUP BY on the partition column of the table joined last),
 defer_free (the table of groups and the stored rows of a hash join are freed by one thread of
-the node behind the query, not by each operator before it ends; doc/design/defer-free.md).
+the node behind the query, not by each operator before it ends; doc/design/defer-free.md), and
+scan_cost (the join order of a cluster counts a table that is scanned against the arriving rows
+as the engine runs it: a row as a row of a head table, an arriving row as stored and not looked up,
+and scanned when the engine would scan; off: 0.3 a row and whichever is less).
 
 Between the nodes of a cluster every node opens `SE_DATA_SOCKETS` (environment of the node,
 default one a partition of a node, 0: none) data connections to every other node next to the first connection; see
