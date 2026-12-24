@@ -460,6 +460,9 @@ void vHashJoinPosition_int(Dynamic_T* aDynamicT) {
   __ROW_INFO_TO__[CURRENT_DUP_OP].m_acStrArea = __ROW_INFO_TO__[CURRENT_DUP_OP].m_acStrAreaSav;
   szStrArea = __ROW_INFO_TO__[CURRENT_DUP_OP].m_acStrArea;
   *(i8*)__INDEX_INFO__[CURRENT_DUP_OP].m_aEntKey = *(i8*)(hjNode + 16);
+  // (rows stored once for the node are those of all its partitions: the keys of this one only)
+  if (__KEYS_HERE__ && __INDEX_INFO__[CURRENT_DUP_OP].m_aHjNode && ! iExtern_IndexKeyHere(&__INDEX_INFO__[CURRENT_DUP_OP]))
+    goto L_HJReplayNext__HJ_N__;
 
   L_HJPosition__HJ_N__:
   __INDEX_POSITION_LOWER__(&__INDEX_INFO__[CURRENT_DUP_OP]);

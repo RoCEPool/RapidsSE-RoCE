@@ -35,6 +35,7 @@ extern i8 iExtern_HashJoinScanHits(void* aIndexInfo, i8 i, i8* piBuffer, void** 
 extern void vExtern_HashJoinScanRange(void* aIndexInfo, i8 iCol, i8 iLo, i8 iHi) __attribute__((weak_import));
 extern void vExtern_HashJoinScanBloom(void* aIndexInfo, i8 iCol, i8 iCode) __attribute__((weak_import));
 extern i8 iExtern_HashJoinMode(void* aIndexInfo, i8 iFlags) __attribute__((weak_import));
+extern void vExtern_HashJoinNodeAttach(void* aIndexInfo, i8 nColumns, i8 iFlags) __attribute__((weak_import));
 extern i8 iExtern_HashJoinScanBuffer(void* aIndexInfo, i8 i, i8* piBuffer, void** paiKeys) __attribute__((weak_import));
 extern i8 iExtern_BloomAdd(i8 iKey, i8 iCode) __attribute__((weak_import));
 extern i8 iExtern_BloomHas(i8 iKey, i8 iCode) __attribute__((weak_import));

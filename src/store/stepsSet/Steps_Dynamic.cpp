@@ -15,6 +15,8 @@
 
 #include "LogicUnit.hpp"
 
+extern "C" void* aExtern_HashJoinNodeOf(void* aStage);
+
 /*----------------------------------------------------------------------------*/
 /* add primitives                                                             */
 /*----------------------------------------------------------------------------*/
@@ -24,6 +26,7 @@ void Step::vAddSteps_Dynamic(void)
   vAddStep("Dynamic[].delete"_Stz,        &Step::vDynamicDelete);
   vAddStep("Dynamic[].execute"_Stz,       &Step::vDynamicExecute);
   vAddStep("Dynamic[].hashRows@"_Stz,     &Step::vDynamicHashRowsFetch);
+  vAddStep("Dynamic[].nodeJoinMissed@"_Stz, &Step::vDynamicNodeJoinMissedFetch);
   vAddStep("Dynamic[].IsIndexScan@"_Stz,  &Step::vDynamicIsIndexScanFetch);
   vAddStep("Dynamic[].IsIndexScan!"_Stz,  &Step::vDynamicIsIndexScanStore);
   vAddStep("Dynamic[].new"_Stz,           &Step::vDynamicNew);
@@ -104,6 +107,9 @@ void Step::vDynamicExecute(void)
   aDynamicT->m_pTub = * m_pLogicUnit->m_xpTub;
   aDynamicT->m_iErrorCode = (i8)EC_NONE;
   aDynamicT->m_iOpLglPtn = m_pOp ? m_pOp->tLglPtn().iAsI8() : 0;
+  // (a stage whose broadcast rows the node stores once: IndexTree.cpp, NodeJoin)
+  if (! aDynamicT->m_xIndexInfoJ[0].m_aHjNode && m_pOp.bIsNotNull() && m_pOp->pStage())
+    aDynamicT->m_xIndexInfoJ[0].m_aHjNode = aExtern_HashJoinNodeOf(m_pOp->pStage());
   aDynamicT->m_eStrInflateRule = SI_STRAREA_ADR;
   aDynamicT->m_bTrace     = bTrace;
 
@@ -240,6 +246,24 @@ void Step::vDynamicHashRowsFetch(void) {
   Dynamic_T *aDynamicT = pDynamic->aDynamicT();
 
   m_oDataStack.vPushInt(aDynamicT->m_bGeneratePot);
+}
+
+/*----------------------------------------------------------------------------*/
+/* Dynamic[].nodeJoinMissed@ -- the rows of the stage were stored once for    */
+/* the node (IndexTree.cpp, NodeJoin) and its end-of-rows code did not take   */
+/* them: the stage's code is not that of a hash join, its rows would be lost  */
+/*----------------------------------------------------------------------------*/
+void Step::vDynamicNodeJoinMissedFetch(void) {
+  ENTRY();
+
+  Dynamic *pDynamic = *m_pLogicUnit->m_xpDynamic;
+  Dynamic_T *aDynamicT = pDynamic->aDynamicT();
+
+  bool bMissed = aDynamicT->m_xIndexInfoJ[0].m_aHjNode && ! aDynamicT->m_xIndexInfoJ[0].m_bHjNodeDone;
+  if (bMissed)
+    vTrace("stage %s: its rows were stored once for the node, and its code is not a hash join\n"_Stz,
+           m_pOp.bIsNotNull() && m_pOp->pStage() ? m_pOp->pStage()->szStageNm() : "?"_Stz);
+  m_oDataStack.vPushInt(bMissed ? 1 : 0);
 }
 
 /*----------------------------------------------------------------------------*/

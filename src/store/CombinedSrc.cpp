@@ -28,6 +28,9 @@
 #include "CodeSynthUtils.hpp"
 #include "AM.hpp"
 
+// the initialisation of the join of the hash join stage made last (vAppendCodeHashJoin to its caller)
+static thread_local std::string st_sHashJoinInit;
+
 /*----------------------------------------------------------------------------*/
 /*-- LifeCycle ---------------------------------------------------------------*/
 /*----------------------------------------------------------------------------*/
@@ -111,6 +114,8 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
     m_iHgInside = -1;
   }
   std::vector<std::string> vsHashJoinStages;   // stages whose first operator is a hash join
+  std::map<std::string, i8> mHashJoinColumns;  // the cells of their arriving rows
+  std::map<std::string, std::string> mHashJoinInit;   // the initialisation of their join (vAppendCodeHashJoin)
   const bool bJoinPrune = ! AM::JOB::bHasTag("<optimiser_off_join_prune>"_Stz) &&
                           ! AM::JOB::bHasTag("<optimiser_off_all>"_Stz);
   // An index (or cross) join inflates the columns of the joined table into its
@@ -264,7 +269,11 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
                           (AM::JOB::bHasTag("<hash_join_trace>"_Stz) ? 8 : 0) |
                           (AM::JOB::bHasTag("<optimiser_off_hash_join_scan>"_Stz) ? 16 : 0) |
                           (AM::JOB::bHasTag("<optimiser_off_hash_join_scan_batch>"_Stz) ? 32 : 0);
+            // (rows stored once for the node become this partition's: IndexTree.cpp, NodeJoin)
             std::string sProbe =
+                "  if (aDynamicT->m_xIndexInfoJ[0].m_aHjNode) {\n" + mHashJoinInit[sStage] + "  }\n"
+                "  vExtern_HashJoinNodeAttach(&aDynamicT->m_xIndexInfoJ[0], " + std::to_string((long long) mHashJoinColumns[sStage]) +
+                ", " + std::to_string((long long)iHjFlags) + ");\n"
                 "  if (aDynamicT->m_xIndexInfoJ[0].m_aHashJoin &&\n"
                 "      (aDynamicT->m_bHashProbe = iExtern_HashJoinMode(&aDynamicT->m_xIndexInfoJ[0], " +
                 std::to_string((long long)iHjFlags) + ")) != 0) {\n"
@@ -687,6 +696,8 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
           if (bHashJoinEligible(pStencil, iOpSketch, eCurrentHandler)) {
             vAppendCodeHashJoin(pOpSketch, pOperatorFile);
             vsHashJoinStages.push_back(pStencil->szStageNm()->azChar());
+            mHashJoinColumns[pStencil->szStageNm()->azChar()] = pOpSketch->m_pStreamDefLft->nColumns();
+            mHashJoinInit[pStencil->szStageNm()->azChar()] = st_sHashJoinInit;
           }
 					else if (pOpSketch->m_pIndexDef->eKeyKind() == KE_INT)
             vAppendCodeFragment(pOpSketch, "vIndexJoinPosition_int"_Stz, pOperatorFile);
@@ -1182,6 +1193,7 @@ void CombinedSrc::vAppendCodeHavingGroups(void)
 /* join on one integer key that is the first operator of a row handler, and   */
 /* only with job tag /hash_join.                                              */
 /*----------------------------------------------------------------------------*/
+
 bool CombinedSrc::bHashJoinEligible(Stencil* pStencil, i8 iOpSketch, eHK eHandler)
 {
   _precondition_(_ADDRESS_,_MAGIC_,CN_COMBINEDSRC,_FOOTER_);
@@ -1329,6 +1341,27 @@ void CombinedSrc::vAppendCodeHashJoin(OpSketch* pOpSketch, File* pOperatorFile)
   const char* szPaW = "paW = &aDynamicT->m_aW[0];\n";
   char* azPaW = strstr(azHandler, szPaW);
   RASSERT(azPaW && azPaW < azStart);
+  // A partition that was sent no row (its rows were stored once for the
+  // node: IndexTree.cpp, NodeJoin) comes to the end of its rows without a run
+  // of its handler: the initialisation of the join, which a first row runs,
+  // is kept for the end-of-rows code (SK_EOS), without the handler's own local.
+  {
+    std::string sHandler(azHandler, azStart - azHandler);
+    size_t pInit = sHandler.rfind("].m_bInitialize) {");
+    size_t pDone = pInit == std::string::npos ? pInit : sHandler.find("].m_bInitialize = false;", pInit);
+    size_t pEnd = pDone == std::string::npos ? pDone : sHandler.find("}", pDone);
+    RASSERT(pEnd != std::string::npos);
+    pInit = sHandler.rfind("\n", pInit) + 1;
+    std::string sInit = sHandler.substr(pInit, pEnd + 1 - pInit) + "\n";
+    st_sHashJoinInit.clear();
+    for (size_t p = 0; p < sInit.size(); ) {
+      size_t q = sInit.find('\n', p);
+      std::string sLine = sInit.substr(p, q + 1 - p);
+      if (sLine.find("bLeftOuterRow") == std::string::npos)
+        st_sHashJoinInit += sLine;
+      p = q + 1;
+    }
+  }
   std::string sEntry = "  void* hjEnt = 0; void* hjBuf = 0; void* hjNextEnt = 0; void* hjNextBuf = 0; char* hjNode = 0;\n"
                        "  i8 hjScanI = 0, hjScanN = 0, hjScanItem = 0, hjScanBuf = 0; i8* hjScanKeys = 0;\n"
                        "  struct Ent_int hjScanEnt[2];\n"

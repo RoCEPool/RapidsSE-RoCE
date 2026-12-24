@@ -26,6 +26,7 @@
 #include "LogicUnit.hpp"
 
 extern "C" bool bExtern_BroadcastKeyed(void* aStage, void* aOperand, void* aTask);
+extern "C" bool bExtern_BroadcastOnce(void* aStage, void* aOperand, void* aTask);
 
 
 extern SizeHeap gxaSizeHeap[];
@@ -912,6 +913,9 @@ void Parcel::vPipeBufferViaQueues(Op *pSendOp, Stage* pDstStage)
 
     // (a stage joined by key: each row to the partition that holds its key)
     if (bExtern_BroadcastKeyed(pDstStage, pOperand, MY::pTask()))
+      return;
+    // (a stage whose rows the node stores once: IndexTree.cpp, NodeJoin)
+    if (bExtern_BroadcastOnce(pDstStage, pOperand, MY::pTask()))
       return;
     
     i8 iCurNodeId = MY::pNode()->iNodeId();

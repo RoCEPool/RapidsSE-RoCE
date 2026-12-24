@@ -1971,7 +1971,22 @@ namespace
 namespace {
   struct HashJoin {
     struct Slot { i8 iKey; char* aFirst; char* aLast; };
-    std::vector<Slot> axSlot;            // aFirst null: empty
+    // (zeroed memory from calloc, not a vector filled with empty slots: the
+    // pages of a large table are then first touched, and so made, by the
+    // threads that fill it, vBuildParallel)
+    struct Slots {
+      Slot* a = nullptr;
+      size_t n = 0;
+      ~Slots() { free(a); }
+      void assign(size_t nSlots) { free(a); a = (Slot*) calloc(nSlots, sizeof(Slot)); RASSERT(a); n = nSlots; }
+      Slot* data(void) { return a; }
+      bool empty(void) const { return 0 == n; }
+      size_t size(void) const { return n; }
+      Slot& operator[](size_t i) { return a[i]; }
+      Slot* begin(void) { return a; }
+      Slot* end(void) { return a + n; }
+    };
+    Slots axSlot;                        // aFirst null: empty
     u8 uMask = 0;
     u8 nUsed = 0;
     std::vector<char*> aaBlock;          // the memory of the rows and strings
@@ -2003,6 +2018,11 @@ namespace {
     std::vector<unsigned char> abScanIn; // a row of it is in the ranges
     bool bScanBatch = true;              // the buffer is joined a test at a time (iExtern_HashJoinScanHits)
     bool bBuilt = true;                  // axSlot holds every stored row
+    // node join: the stored rows, their slots and their Bloom filter are those
+    // of the node (NodeJoin), made once and only read; this one holds what a
+    // partition's own probe needs (its scan, its hits)
+    std::shared_ptr<HashJoin> pShared;
+    HashJoin* pStore(void) { return pShared ? pShared.get() : this; }
 
     static u8 uHash(i8 iKey) { u8 u = (u8) iKey * 0x9E3779B97F4A7C15ull; return u ^ (u >> 29); }
 
@@ -2049,7 +2069,7 @@ namespace {
       u8 n = 1024;
       while (n < (u8) nRows * 2)
         n <<= 1;
-      axSlot.assign(n, Slot{0, nullptr, nullptr});
+      axSlot.assign(n);
       uMask = n - 1;
       nUsed = 0;
       for (char* aRow = aAllFirst; aRow; aRow = *(char**) (aRow + 8)) {
@@ -2068,6 +2088,125 @@ namespace {
         }
       }
       bBuilt = true;
+    }
+
+    // The slots and the Bloom filter of a large number of rows, by nThreads
+    // threads (a power of two). The table of the 4.35 million rows of TPC-H
+    // Q9 at SF100 has 8 million slots, 200 MB: one thread made it while the
+    // other partitions of the node waited. Here the slots are cut into
+    // nThreads ranges: first every thread takes lists of rows (vaList: first
+    // and last row of each) and sorts their rows by the range of their slot;
+    // then thread r puts the rows of range r in, alone in its range. A row
+    // that finds no place up to the end of its range is kept and put in at
+    // the end by one thread, as vBuild would have (every slot from its own
+    // to the end of the range is taken, so a lookup still comes past them to
+    // it). The rows of a key are chained in the order the threads met them.
+    void vBuildParallel(const std::vector<std::pair<char*, char*>>& vaList, i8 nThreads, bool bBloom)
+    {
+      u8 n = 1024;
+      while (n < (u8) nRows * 2)
+        n <<= 1;
+      axSlot.assign(n);
+      uMask = n - 1;
+      i8 nShift = __builtin_ctzll(n) - __builtin_ctzll((u8) nThreads);
+      auto vRun = [nThreads](const std::function<void(i8)>& f) {
+        std::vector<std::thread> v;
+        for (i8 i = 1; i < nThreads; i++)
+          v.emplace_back(f, i);
+        f(0);
+        for (std::thread& t : v)
+          t.join();
+      };
+      std::vector<std::vector<std::vector<char*>>> vaaPart(nThreads, std::vector<std::vector<char*>>(nThreads));
+      std::atomic<size_t> iNext{0};
+      vRun([&](i8 iThread) {
+        for (size_t i; (i = iNext++) < vaList.size(); )
+          for (char* aRow = vaList[i].first; aRow; aRow = aRow == vaList[i].second ? nullptr : *(char**) (aRow + 8))
+            vaaPart[iThread][(uHash(*(i8*) (aRow + 16)) & uMask) >> nShift].push_back(aRow);
+      });
+      std::vector<std::vector<char*>> vaOver(nThreads);
+      std::vector<u8> vnUsed(nThreads, 0);
+      Slot* ax = axSlot.data();
+      vRun([&](i8 iRange) {
+        const u8 uEnd = ((u8) iRange + 1) << nShift;
+        u8 nNew = 0;
+        for (i8 iFrom = 0; iFrom < nThreads; iFrom++) {
+          const std::vector<char*>& va = vaaPart[iFrom][iRange];
+          for (size_t i = 0; i < va.size(); i++) {
+            if (i + 8 < va.size())
+              __builtin_prefetch(&ax[uHash(*(i8*) (va[i + 8] + 16)) & uMask], 1);
+            char* aRow = va[i];
+            *(char**) aRow = nullptr;
+            i8 iKey = *(i8*) (aRow + 16);
+            u8 u = uHash(iKey) & uMask;
+            while (u < uEnd && ax[u].aFirst && ax[u].iKey != iKey)
+              u++;
+            if (u == uEnd)
+              vaOver[iRange].push_back(aRow);
+            else if (ax[u].aFirst) {
+              *(char**) ax[u].aLast = aRow;
+              ax[u].aLast = aRow;
+            }
+            else {
+              ax[u] = Slot{iKey, aRow, aRow};
+              nNew++;
+            }
+          }
+        }
+        vnUsed[iRange] = nNew;
+      });
+      nUsed = 0;
+      for (u8 x : vnUsed)
+        nUsed += x;
+      for (const std::vector<char*>& va : vaOver)
+        for (char* aRow : va) {
+          i8 iKey = *(i8*) (aRow + 16);
+          u8 u = uHash(iKey) & uMask;
+          while (ax[u].aFirst && ax[u].iKey != iKey)
+            u = (u + 1) & uMask;
+          if (ax[u].aFirst) {
+            *(char**) ax[u].aLast = aRow;
+            ax[u].aLast = aRow;
+          }
+          else {
+            ax[u] = Slot{iKey, aRow, aRow};
+            nUsed++;
+          }
+        }
+      bBuilt = true;
+      if (! bBloom)
+        return;
+      u8 nBits = 64;
+      while (nBits < (u8) nUsed * 16)
+        nBits <<= 1;
+      auBloom.assign(nBits / 64, 0);
+      u8* au = auBloom.data();
+      vRun([&](i8 iRange) {
+        const u8 uEnd = ((u8) iRange + 1) << nShift;
+        for (u8 i = (u8) iRange << nShift; i < uEnd; i++)
+          if (ax[i].aFirst) {
+            u8 u = uHash(ax[i].iKey);
+            __atomic_fetch_or(&au[(u & (nBits - 1)) >> 6], 1ull << (u & 63), __ATOMIC_RELAXED);
+            u8 v = u >> 32;
+            __atomic_fetch_or(&au[(v & (nBits - 1)) >> 6], 1ull << (v & 63), __ATOMIC_RELAXED);
+          }
+      });
+    }
+
+    // the Bloom filter of the keys: 16 bits per key, two bits per key
+    void vBloom(void)
+    {
+      u8 nBits = 64;
+      while (nBits < (u8) nUsed * 16)
+        nBits <<= 1;
+      auBloom.assign(nBits / 64, 0);
+      for (const Slot& x : axSlot)
+        if (x.aFirst) {
+          u8 u = uHash(x.iKey);
+          auBloom[(u & (nBits - 1)) >> 6] |= 1ull << (u & 63);
+          u8 v = u >> 32;
+          auBloom[(v & (nBits - 1)) >> 6] |= 1ull << (v & 63);
+        }
     }
 
     char* aFirst(i8 iKey)
@@ -2201,8 +2340,8 @@ extern "C" i8 iExtern_HashJoinScanHits(void* aIndexInfo, i8 i, i8* piBuffer, voi
   const i8* aiKeys = rBuf.aiKeys;
   const u8* auBloom = pIndexInfo->m_auHjBloom;
   const u8 uBloomMask = pIndexInfo->m_uHjBloomMask;
-  const HashJoin::Slot* axSlot = pHash->axSlot.data();
-  const u8 uMask = pHash->uMask;
+  const HashJoin::Slot* axSlot = pHash->pStore()->axSlot.data();
+  const u8 uMask = pHash->pStore()->uMask;
   i8 nHits = 0;
   i8 iPrevKey = 0;
   char* aPrev = nullptr;
@@ -2458,41 +2597,35 @@ extern "C" i8 iExtern_HashJoinMode(void* aIndexInfo, i8 iFlags)
 {
   IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
   HashJoin* pHash = (HashJoin*) pIndexInfo->m_aHashJoin;
-  if (! pHash || pHash->nRows == 0)
+  // (node join: the rows are the node's, pStore; the probe is this partition's)
+  HashJoin* pRows = pHash ? pHash->pStore() : nullptr;
+  if (! pHash || pRows->nRows == 0)
     return 0;
   IndexTree* pIndexTree = (IndexTree*) pIndexInfo->m_aIndexTree;
   i8 nEntries = pIndexTree->nEntriesNow();
   bool bWalk = (iFlags & 1) ||
                (! (iFlags & 2) &&
-                (pHash->nRows + pIndexInfo->m_iHjSeen) * HJ_ENTRIES_PER_ROW >= nEntries);
+                (pRows->nRows + pIndexInfo->m_iHjSeen) * HJ_ENTRIES_PER_ROW >= nEntries);
   if (iFlags & 8)
-    vTrace("hash join: %lld rows stored, %lld index entries: %s\n"_Stz,
-           (long long) pHash->nRows, (long long) nEntries, bWalk ? "walk" : "replay");
+    vTrace("hash join: %lld rows stored%s, %lld index entries: %s\n"_Stz,
+           (long long) pRows->nRows, pRows != pHash ? " once for the node" : "", (long long) nEntries, bWalk ? "walk" : "replay");
   if ((iFlags & 8) && pIndexInfo->m_nKhSeen)
     vTrace("hash join: %lld of %lld arriving rows tested were not of this partition and not stored%s\n"_Stz,
            (long long) (pIndexInfo->m_nKhSeen - pIndexInfo->m_nKhPass), (long long) pIndexInfo->m_nKhSeen,
            pIndexInfo->m_iKeysHere < 0 ? " (test dropped)" : "");
   if (! bWalk)
     return 2;
-  if (! pHash->bBuilt)
+  // (the node's rows have their slots and their filter: vNodeJoinBuild)
+  if (pRows == pHash && ! pHash->bBuilt)
     pHash->vBuild();
   // the Bloom filter: 16 bits per key, two bits per key (job tag
   // /optimiser_off_hash_join_bloom: none, every entry looks in the hash)
   if (iFlags & 4)
     return 1;
-  u8 nBits = 64;
-  while (nBits < (u8) pHash->nUsed * 16)
-    nBits <<= 1;
-  pHash->auBloom.assign(nBits / 64, 0);
-  for (const HashJoin::Slot& x : pHash->axSlot)
-    if (x.aFirst) {
-      u8 u = HashJoin::uHash(x.iKey);
-      pHash->auBloom[(u & (nBits - 1)) >> 6] |= 1ull << (u & 63);
-      u8 v = u >> 32;
-      pHash->auBloom[(v & (nBits - 1)) >> 6] |= 1ull << (v & 63);
-    }
-  pIndexInfo->m_auHjBloom = pHash->auBloom.data();
-  pIndexInfo->m_uHjBloomMask = nBits - 1;
+  if (pRows == pHash)
+    pHash->vBloom();
+  pIndexInfo->m_auHjBloom = pRows->auBloom.data();
+  pIndexInfo->m_uHjBloomMask = (u8) pRows->auBloom.size() * 64 - 1;
   // scan the key column of the joined table instead of walking its index
   // (job tag /optimiser_off_hash_join_scan: walk)
   pHash->bScanBatch = ! (iFlags & 32);
@@ -2519,7 +2652,7 @@ extern "C" void* aExtern_HashJoinAll(void* aIndexInfo)
 {
   IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
   HashJoin* pHash = (HashJoin*) pIndexInfo->m_aHashJoin;
-  return pHash ? pHash->aAllFirst : nullptr;
+  return pHash ? pHash->pStore()->aAllFirst : nullptr;
 }
 
 // a place for the cells of a row with the key (nRowBytes of them)
@@ -2548,7 +2681,7 @@ extern "C" void* aExtern_HashJoinFirst(void* aIndexInfo, i8 iKey)
   IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
   if (! pIndexInfo->m_aHashJoin)
     return nullptr;
-  return ((HashJoin*) pIndexInfo->m_aHashJoin)->aFirst(iKey);
+  return ((HashJoin*) pIndexInfo->m_aHashJoin)->pStore()->aFirst(iKey);
 }
 
 /*----------------------------------------------------------------------------*/
@@ -3808,8 +3941,168 @@ extern "C" i8 iExtern_PtnDirectoryLookup(i8 iDir, i8 iKey)
 /* Returns false when the stage is not such a stage or the directory cannot   */
 /* be used (a key in two partitions of this node): the caller broadcasts.     */
 /*----------------------------------------------------------------------------*/
+/*----------------------------------------------------------------------------*/
+/* Node join: the rows of a broadcast, stored once a node.                    */
+/*                                                                            */
+/* A broadcast to a stage that starts with a hash join handed every partition */
+/* of the node a copy of each buffer, and every partition stored the rows and */
+/* made its own table of them. TPC-H Q9 at SF100 on 2 x 24 partitions         */
+/* (2026-12-24): the 4.35 million rows of part and partsupp were stored 48    */
+/* times, 0.74 s of the 2.74 s of every partition, where DuckDB makes one     */
+/* table that all its threads probe.                                          */
+/* Now the node keeps the rows itself: where it hands the buffers of the      */
+/* broadcast out (bExtern_BroadcastOnce, next to the cast by key), each row   */
+/* is copied into the node's store, in the layout of a stored row of a hash   */
+/* join, by the thread that brings the buffer (a partition of this node or    */
+/* the reader of a connection: each takes one of C_ARENAS lists, so they do   */
+/* not wait for each other). The partitions get no rows. A partition's rows   */
+/* have ended when every sender's marker has come, and a sender's marker      */
+/* comes behind its buffers (doc/design/node-data-connections.md), so by then */
+/* every row is in the store: the first partition to get there links the      */
+/* lists, makes the slots and the Bloom filter (the others wait for it), and  */
+/* each partition probes that one table with its own scan                     */
+/* (vExtern_HashJoinNodeAttach, called by the stage's end-of-rows code).      */
+/* Which stages: the weaver marks them ("dynamic keyed ... 1", vDynamic), for */
+/* a table of at least a million rows a partition: with a smaller one the     */
+/* join hash of the index fits the cache and each row is joined as it comes.  */
+/* When the stage can go by key (bExtern_BroadcastKeyed) it does.             */
+/* Job tag /optimiser_off_hash_join_node: every partition stores its rows.    */
+/*----------------------------------------------------------------------------*/
+namespace {
+  struct NodeJoin {
+    static const i8 C_ARENAS = 64;
+    struct Arena { std::mutex oLock; HashJoin oRows; };
+    Arena axArena[C_ARENAS];
+    std::mutex oBuild;
+    std::shared_ptr<HashJoin> pStore;     // made by the first partition whose rows have ended
+    std::atomic<bool> bBuilt{false};
+    i8 i_Column = 0;                      // the key in the arriving rows
+    i8 nColumns = 0;
+    u8 uStrings = 0;                      // their string columns
+    bool bTimes = false;                  // job tag /stageTimes or /hash_join_trace: a line when the stage goes
+    std::atomic<i8> nNs{0}, nBuffers{0}, nRows{0}, nViews{0}, nLate{0};
+    i8 nBuildUs = 0;
+    i8 nBuildThreads = 1;
+  };
+  const i8 C_NODE_JOIN_PARALLEL = 200000;
+
+  void vNodeJoinStore(NodeJoin* pN, Pds* pPds)
+  {
+    struct timespec xT0;
+    if (pN->bTimes)
+      clock_gettime(CLOCK_MONOTONIC, &xT0);
+    NodeJoin::Arena& rArena = pN->axArena[std::hash<std::thread::id>()(std::this_thread::get_id()) % NodeJoin::C_ARENAS];
+    i8 nRows = 0;
+    {
+      std::lock_guard<std::mutex> oGuard(rArena.oLock);
+      // A buffer behind the table: every sender's marker has passed, which a
+      // sender's buffers do not do in a statement that runs to its end; the
+      // rows of one that is being ended early are counted and left out.
+      if (pN->bBuilt.load()) {
+        for (Row* pRow = pPds->pFirstRow(); pRow; pRow = pPds->pNextRow(pRow))
+          pN->nLate++;
+        return;
+      }
+      const i8 nBytes = 8 * pN->nColumns;
+      for (Row* pRow = pPds->pFirstRow(); pRow; pRow = pPds->pNextRow(pRow)) {
+        i8* aiCells = (i8*) pRow->aCellArray();
+        i8 iKey = aiCells[pN->i_Column];
+        if (C_DATUM_NULL == iKey)
+          continue;
+        i8* aiStored = (i8*) rArena.oRows.aInsert(iKey, nBytes);
+        memcpy(aiStored, aiCells, nBytes);
+        // (a string cell of a buffered row holds the offset of the string from the cell)
+        for (u8 u = pN->uStrings; u; u &= u - 1) {
+          i8 k = __builtin_ctzll(u);
+          if (C_DATUM_NULL == aiCells[k])
+            continue;
+          const char* sz = (const char*) &aiCells[k] + aiCells[k];
+          size_t n = strlen(sz) + 1;
+          char* a = rArena.oRows.aAlloc(n);
+          memcpy(a, sz, n);
+          aiStored[k] = (i8) a;
+        }
+        nRows++;
+      }
+    }
+    if (pN->bTimes) {
+      struct timespec xT1;
+      clock_gettime(CLOCK_MONOTONIC, &xT1);
+      pN->nNs += (xT1.tv_sec - xT0.tv_sec) * 1000000000LL + (xT1.tv_nsec - xT0.tv_nsec);
+      pN->nBuffers++;
+      pN->nRows += nRows;
+    }
+  }
+
+  // the lists of the arenas as one, its slots and its Bloom filter (oBuild held)
+  void vNodeJoinBuild(NodeJoin* pN, bool bBloom)
+  {
+    struct timespec xT0, xT1;
+    clock_gettime(CLOCK_MONOTONIC, &xT0);
+    std::shared_ptr<HashJoin> pS = std::make_shared<HashJoin>();
+    std::vector<std::pair<char*, char*>> vaList;
+    for (NodeJoin::Arena& rArena : pN->axArena) {
+      std::lock_guard<std::mutex> oGuard(rArena.oLock);
+      pN->bBuilt.store(true);
+      HashJoin& r = rArena.oRows;
+      if (r.nRows > 0) {
+        vaList.push_back({r.aAllFirst, r.aAllLast});
+        if (pS->aAllLast)
+          *(char**) (pS->aAllLast + 8) = r.aAllFirst;
+        else
+          pS->aAllFirst = r.aAllFirst;
+        pS->aAllLast = r.aAllLast;
+        pS->nRows += r.nRows;
+      }
+      pS->aaBlock.insert(pS->aaBlock.end(), r.aaBlock.begin(), r.aaBlock.end());
+      r.aaBlock.clear();
+      r.aFree = nullptr;
+      r.nFree = 0;
+      r.aAllFirst = r.aAllLast = nullptr;
+      r.nRows = 0;
+    }
+    // (by more threads from C_NODE_JOIN_PARALLEL rows: half the processors,
+    // which the waiting partitions of the node leave free, at most 16;
+    // SE_NODE_JOIN_THREADS in the environment of the node: that many, a
+    // power of two, for any number of rows; 1: always one)
+    static const i8 nEnv = getenv("SE_NODE_JOIN_THREADS") ? atoll(getenv("SE_NODE_JOIN_THREADS")) : 0;
+    i8 nThreads = 1;
+    if (nEnv > 0)
+      nThreads = nEnv;
+    else if (pS->nRows >= C_NODE_JOIN_PARALLEL)
+      nThreads = (i8) std::thread::hardware_concurrency() / 2;
+    while (nThreads & (nThreads - 1))
+      nThreads &= nThreads - 1;
+    if (nThreads > 16)
+      nThreads = 16;
+    pN->nBuildThreads = nThreads > 1 && pS->nRows > 0 ? nThreads : 1;
+    if (pS->nRows > 0) {
+      if (nThreads > 1)
+        pS->vBuildParallel(vaList, nThreads, bBloom);
+      else {
+        pS->vBuild();
+        if (bBloom)
+          pS->vBloom();
+      }
+    }
+    pN->pStore = pS;
+    clock_gettime(CLOCK_MONOTONIC, &xT1);
+    pN->nBuildUs = ((xT1.tv_sec - xT0.tv_sec) * 1000000000LL + (xT1.tv_nsec - xT0.tv_nsec)) / 1000;
+  }
+}
+
 namespace {
   struct KeyedCast {
+    // a stage whose broadcast is stored once a node (NodeJoin above), not by key
+    NodeJoin* pNode = nullptr;
+    ~KeyedCast() {
+      if (pNode && pNode->pStore) {
+        // (the last partition to go frees the rows: not here, in the way of the stage)
+        std::shared_ptr<HashJoin> pS = std::move(pNode->pStore);
+        bDeferFree([pS] { });
+      }
+      delete pNode;
+    }
     bool bUsable = false;
     i8 iDir = -1;                // the directory of this node's partitions
     i8 i_Column = 0;             // the key in the arriving rows
@@ -3863,8 +4156,18 @@ namespace {
     if (! pIdx || pIdx->pIndexDef()->eKeyKind() != KE_INT || pIdx->pIndexDef()->nColumns() != 1)
       return pK;
     pK->iDir = STORE::iPtnDirectoryLocal(pTbl, pIdx->iIndexNo());
-    if (pK->iDir < 0)
+    if (pK->iDir < 0) {
+      // not by key: once a node, when the weaver marked the stage for it (<arg_6> 1)
+      bool bNodeOk = true;
+      if (1 == iTagValue(pTags, "<arg_6>"_Stz, &bNodeOk) && bNodeOk) {
+        pK->pNode = new NodeJoin;
+        pK->pNode->i_Column = pK->i_Column;
+        pK->pNode->nColumns = pK->nColumns;
+        pK->pNode->uStrings = pK->uStrings;
+        pK->pNode->bTimes = pK->bTimes || AM::JOB::bHasTag("<hash_join_trace>"_Stz);
+      }
       return pK;
+    }
     pK->bUniqueRemote = pIdx->pIndexDef()->bDeclaredUnique();
     const i8 iThisNode = AM::NODE::iThisNodeId();
     for (i8 i_Stream = 0; i_Stream < pStage->nItems(); i_Stream++) {
@@ -4029,10 +4332,75 @@ extern "C" bool bExtern_BroadcastKeyed(void* aStage, void* aOperand, void* aTask
   return true;
 }
 
+// A broadcast buffer for a stage whose rows are stored once a node: its rows
+// go into the node's store and no partition gets the buffer. False: not such
+// a stage (or not a buffer of rows), the caller hands the buffer to every
+// partition.
+extern "C" bool bExtern_BroadcastOnce(void* aStage, void* aOperand, void* aTask)
+{
+  UNUSED(aTask);
+  Stage* pStage = (Stage*) aStage;
+  Operand* pOperand = (Operand*) aOperand;
+  if (! pStage || ! pOperand || CN_PDS != pOperand->eGetClassNo())
+    return false;
+  Pds* pPds = (Pds*) pOperand;
+  if (BT_DATA != pPds->eBufferType())
+    return false;
+  KeyedCast* pK = pKeyedCastOf(pStage);
+  if (! pK->pNode)
+    return false;
+  vNodeJoinStore(pK->pNode, pPds);
+  return true;
+}
+
+// the node's store of the stage, or null (Steps_Dynamic.cpp: IndexInfo::m_aHjNode)
+extern "C" void* aExtern_HashJoinNodeOf(void* aStage)
+{
+  Stage* pStage = (Stage*) aStage;
+  return pStage ? (void*) pKeyedCastOf(pStage)->pNode : nullptr;
+}
+
+// The rows of this partition have ended (the stage's end-of-rows code, before
+// it asks how to probe): the node's rows become the rows of this partition's
+// hash join. The first partition to come makes the table; the others wait for
+// it here. nColumns: the cells of an arriving row as the stage's code has
+// them, which must be those the rows were stored with; iFlags as in
+// iExtern_HashJoinMode.
+extern "C" void vExtern_HashJoinNodeAttach(void* aIndexInfo, i8 nColumns, i8 iFlags)
+{
+  IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
+  NodeJoin* pN = (NodeJoin*) pIndexInfo->m_aHjNode;
+  if (! pN)
+    return;
+  pIndexInfo->m_bHjNodeDone = 1;
+  if (pIndexInfo->m_aHashJoin)
+    return;
+  RASSERT(nColumns == pN->nColumns);
+  std::shared_ptr<HashJoin> pS;
+  {
+    std::lock_guard<std::mutex> oGuard(pN->oBuild);
+    if (! pN->pStore)
+      vNodeJoinBuild(pN, ! (iFlags & 4));
+    pS = pN->pStore;
+  }
+  if (pS->nRows == 0)
+    return;
+  HashJoin* pView = new HashJoin;
+  pView->pShared = pS;
+  pIndexInfo->m_aHashJoin = pView;
+  pN->nViews++;
+}
+
 // the stage goes (Stage.cpp)
 extern "C" void vExtern_BroadcastKeyedFree(void* aKeyedCast)
 {
   KeyedCast* pK = (KeyedCast*) aKeyedCast;
+  if (pK && pK->pNode && pK->pNode->nLate > 0)
+    vTrace("nodeJoin: %lld rows came behind the table and were left out\n"_Stz, (long long) pK->pNode->nLate);
+  if (pK && pK->pNode && pK->pNode->bTimes && pK->pNode->nBuffers > 0)
+    vTrace("nodeJoin stored %lld rows of %lld buffers in %lld us (summed over the threads that brought them), table made in %lld us by %lld thread(s), probed by %lld partitions\n"_Stz,
+           (long long) pK->pNode->nRows, (long long) pK->pNode->nBuffers, (long long) (pK->pNode->nNs / 1000),
+           (long long) pK->pNode->nBuildUs, (long long) pK->pNode->nBuildThreads, (long long) pK->pNode->nViews);
   if (pK && pK->bTimes && (pK->nBuffersIn > 0 || pK->nRemoteRows > 0))
     vTrace("keyedCast %lld us buffersIn %lld rowsIn %lld rowsOut %lld buffersOut %lld toOtherNodes %lld of %lld\n"_Stz, (long long) (pK->nNs / 1000),
            (long long) pK->nBuffersIn, (long long) pK->nRowsIn, (long long) pK->nRowsOut, (long long) pK->nBuffersOut,
