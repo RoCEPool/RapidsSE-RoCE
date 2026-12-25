@@ -2,6 +2,7 @@
 /* Steps_Dynamic.cpp - Dynamic code                                           */
 /*============================================================================*/
 
+#include <chrono>
 #include "BASE.h"
 #include "Step.hpp"
 #include "EnterExit.h"
@@ -167,7 +168,12 @@ void Step::vDynamicExecute(void)
   // this thread runs it as ever. The first buffers are always its own: they
   // tell whether the stage's code allows it, and a short stage needs no help.
   StageArrivals* pArrivals = (StageArrivals*) pDynamic->m_pArrivals;
-  if (pDataBuffer && aDynamicT->m_iStageHelp && ++pDynamic->m_nArrivals > 2 && STAGEHELP::bOn()) {
+  // A stage with little to do takes none at all: at SF100 the helpers of such
+  // stages worked ten times what they saved. Nor does one that is labelled
+  // (too many small groups), in any partition.
+  static const i8 C_BEFORE_HELP_NS = 3000000;
+  const bool bMayHelp = pDataBuffer && aDynamicT->m_iStageHelp && ++pDynamic->m_nArrivals > 2 && STAGEHELP::bOn();
+  if (bMayHelp && (pArrivals || (pDynamic->m_nBeforeHelpNs >= C_BEFORE_HELP_NS && ! STAGEHELP::bLabelled(aDynamicT)))) {
     if (! pArrivals)
       pDynamic->m_pArrivals = pArrivals = new StageArrivals(aDynamicT, m_pLogicUnit);
     pArrivals->vCollect();
@@ -209,6 +215,10 @@ void Step::vDynamicExecute(void)
   // execute the dynamic function
   STAGEHELP::vBusy(1);
   pDynamic->vSumRest(false);
+  std::chrono::steady_clock::time_point xBefore;
+  const bool bBefore = pDataBuffer && ! pArrivals && pDynamic->m_nBeforeHelpNs < C_BEFORE_HELP_NS;
+  if (bBefore)
+    xBefore = std::chrono::steady_clock::now();
   if (pDynamic->m_bStageTimes) {
     if (pDynamic->m_nStageCalls == 0 && m_pOp && m_pOp->pStage())
       pDynamic->m_sStageName.vCopy(m_pOp->pStage()->szStageNm());
@@ -241,6 +251,8 @@ void Step::vDynamicExecute(void)
   else
     iResult = fRun();
 
+  if (bBefore)
+    pDynamic->m_nBeforeHelpNs += (i8) std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - xBefore).count();
   pDynamic->vSumRest(true);
   STAGEHELP::vBusy(-1);
 

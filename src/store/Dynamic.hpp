@@ -34,6 +34,7 @@ namespace STORE
     void vSumRest(bool bSave);
     void* m_pArrivals = nullptr;   // StageArrivals (StageHelp.hpp): buffers handed on to helpers
     i8   m_nArrivals = 0;         // buffers that have arrived
+    i8   m_nBeforeHelpNs = 0;     // the time in the buffers before helpers may come
     s256 m_sStageName;
 
   private:

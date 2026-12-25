@@ -3905,6 +3905,7 @@ bool CombinedSrc::bStageHelp(std::string& rsStage, const std::string& rsStageNm,
   // a hash join stores the rows that arrive: its probe at the end of them is
   // what threads share. Any other stage: its rows, in the row handler.
   std::string sNew = rsStage;
+  const std::string sKey = std::to_string((long long) (std::hash<std::string>()(rsStage) >> 2) + 1);
   size_t pFirst = std::string::npos;
   // (the first line of either handler; that of a table buffer goes from the
   // include after it straight into the loop over its rows)
@@ -3923,7 +3924,7 @@ bool CombinedSrc::bStageHelp(std::string& rsStage, const std::string& rsStageNm,
       size_t pNextFn = sNew.find("\nint i", pFn + 1);
       if (pIn == std::string::npos || (pNextFn != std::string::npos && pIn > pNextFn))
         return false;
-      sNew.insert(pIn + sLocals.size(), (pRun == std::string::npos ? "  aDynamicT->m_iStageHelp = 1;     // (StageHelp.cpp)\n" : "") + sSet);
+      sNew.insert(pIn + sLocals.size(), (pRun == std::string::npos ? "  aDynamicT->m_iStageHelp = 1;     // (StageHelp.cpp)\n  aDynamicT->m_iHelpKey = " + sKey + ";\n" : "") + sSet);
     }
     if (pFirst == std::string::npos || pFn < pFirst)
       pFirst = pFn;

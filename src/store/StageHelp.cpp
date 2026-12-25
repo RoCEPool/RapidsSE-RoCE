@@ -17,6 +17,7 @@
 
 extern "C" void vExtern_GbyMerge(void* aDstT, void* aSrcT, void* aRest);
 extern "C" i8 iExtern_GbyGroups(void* aT);
+namespace STORE { i8 iColCacheDataEpoch(void); }
 
 #include <thread>
 #include <vector>
@@ -151,6 +152,28 @@ bool STORE::STAGEHELP::bMustLeave(void)
 bool STORE::STAGEHELP::bRoom(void)
 {
   return gpPool->nBusy.load(std::memory_order_relaxed) < gpPool->nThreads;
+}
+
+// A label is the key of the stage's code and the epoch of the data, in the slot
+// of the key. Another stage may take the slot: it is found out again then.
+static const i8 C_LABELS = 4096;
+static std::atomic<i8> gaiLabel[C_LABELS];
+
+static i8 iLabelOf(Dynamic_T* aDynamicT)
+{
+  return aDynamicT->m_iHelpKey ^ (STORE::iColCacheDataEpoch() << 40);
+}
+
+bool STORE::STAGEHELP::bLabelled(Dynamic_T* aDynamicT)
+{
+  const i8 iKey = aDynamicT->m_iHelpKey;
+  return iKey != 0 && gaiLabel[iKey & (C_LABELS - 1)].load(std::memory_order_relaxed) == iLabelOf(aDynamicT);
+}
+
+bool STORE::STAGEHELP::bLabel(Dynamic_T* aDynamicT)
+{
+  const i8 iKey = aDynamicT->m_iHelpKey, iLabel = iLabelOf(aDynamicT);
+  return iKey != 0 && gaiLabel[iKey & (C_LABELS - 1)].exchange(iLabel, std::memory_order_relaxed) != iLabel;
 }
 
 // a helper is wanted for a stage that is open
@@ -381,8 +404,9 @@ void STORE::StageArrivals::vHelp(StageHelp* pHelp)
       AM::vDeleteOperand(pBuffer, nullptr);
       const i8 nGroups = iExtern_GbyGroups(aT);
       if (nGroups >= C_GROUPS_MANY && 2 * pState->nRows >= 3 * nGroups && pState->nNs < C_GROUP_NS * nGroups) {
-        std::lock_guard<std::mutex> oGuard(pA->oLock);
-        pA->bNoGain = true;                  // (what is in the queue is still run)
+        // (what is in the queue is still run)
+        if (STAGEHELP::bLabel(aT))
+          vTrace("stage helpers: no more help, %lld groups of %lld rows\n"_Stz, nGroups, pState->nRows);
       }
       std::vector<DataBuffer*> vTub;
       std::vector<std::pair<i8, DataBuffer*>> vPotOut;
@@ -418,7 +442,7 @@ bool STORE::StageArrivals::bTake(DataBuffer* pDataBuffer)
   bool bMore;
   {
     std::lock_guard<std::mutex> oGuard(oLock);
-    if (iErrorCode != (i8) EC_NONE || bNoGain || (i8) xQueue.size() >= 2 * (1 + nIn) || (nIn == 0 && ! STAGEHELP::bRoom()))
+    if (iErrorCode != (i8) EC_NONE || STAGEHELP::bLabelled(aOwner) || (i8) xQueue.size() >= 2 * (1 + nIn) || (nIn == 0 && ! STAGEHELP::bRoom()))
       return false;
     xQueue.push_back(pDataBuffer);
     nPieces++;

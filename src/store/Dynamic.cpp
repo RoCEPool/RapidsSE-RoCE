@@ -340,6 +340,7 @@ Dynamic::Dynamic(LogicUnit* pLogicUnit)
   m_xDynamicT.m_iAggHelp = 0;
   m_xDynamicT.m_afGbyMerge = nullptr;
   m_xDynamicT.m_afSumRest = nullptr;
+  m_xDynamicT.m_iHelpKey = 0;
 	m_xDynamicT.m_fp_vExtern_EntPayloadCreate = nullptr;
 	m_xDynamicT.m_fp_vExtern_EntWrkReset = nullptr;
 

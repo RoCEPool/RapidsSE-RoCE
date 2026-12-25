@@ -69,7 +69,16 @@ saved, or more: Q18 S01 at SF100 makes 150 million groups of four rows, and
 with helpers the query took 1733 ms instead of 1265. So a helper looks at what
 it has after each buffer: from 16384 groups on, when the keys already repeat
 (three rows for two groups) and its time is below 1 us for each group, the
-stage takes no more help (`StageArrivals::bNoGain`).
+stage is labelled (`STAGEHELP::bLabel`), and no partition of the node and no
+later run of the same code on the same data asks for help again. The label is measured, not estimated: the
+optimiser's count of distinct values comes from a sample, and the sample of a
+clustered key such as `l_orderkey` is far too low.
+
+### Short stages
+
+A stage asks for help only after 3 ms of its own work in the partition. At
+SF100 Q20 S03 had 20,000 rows a partition: its helpers worked 1963 ms to save
+194, and the query went from 355 to 391 ms.
 
 ### Which stages
 
