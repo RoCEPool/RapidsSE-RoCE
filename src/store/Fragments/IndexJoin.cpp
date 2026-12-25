@@ -474,7 +474,7 @@ void vHashJoinPosition_int(Dynamic_T* aDynamicT) {
   goto __L_LABEL_INDEX_DEREF__;
 
   L_HJReplayNext__HJ_N__:
-  hjNode = *(char**)(hjNode + 8);
+  hjNode = (char*)aExtern_HashJoinAllNext(&__INDEX_INFO__[CURRENT_DUP_OP], hjNode);
   goto L_HJReplayRow__HJ_N__;
 
 #endif

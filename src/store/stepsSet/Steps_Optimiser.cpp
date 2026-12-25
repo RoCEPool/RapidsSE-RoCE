@@ -171,7 +171,10 @@ namespace {
       sStages[p + 8] = 'R';
     for (size_t p = sCode.find("_S"); p != std::string::npos; p = sCode.find("_S", p + 1))
       if (p + 4 < sCode.size() && isdigit((unsigned char) sCode[p + 2]) && isdigit((unsigned char) sCode[p + 3]) &&
-          (sCode[p + 4] == '(' || sCode[p + 4] == '_'))
+          (sCode[p + 4] == '(' || sCode[p + 4] == '_' ||
+           // (a function that is named, not called: the code of CombinedSrc::bStageHelp)
+           (p >= 9 && (sCode.compare(p - 9, 9, "vGbyMerge") == 0 || sCode.compare(p - 8, 8, "vSumRest") == 0 ||
+                       sCode.compare(p - 7, 7, "Handler") == 0))))
         sCode[p + 1] = 'R';
 
     std::vector<std::string> vsMain;

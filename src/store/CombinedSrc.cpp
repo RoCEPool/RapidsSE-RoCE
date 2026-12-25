@@ -280,7 +280,7 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
                 "  if (aDynamicT->m_xIndexInfoJ[0].m_aHashJoin &&\n"
                 "      (aDynamicT->m_bHashProbe = iExtern_HashJoinMode(&aDynamicT->m_xIndexInfoJ[0], " +
                 std::to_string((long long)iHjFlags) + ")) != 0) {\n"
-                "    iPdsRowHandler_" + sStage + "(aDynamicT);\n"
+                "    vExtern_HashJoinRun(aDynamicT, (void*) iPdsRowHandler_" + sStage + ", 0);\n"
                 "    aDynamicT->m_bHashProbe = 0;\n"
                 "    if (aDynamicT->m_iErrorCode != (i8)EC_NONE)\n"
                 "      return 0;\n"
@@ -3774,6 +3774,166 @@ void CombinedSrc::vColCacheJoin(char* azStart, char* azEnd)
   while (azAt > azStart && azAt[-1] != '\n')
     azAt--;
   vInsertText(azAt, sFast.c_str());
+}
+
+/*----------------------------------------------------------------------------*/
+/* May several threads run the row handler of a stage at the same time, each  */
+/* with a state of its own (StageHelp.cpp)? rsStage: the finished code of the */
+/* stage; bGby: it ends in a GROUP BY, bAggreg: in an aggregate of all rows   */
+/* (its only operator that keeps anything from row to row,                    */
+/* Stencil::eSynthesise). Each thread then has groups, or the one row, of its */
+/* own, merged at the end of the rows by the function vGbyMerge_<stage> made  */
+/* here from the stage's aggregates: a SUM is the sum of the two, a COUNT     */
+/* too. Any other aggregate (MIN, MAX, one of strings), groups in the tree,   */
+/* or aggregates vAggLocals left alone: false, nothing changed.               */
+/* DECIMAL sums past the mantissa keep a rest beside their cell, by thread    */
+/* (MathMacros.h): vSumRest_<stage> saves and restores them for a state that  */
+/* goes on in another thread, and the merge adds those of the merged cells.   */
+/*----------------------------------------------------------------------------*/
+bool CombinedSrc::bStageHelp(std::string& rsStage, const std::string& rsStageNm, bool bGby, bool bAggreg)
+{
+  _static_
+
+  std::string sFun, sSet;
+  if (bGby || bAggreg) {
+    std::string sBlock;
+    std::string sAssign = "_ASSIGN(aiAggPl[";      // followed by the number of the cell
+    if (bGby) {
+      if (AM::JOB::bHasTag("<optimiser_off_hash_gbyagg>"_Stz) ||
+          (rsStage.find("aExtern_GbyHashFindInt(") == std::string::npos &&
+           rsStage.find("m_fp_aExtern_IndexTreeFindInsertGenAsc(") == std::string::npos))
+        return false;
+      static const std::string sHead = "  i8* aiAggPl = aDynamicT->m_aiPayload;\n";
+      size_t pBlock = rsStage.find(sHead);
+      if (pBlock == std::string::npos || rsStage.find(sHead, pBlock + 1) != std::string::npos)
+        return false;
+      size_t pEnd = rsStage.find("  aDynamicT->m_iErrorCode = iAggErr;\n", pBlock);
+      if (pEnd == std::string::npos)
+        return false;
+      sBlock = rsStage.substr(pBlock, pEnd - pBlock);
+      size_t pGen = sBlock.find("  L_AggFxGen_" + rsStageNm);
+      if (pGen != std::string::npos)
+        sBlock = sBlock.substr(pGen);               // the macros, not the fast path
+    }
+    else {
+      // the cells of the row are those of a struct, pSR_AT_<n>->C<cell>_<name>
+      static const std::string sHead = "  if (aDynamicT->m_bProcessRow) {\n    aDynamicT->m_iRowsProcessed++;\n";
+      size_t pBlock = rsStage.find(sHead);
+      if (pBlock == std::string::npos || rsStage.find(sHead, pBlock + 1) != std::string::npos)
+        return false;
+      size_t pEnd = rsStage.find("    if (aDynamicT->m_iErrorCode != (i8) EC_NONE) {\n", pBlock);
+      size_t pCell = rsStage.find("_ASSIGN(pSR_AT_", pBlock);
+      if (pEnd == std::string::npos || pCell == std::string::npos || pCell > pEnd ||
+          rsStage.find("m_xRowInfoAT[1]") != std::string::npos)
+        return false;
+      sBlock = rsStage.substr(pBlock, pEnd - pBlock);
+      size_t pC = rsStage.find("->C", pCell);
+      if (pC == std::string::npos || pC > pEnd)
+        return false;
+      sAssign = rsStage.substr(pCell, pC + 3 - pCell);
+    }
+
+    std::set<i8> setCell;
+    std::string sMerge, sPrev;
+    bool bRest = false;
+    size_t p = 0;
+    while (p < sBlock.size()) {
+      size_t q = sBlock.find('\n', p);
+      if (q == std::string::npos)
+        q = sBlock.size();
+      std::string sLine = sBlock.substr(p, q - p);
+      p = q + 1;
+      size_t pText = sLine.find_first_not_of(" \t");
+      if (pText == std::string::npos)
+        continue;
+      sLine.erase(0, pText);
+      if (sLine.compare(0, sAssign.size(), sAssign) == 0) {
+        i8 iCell = atoll(sLine.c_str() + sAssign.size());
+        std::string sOp = sPrev.substr(0, sPrev.find('('));
+        const std::string sN = std::to_string((long long) iCell);
+        const std::string sFrom = "aiSrc[" + sN + "]", sTo = "aiDst[" + sN + "]";
+        if (! setCell.insert(iCell).second)
+          return false;
+        if (sOp == "_SUM_BCDBCD") {
+          bRest = true;
+          const std::string sAdd = "_PSH_COL(" + sTo + ")\n  _SUM_AT(" + sTo + ")\n  _SUM_BCDBCD(iErr)\n  _ASSIGN(" + sTo + ")\n";
+          sMerge += "  _PSH_COL(" + sFrom + ")\n  " + sAdd +
+                    "  pRest = &paxRest[((u8) &" + sFrom + " >> 3) & (C_BCD_SUM_CELLS - 1)];\n"
+                    "  if (pRest->m_pCell == &" + sFrom + " && pRest->m_iRest != 0) {\n"
+                    "    union Bcd_T xRest;\n"
+                    "    xRest.m_iMantissa = pRest->m_iRest;\n"
+                    "    xRest.m_iScale = pRest->m_iScale;\n"
+                    "    _PSH_COL(xRest.m_iAsI8)\n  " + sAdd + "  }\n";
+        }
+        else if (sOp == "_SUM_INTINT" || sOp == "_INC_IFNOTNULL" || sOp == "_INC_INT" || sOp == "_SUM_FLTFLT")
+          sMerge += "  _PSH_COL(" + sFrom + ")\n  _PSH_COL(" + sTo + ")\n  " +
+                    (sOp == "_SUM_FLTFLT" ? "_SUM_FLTFLT" : "_SUM_INTINT") + "(iErr)\n  _ASSIGN(" + sTo + ")\n";
+        else
+          return false;
+      }
+      sPrev = sLine;
+    }
+    // every cell a new group is given a first value in is merged
+    const std::string sInit = bGby ? "aDynamicT->m_aiPayload[" : sAssign.substr(strlen("_ASSIGN("));
+    for (size_t i = rsStage.find(sInit); i != std::string::npos; i = rsStage.find(sInit, i + 1)) {
+      size_t j = rsStage.find(bGby ? "] = " : ".m_iAsI8 = ", i);
+      if (j != std::string::npos && j < rsStage.find('\n', i) && ! setCell.count(atoll(rsStage.c_str() + i + sInit.size())))
+        return false;
+    }
+    if (setCell.empty())
+      return false;
+
+    sFun = "\n// the groups of helper threads (CombinedSrc::bStageHelp)\n"
+           "static void vGbyMerge_" + rsStageNm + "(struct Dynamic_T* aDynamicT, i8* aiDst, i8* aiSrc, void* aRest)\n{\n"
+           "  #include \"../src/store/Fragments/vFLAT_FunctionLocals.h\"\n"
+           "  paW = &aLocalW[0];\n  paBcdSumRest = 0;\n"
+           "  i8 iErr = aDynamicT->m_iErrorCode;\n" +
+           (bRest ? "  struct BcdSumRest_T* paxRest = (struct BcdSumRest_T*) aRest;\n  struct BcdSumRest_T* pRest;\n" : "") +
+           sMerge + "  aDynamicT->m_iErrorCode = iErr;\n}\n";
+    sSet = "  aDynamicT->m_afGbyMerge = (void*) vGbyMerge_" + rsStageNm + ";\n";
+    if (bAggreg)
+      sSet += "  aDynamicT->m_iAggHelp = 1;\n";
+    if (bRest) {
+      sFun += "static void vSumRest_" + rsStageNm + "(void* aRest, i8 nBytes, i8 bSave)\n{\n"
+              "  if (nBytes < (i8) sizeof(gaxBcdSumRest))\n    return;\n"
+              "  if (bSave)\n    memcpy(aRest, gaxBcdSumRest, sizeof(gaxBcdSumRest));\n"
+              "  else\n    memcpy(gaxBcdSumRest, aRest, sizeof(gaxBcdSumRest));\n}\n";
+      sSet += "  aDynamicT->m_afSumRest = (void*) vSumRest_" + rsStageNm + ";\n";
+    }
+  }
+
+  // a hash join stores the rows that arrive: its probe at the end of them is
+  // what threads share. Any other stage: its rows, in the row handler.
+  std::string sNew = rsStage;
+  const std::string sKey = std::to_string((long long) (std::hash<std::string>()(rsStage) >> 2) + 1);
+  size_t pFirst = std::string::npos;
+  // (the first line of either handler; that of a table buffer goes from the
+  // include after it straight into the loop over its rows)
+  static const std::string sLocals = "vFLAT_Parameters.h\"\n";
+  size_t pRun = sNew.find("vExtern_HashJoinRun(aDynamicT, (void*) iPdsRowHandler_" + rsStageNm + ", 0);");
+  if (pRun != std::string::npos) {
+    sNew.replace(sNew.find(", 0);", pRun), 5, ", 1);");
+    sNew.insert(pRun, sSet + "    ");
+  }
+  for (const char* az : {"\nint iPdsRowHandler_", "\nint iCrwHandler_"}) {
+    size_t pFn = sNew.find(az + rsStageNm + "(");
+    if (pFn == std::string::npos)
+      continue;
+    if (pRun == std::string::npos || ! sSet.empty()) {
+      size_t pIn = sNew.find(sLocals, pFn);
+      size_t pNextFn = sNew.find("\nint i", pFn + 1);
+      if (pIn == std::string::npos || (pNextFn != std::string::npos && pIn > pNextFn))
+        return false;
+      sNew.insert(pIn + sLocals.size(), (pRun == std::string::npos ? "  aDynamicT->m_iStageHelp = 1;     // (StageHelp.cpp)\n  aDynamicT->m_iHelpKey = " + sKey + ";\n" : "") + sSet);
+    }
+    if (pFirst == std::string::npos || pFn < pFirst)
+      pFirst = pFn;
+  }
+  if (pFirst == std::string::npos)
+    return false;
+  sNew.insert(pFirst, sFun);
+  rsStage = sNew;
+  return true;
 }
 
 /*----------------------------------------------------------------------------*/

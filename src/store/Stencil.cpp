@@ -226,6 +226,53 @@ eEC Stencil::eSynthesise(PipelineDef *pPipelineDef) {
       for (size_t p = vsCode[i_Stage].find(sFrom); p != std::string::npos; p = vsCode[i_Stage].find(sFrom, p + sTo.size()))
         vsCode[i_Stage].replace(p, sFrom.size(), sTo);
     }
+  // Stages whose rows idle threads may help with (CombinedSrc::bStageHelp,
+  // StageHelp.cpp): the operators of the stage keep nothing from row to row but
+  // for a GROUP BY or an aggregate of all rows at its end, and the order of its
+  // rows, which several threads do not keep, is lost before anything sees it:
+  // there, or in a later stage that groups, sorts or aggregates. (A join keeps the order of
+  // its rows, and an ordered aggregate or a LIMIT further on may count on it.)
+  // Job tag /optimiser_off_stage_helpers.
+  if (! AM::JOB::bHasTag("<optimiser_off_stage_helpers>"_Stz) && ! AM::JOB::bHasTag("<optimiser_off_all>"_Stz))
+    for (i8 i_Stage = 0; i_Stage < nStages; i_Stage++) {
+      static const char* const aszRow[] = {"scan", "inflate", "pdsRow", "filter", "project", "hash", "dynamic",
+                                           "indexJoin", "keyExists", "keyNotExists", nullptr};
+      static const char* const aszEnd[] = {"gbyAgg", "sort", "aggreg", nullptr};
+      auto bIn = [](Stz* szNm, const char* const* aaz) {
+        for (; *aaz; aaz++)
+          if (szNm->bSame((Stz*) *aaz))
+            return true;
+        return false;
+      };
+      StageDef* pStageDef = pPipelineDef->pGet(i_Stage);
+      bool bGby = false, bAggreg = false, bOk = pStageDef->nItems() > 0;
+      for (i8 i_Op = 0; i_Op < pStageDef->nItems() && bOk; i_Op++) {
+        Stz* szNm = pStageDef->pGet(i_Op)->szOpNm();
+        if (szNm->bSame("gbyAgg"_Stz)) {
+          bOk = ! bGby && ! bAggreg;
+          bGby = true;
+        }
+        else if (szNm->bSame("aggreg"_Stz)) {
+          bOk = ! bGby && ! bAggreg;
+          bAggreg = true;
+        }
+        else if (bGby || bAggreg)
+          bOk = szNm->bSame("hash"_Stz) || szNm->bSame("dynamic"_Stz);
+        else
+          bOk = bIn(szNm, aszRow);
+      }
+      bool bLost = bGby || bAggreg;
+      for (i8 j_Stage = i_Stage + 1; j_Stage < nStages && bOk && ! bLost; j_Stage++) {
+        StageDef* pNext = pPipelineDef->pGet(j_Stage);
+        for (i8 j_Op = 0; j_Op < pNext->nItems() && bOk && ! bLost; j_Op++) {
+          Stz* szNm = pNext->pGet(j_Op)->szOpNm();
+          bLost = bIn(szNm, aszEnd);
+          bOk = bLost || bIn(szNm, aszRow);
+        }
+      }
+      if (bOk && bLost)
+        (void) CombinedSrc::bStageHelp(vsCode[i_Stage], (const char*) pStageDef->szStageNm()->azChar(), bGby, bAggreg);
+    }
   for (i8 i_Stage = 0; i_Stage < nStages; i_Stage++)
     pPipelineDef->pGet(i_Stage)->vCode((Stz*) vsCode[i_Stage].c_str());
 

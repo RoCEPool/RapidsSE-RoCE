@@ -129,7 +129,9 @@ void Step::vCrwBufferDelete(void)
 {
   ENTRY();
 
-  AM::vDeleteOperand(*m_pLogicUnit->m_xpCrwBuffer,nullptr);
+  // (null: a helper of the stage has the buffer and frees it, StageHelp.cpp)
+  if (m_pLogicUnit->m_xpCrwBuffer.bIsNotNull())
+    AM::vDeleteOperand(*m_pLogicUnit->m_xpCrwBuffer,nullptr);
 
   m_pLogicUnit->m_xpCrwBuffer = nullptr;
 

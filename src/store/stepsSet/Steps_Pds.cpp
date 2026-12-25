@@ -1127,7 +1127,9 @@ void Step::vPdsDelete(void)
 {
   ENTRY();
 
-  AM::vDeleteOperand(*m_pLogicUnit->m_xpPds,nullptr);
+  // (null: a helper of the stage has the buffer and frees it, StageHelp.cpp)
+  if (m_pLogicUnit->m_xpPds.bIsNotNull())
+    AM::vDeleteOperand(*m_pLogicUnit->m_xpPds,nullptr);
 
   m_pLogicUnit->m_xpPds = nullptr;
 

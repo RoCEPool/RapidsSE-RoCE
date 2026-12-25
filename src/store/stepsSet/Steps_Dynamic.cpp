@@ -2,6 +2,7 @@
 /* Steps_Dynamic.cpp - Dynamic code                                           */
 /*============================================================================*/
 
+#include <chrono>
 #include "BASE.h"
 #include "Step.hpp"
 #include "EnterExit.h"
@@ -14,6 +15,7 @@
 #include "Stage.hpp"
 
 #include "LogicUnit.hpp"
+#include "StageHelp.hpp"
 
 extern "C" void* aExtern_HashJoinNodeOf(void* aStage);
 
@@ -117,27 +119,7 @@ void Step::vDynamicExecute(void)
   // DataBuffer ?
   if (pDataBuffer) {
 
-    // CRWBUFFER ?
-    if (pDataBuffer->eGetClassNo() == CN_CRWBUFFER) {
-
-      CrwBuffer* pCrwBuffer = _pCrwBuffer(pDataBuffer);
-
-      aDynamicT->m_aHeadLine0 = (HeadLine_T *) pCrwBuffer->aGetHead(0);
-      aDynamicT->m_iHeadSize  = pCrwBuffer->nHeadSize();
-      aDynamicT->m_nRows      = pCrwBuffer->nRows();
-      aDynamicT->m_pCrwBuffer = pCrwBuffer;
-    }
-    else {
-      // PDSROWBUFFER
-      RASSERT(pDataBuffer->eGetClassNo() == CN_PDS);
-
-      Pds *pPdsRowBuffer = _pPds(pDataBuffer);
-
-      aDynamicT->m_xRowInfoIT[0].m_aPdsRowBuffer = pPdsRowBuffer;
-      //aDynamicT->m_xRowInfoIT.m_acStrArea = (char*)pPdsRowBuffer->szStzAllot_begin(); // ALKA TO COME BACK
-      aDynamicT->m_nRows       = pPdsRowBuffer->nItems();
-      aDynamicT->m_pCrwBuffer  = nullptr;
-    }
+    STAGEHELP::vSetBuffer(aDynamicT, pDataBuffer);
   }
 
   /***************************************************
@@ -181,14 +163,68 @@ void Step::vDynamicExecute(void)
     return;
   }
 
-    // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+  // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+  // Idle threads may help (StageHelp.cpp): the buffer goes to one of them, or
+  // this thread runs it as ever. The first buffers are always its own: they
+  // tell whether the stage's code allows it, and a short stage needs no help.
+  StageArrivals* pArrivals = (StageArrivals*) pDynamic->m_pArrivals;
+  // A stage with little to do takes none at all: at SF100 the helpers of such
+  // stages worked ten times what they saved. Nor does one that is labelled
+  // (too many small groups), in any partition.
+  static const i8 C_BEFORE_HELP_NS = 3000000;
+  const bool bMayHelp = pDataBuffer && aDynamicT->m_iStageHelp && ++pDynamic->m_nArrivals > 2 && STAGEHELP::bOn();
+  if (bMayHelp && (pArrivals || (pDynamic->m_nBeforeHelpNs >= C_BEFORE_HELP_NS && ! STAGEHELP::bLabelled(aDynamicT)))) {
+    if (! pArrivals)
+      pDynamic->m_pArrivals = pArrivals = new StageArrivals(aDynamicT, m_pLogicUnit);
+    pArrivals->vCollect();
+    const i8 nRows = aDynamicT->m_nRows;
+    const bool bCrw = pDataBuffer->eGetClassNo() == CN_CRWBUFFER;   // (once taken it may be gone)
+    if (aDynamicT->m_iErrorCode == (i8) EC_NONE && pArrivals->bTake(pDataBuffer)) {
+      if (bCrw)
+        m_pLogicUnit->m_xpCrwBuffer = nullptr;
+      else
+        m_pLogicUnit->m_xpPds = nullptr;
+      if (pDynamic->m_bStageTimes) {
+        pDynamic->m_nStageCalls++;
+        pDynamic->m_nStageRows += nRows;
+      }
+      m_oDataStack.vPushInt(1);
+      EXIT();
+      return;
+    }
+    if (aDynamicT->m_iErrorCode != (i8) EC_NONE) {
+      m_oDataStack.vPushInt(aDynamicT->m_iErrorCode);
+      m_oDataStack.vPushInt(0);
+      EXIT();
+      return;
+    }
+  }
+  // (at the end of the rows: what the helpers have and made comes first)
+  auto fRun = [&]() -> i8 {
+    if (! pDataBuffer && pArrivals && afFun == m_pLogicUnit->m_afEosHandler) {
+      pArrivals->vFinish();
+      pDynamic->m_nStageHelpers += pArrivals->nCame;
+      pDynamic->m_nStageHelpNs += pArrivals->nNs;
+      if (aDynamicT->m_iErrorCode != (i8) EC_NONE)
+        return 0;
+    }
+    return afFun(aDynamicT);
+  };
+
+  // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
   // execute the dynamic function
+  STAGEHELP::vBusy(1);
+  pDynamic->vSumRest(false);
+  std::chrono::steady_clock::time_point xBefore;
+  const bool bBefore = pDataBuffer && ! pArrivals && pDynamic->m_nBeforeHelpNs < C_BEFORE_HELP_NS;
+  if (bBefore)
+    xBefore = std::chrono::steady_clock::now();
   if (pDynamic->m_bStageTimes) {
     if (pDynamic->m_nStageCalls == 0 && m_pOp && m_pOp->pStage())
       pDynamic->m_sStageName.vCopy(m_pOp->pStage()->szStageNm());
     struct timespec xT0, xT1;
     clock_gettime(CLOCK_MONOTONIC, &xT0);
-    iResult = afFun(aDynamicT);
+    iResult = fRun();
     clock_gettime(CLOCK_MONOTONIC, &xT1);
     pDynamic->m_nStageNs += (i8) (xT1.tv_sec - xT0.tv_sec) * 1000000000 + (xT1.tv_nsec - xT0.tv_nsec);
     // when the stage ran, on the wall clock (comparable across the nodes to
@@ -213,7 +249,12 @@ void Step::vDynamicExecute(void)
       pDynamic->m_nStageRows += aDynamicT->m_nRows;
   }
   else
-    iResult = afFun(aDynamicT);
+    iResult = fRun();
+
+  if (bBefore)
+    pDynamic->m_nBeforeHelpNs += (i8) std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - xBefore).count();
+  pDynamic->vSumRest(true);
+  STAGEHELP::vBusy(-1);
 
   // EOS marker handler done ?
   if ( afFun ==  m_pLogicUnit->m_afEosHandler ) {

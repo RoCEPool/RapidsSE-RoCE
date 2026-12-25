@@ -15,6 +15,7 @@ extern "C" void vExtern_HashJoinFree(void* aIndexInfo);
 extern "C" void vExtern_GbyHashFreeDeferred(void* aIndexInfo, i8 bDefer);
 extern "C" void vExtern_HashJoinFreeDeferred(void* aIndexInfo, i8 bDefer);
 #include "LogicUnit.hpp"
+#include "StageHelp.hpp"
 #include "AM.hpp"
 
 //#include "IndexDef.hpp"
@@ -335,6 +336,11 @@ Dynamic::Dynamic(LogicUnit* pLogicUnit)
   m_bDeferFree = ! AM::JOB::bHasTag("<optimiser_off_defer_free>"_Stz) && ! AM::JOB::bHasTag("<optimiser_off_all>"_Stz);
 	m_xDynamicT.m_pCrwBuffer = nullptr;
 	m_xDynamicT.m_bColCache = false;
+  m_xDynamicT.m_iStageHelp = 0;
+  m_xDynamicT.m_iAggHelp = 0;
+  m_xDynamicT.m_afGbyMerge = nullptr;
+  m_xDynamicT.m_afSumRest = nullptr;
+  m_xDynamicT.m_iHelpKey = 0;
 	m_xDynamicT.m_fp_vExtern_EntPayloadCreate = nullptr;
 	m_xDynamicT.m_fp_vExtern_EntWrkReset = nullptr;
 
@@ -381,6 +387,12 @@ Dynamic::~Dynamic(void) noexcept(false)
 {
   _precondition_(_ADDRESS_,_MAGIC_,CN_DYNAMIC,_FOOTER_);
 
+  // (helpers still at work use the layout of the rows, which goes next)
+  delete (StageArrivals*) m_pArrivals;
+  m_pArrivals = nullptr;
+  free(m_aSumRest);
+  m_aSumRest = nullptr;
+
   StreamDef* pStreamDef = _pStreamDef(m_xDynamicT.m_aStreamDefOut);
   delete pStreamDef;
 
@@ -398,10 +410,11 @@ Dynamic::~Dynamic(void) noexcept(false)
   i8 nUs1 = m_bStageTimes ? nNowUs() : 0;
 
   if (m_bStageTimes && m_nStageCalls > 0)
-    vTrace("stageTime %s %lld us calls %lld rows %lld first %lld last %lld rowslast %lld marks %lld\n"_Stz, m_sStageName.szStz(),
+    vTrace("stageTime %s %lld us calls %lld rows %lld first %lld last %lld rowslast %lld marks %lld helpers %lld helped %lld us\n"_Stz, m_sStageName.szStz(),
            (long long) (m_nStageNs / 1000), (long long) m_nStageCalls, (long long) m_nStageRows,
            (long long) (m_nStageFirstNs / 1000), (long long) (m_nStageLastNs / 1000),
-           (long long) (m_nStageRowsLastNs / 1000), (long long) (m_nStageMarkNs / 1000));
+           (long long) (m_nStageRowsLastNs / 1000), (long long) (m_nStageMarkNs / 1000),
+           (long long) m_nStageHelpers, (long long) (m_nStageHelpNs / 1000));
 
   i8 nUs2 = m_bStageTimes ? nNowUs() : 0;
 
@@ -444,6 +457,24 @@ void Dynamic::vRepair(Object* pObject)
 /*----------------------------------------------------------------------------*/
 /*-- Member Functions --------------------------------------------------------*/
 /*----------------------------------------------------------------------------*/
+
+/*----------------------------------------------------------------------------*/
+/* the rests of the DECIMAL sums of this state, kept over the calls of its    */
+/* handlers: an operator may go on in another thread of the engine, whose     */
+/* table (MathMacros.h) has not got them, or has old ones                     */
+/*----------------------------------------------------------------------------*/
+void Dynamic::vSumRest(bool bSave)
+{
+  if (! m_xDynamicT.m_afSumRest)
+    return;
+  if (! m_aSumRest) {
+    if (! bSave)
+      return;
+    m_aSumRest = (char*) calloc(1, C_SUMREST_BYTES);
+    RASSERT(m_aSumRest);
+  }
+  ((void (*)(void*, i8, i8)) m_xDynamicT.m_afSumRest)(m_aSumRest, C_SUMREST_BYTES, bSave ? 1 : 0);
+}
 
 /*----------------------------------------------------------------------------*/
 /* get m_xDynamicT                                                             */

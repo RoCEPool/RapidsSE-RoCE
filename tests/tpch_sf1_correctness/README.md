@@ -171,7 +171,8 @@ and scanned when the engine would scan; off: 0.3 a row and whichever is less),
 having_groups_ptn, repart_before_join and repart_merge (the last merge of the groups in the
 partitions, not by one thread), early_not_like (NOT LIKE is tested where its table is read) and
 key_memo (EXISTS whose condition reads the joined table only is answered once a key), all in
-doc/design/final-merge.md.
+doc/design/final-merge.md, and stage_helpers (idle threads take a share of the rows of a stage;
+doc/design/stage-helpers.md, `SE_STAGE_HELPERS` in the environment of the node: how many).
 
 Between the nodes of a cluster every node opens `SE_DATA_SOCKETS` (environment of the node,
 default one a partition of a node, 0: none) data connections to every other node next to the first connection; see

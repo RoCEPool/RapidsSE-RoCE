@@ -51,6 +51,7 @@ namespace STORE {
     void vGbyPrefetch(void);
     void vNullPasses(OpSketch* pOpSketch, char* azNullCheck);
     static bool bFilterInEos(std::string& rsStageA, const std::string& rsStageB);
+    static bool bStageHelp(std::string& rsStage, const std::string& rsStageNm, bool bGby, bool bAggreg);
     void vHavingGroupsHere(i8 i) { m_iHavingGroupsHere = i; }
     void *operator new(size_t);
 
