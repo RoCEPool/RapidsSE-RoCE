@@ -1,0 +1,87 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>RapidsAgent · Fleet view</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f1f5f9;color:#132944;font:14px system-ui,sans-serif;font-variant-numeric:tabular-nums}header{background:#0c223d;color:white;padding:17px 4%;display:flex;align-items:center;gap:14px}header b{font-size:20px;letter-spacing:-.6px}header i{color:#53dec6;font-style:normal}header span{margin-left:auto;color:#a1e8df}main{max-width:1630px;margin:auto;padding:22px 3.5%}nav,.flex{display:flex;align-items:center;justify-content:space-between;gap:9px;flex-wrap:wrap}h1,h3,p{margin:0}h1{font-size:24px}h3{font-size:16px}p,small,footer{color:#587088;font-size:12px;line-height:1.75}p{margin-top:4px}button,select,input{background:white;color:inherit;border:1px solid #d5dfeb;border-radius:7px;padding:8px 12px;font:inherit;cursor:pointer}button:hover,select:hover{border-color:#346bd4}button:focus-visible{outline:2px solid #123}#toggle{background:#1956b8;color:white}article,.stat{border:1px solid #dce5ee;background:white;border-radius:13px;padding:17px;min-width:0}#stats,.layout,#flow{display:grid;gap:12px;margin:16px 0}#stats{grid-template-columns:repeat(6,1fr)}.stat b{display:block;font-size:clamp(22px,2vw,33px);letter-spacing:-1px;margin:6px 0} .layout{grid-template-columns:1.65fr 1fr}#matrix{display:grid;grid-template-columns:repeat(5,1fr);gap:7px 12px;margin-top:15px}.unit{display:flex;align-items:center;gap:3px}.unit label{font:12px monospace;color:#61758c;width:31px;text-overflow:ellipsis;overflow:hidden}.cell{padding:0;border:none;flex:1;height:22px;border-radius:4px;min-width:9px}.s0{background:#dbe4ee}.s1{background:#387af1}.s2{background:#19b59a}.s3{background:#ed5663}.s4{background:#f5b141}.cell:hover,.picked{outline:2px solid #102947;outline-offset:1px}.dim{opacity:.12}.legend{display:flex;gap:10px;flex-wrap:wrap;margin:12px 0;font-size:12px;color:#546b83}.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:4px}#flow{grid-template-columns:repeat(4,1fr);margin:12px 0 2px}#flow b{display:block;font-size:17px}svg{width:100%;display:block}#notice{color:#975014;background:#fff3dd;border-radius:8px;padding:10px 14px;margin-top:12px;font-size:12px}#notice:empty{display:none}#details{margin-top:12px;padding:10px 14px;background:#f2f6fc;border-radius:7px;overflow-wrap:anywhere}.scroll{overflow:auto;max-height:370px}table{white-space:nowrap;width:100%;border-collapse:collapse;text-align:left;font-size:13px}td,th{padding:11px 10px;border-bottom:1px solid #edf1f6}th{background:#f6f9fc;position:sticky;top:0;color:#516a82}tbody tr{cursor:pointer}tbody tr:hover{background:#eef6ff}footer{padding:15px 0}#progress{accent-color:#2167d6;width:150px;padding:0}#name{max-width:145px}#list{margin-top:12px}.red{color:#ce3549}.blue{color:#175dc0}
+@media(max-width:1120px){#stats{grid-template-columns:repeat(3,1fr)}.layout{grid-template-columns:1fr}#matrix{grid-template-columns:repeat(5,1fr)}}
+@media(max-width:680px){#stats{grid-template-columns:repeat(2,1fr);gap:7px}.stat,article{padding:12px}#matrix{grid-template-columns:repeat(2,1fr)}#flow{grid-template-columns:repeat(2,1fr)}header{font-size:11px}header b{font-size:17px}main{padding:14px 3%}.cell{height:26px}h1{font-size:21px}}
+</style>
+<header><b><i>◢◢</i>&nbsp; RapidsAgent</b> /&nbsp; Observability <span id="badge">Connecting</span></header>
+<main><nav><div><h1>Agent fleet overview</h1><p id="scope"></p></div><div class="flex"><select id="user" aria-label="User scope"></select><select id="window" aria-label="Time window"><option value="300">Last 5 minutes</option><option value="60">Last minute</option></select><input id="progress" type="range" min="0" max="100" value="5" aria-label="Replay position"><button id="toggle">Pause</button></div></nav>
+<div id="notice"></div><section id="stats"></section>
+<div class="layout"><article><nav><h3>Users and agents</h3><small id="count"></small></nav><div id="legend" class="legend"></div><p id="order"></p><div id="matrix"></div><div id="details"></div></article>
+<article><nav><h3>Finished runs</h3><small id="bucket"></small></nav><div class="legend"><span><i class="s2"></i>Succeeded</span><span><i class="s3"></i>Failed</span></div><div id="chart"></div><h3>Memory and data delivery</h3><small>Stage times are P95, in ms</small><div id="flow"></div><p id="source"></p></article></div>
+<article><nav><h3>Agent details &nbsp;<small id="total"></small></h3><div class="flex"><input id="name" placeholder="Search user, agent, pod"><select id="status"><option value="">All states</option></select><button id="export">Export CSV</button></div></nav><div class="scroll" id="list"><table><thead><tr id="head"></tr></thead><tbody id="body"></tbody></table></div></article>
+<footer>Running counts the run ids in the window that have no end event yet. Yellow: not finished after 30 seconds. Grey: nothing reported. A state does not replace a pod liveness check. The success rate covers finished runs; durations cover only runs with both a start and an end. Context tokens are the tokens selected. GPU means consumption receipts and says nothing about utilisation. The matrix and the figures follow the user and time window; search and state only filter the details and the highlighting.</footer></main>
+<script>
+const $=id=>document.getElementById(id),esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+let data=/*DATA*/null,playing=true,selected='',rows=[],labels=['No runs','Running','Succeeded','Failed','Overdue'],headers=['User','Agent','State','Running','Succeeded','Failed','P95 ms','Last event','Run ID','Namespace','Pod','Pod UID','Memory space','Time']
+const key=(...x)=>JSON.stringify(x),fmt=n=>n.toLocaleString('en-US'),clock=t=>new Date(t).toLocaleTimeString('en-GB'),pct=(a,n)=>n?(a*100/n).toFixed(1)+'%':'—',q=(arr,p)=>arr.length?[...arr].sort((a,b)=>a-b)[Math.ceil(p*arr.length)-1]:'—'
+$('status').innerHTML+=labels.map((s,i)=>'<option value="'+i+'">'+s+'</option>').join('')
+$('head').innerHTML=headers.map(h=>'<th>'+h+'</th>').join('')
+function init(){
+ let u=$('user').value
+ $('user').innerHTML=(data.admin?'<option value="">All users</option>':'')+Object.keys(data.roster).sort().map(x=>'<option>'+esc(x)+'</option>').join('')
+ if(u&&data.roster[u])$('user').value=u
+ $('progress').hidden=!data.first
+ $('badge').textContent=(data.admin?'Admin':'Personal')+'  ·  '+data.mode
+ $('source').textContent=data.first?'Demo data: start and end records of real local concurrent calls (slowed-down replay). History, pods and delivery events are simulated.':'JDBC event table · refreshed every 5 seconds · figures nobody reported show —'
+ render()
+}
+function render(){
+ if(!data)return
+ let U=$('user').value,T=+$('window').value*1000,now=data.first?Math.round(data.first+(data.now-data.first)*$('progress').value/100):data.now
+ let stages=[[],[],[]],dead=0,met=0,pods=new Set(),agents=new Map(),dur=[],bins=Array.from({length:20},()=>[0,0]),counts={},bytes=0,tokens=0,bt=0,tt=0,events=0
+ function get(u,a){let k=key(u,a);if(!agents.has(k))agents.set(k,{k,u,a,r:new Map(),d:[],s:0,f:0,on:0,z:0,last:[],history:[]});return agents.get(k)}
+ for(let [u,ids] of Object.entries(data.roster))if(!U||u===U)ids.forEach(a=>get(u,a))
+ for(let e of data.events){
+ let [t,u,a,h,r,ns,p,id,space,b,n]=e
+ if(t>now||t<=now-T||U&&u!==U)continue
+ if(id)pods.add(id)
+ if(h==='GPU_CONSUMED'){if(e[11])e[11].forEach((v,j)=>stages[j].push(v));if(e[12]!=null){dead++;met+=+e[12]}}
+ events++;let x=get(u,a);x.last=e;x.history.push(e);counts[h]=(counts[h]||0)+1
+ if(h==='GPU_CONSUMED'&&b!=null){bytes+=b;bt++}
+ if(h==='CONTEXT_PACK_READY'&&n!=null){tokens+=n;tt++}
+ if(!r||!['RUN_STARTED','RUN_FAILED','RUN_SUCCEEDED'].includes(h))continue
+ let k=key(space,r);if(!x.r.has(k))x.r.set(k,{})
+ let run=x.r.get(k);if(h==='RUN_STARTED')run.start=t;else{run.end=t;run.fail=h==='RUN_FAILED'}
+ }
+ let all=[...agents.values()],users=new Map(),sum=[0,0,0,0,0],on=0,s=0,f=0,seen=0
+ for(let x of all){
+ let end=0
+ for(let r of x.r.values()){
+ if(r.end){if(r.fail)x.f++;else x.s++;bins[Math.max(0,19-Math.floor((now-r.end)*20/T))][+r.fail]++
+ if(r.end>=end){end=r.end;x.z=r.fail?3:2}
+ if(r.start&&r.start<=r.end){dur.push(r.end-r.start);x.d.push(r.end-r.start)}}
+ else if(r.start){x.on++;if(now-r.start>30000)x.late=true}
+ }
+ if(x.on)x.z=x.late?4:1
+ sum[x.z]++;s+=x.s;f+=x.f;on+=x.on;seen+=+!!x.last.length
+ if(!users.has(x.u))users.set(x.u,[]);users.get(x.u).push(x)
+ }
+ $('scope').textContent=users.size+' users  /  '+all.length+' agents  ·  '+pods.size+' pod UIDs  ·  '+clock(now)+'  ·  '+fmt(events)+' events'
+ $('notice').textContent=[data.partial?'Query limit reached: the figures are incomplete':'',data.extra?data.extra+' agents outside the roster':'',data.first?'Local demo replay · the slider covers only the last round of concurrent runs, not a production cluster. History and hardware figures are simulated.':''].filter(Boolean).join('  ')
+ $('stats').innerHTML=[['Reporting',seen+' / '+all.length,'agents with events'],['Running',on,sum[1]+sum[4]+' agents','blue'],['Success rate',pct(s,s+f),fmt(s)+' succeeded'],['Failed runs',f,sum[3]+' agents failed last','red'],['P95 duration',q(dur,.95),'P50 '+q(dur,.5)+' ms · in ms'],['Event rate',(events*1000/T).toFixed(1),'per second · window average']].map(([k,v,d,c])=>'<div class="stat">'+k+'<b class="'+(c||'')+'">'+v+'</b><small>'+d+'</small></div>').join('')
+ $('count').textContent='One cell per agent · click for details'
+ $('legend').innerHTML=labels.map((l,i)=>'<span><i class="s'+i+'"></i>'+l+' '+sum[i]+'</span>').join('')
+ $('order').textContent='Column order: '+([...users.values()][0]||[]).map(x=>x.a).join('  /  ')
+ let match=x=>($('status').value===''||+$('status').value===x.z)&&[x.u,x.a,x.last[6]||''].join(' ').toLowerCase().includes($('name').value.trim().toLowerCase())
+ let vis=all.filter(match).sort((a,b)=>[3,4,0,1,2].indexOf(a.z)-[3,4,0,1,2].indexOf(b.z))
+ let sel=agents.get(selected)||vis[0]||all[0]
+ $('matrix').innerHTML=[...users].map(([u,items])=>'<div class="unit"><label title="'+esc(u)+'">'+esc(u)+'</label>'+items.map(x=>'<button class="cell s'+x.z+(x===sel?' picked':'')+(match(x)?'':' dim')+'" data-k="'+esc(x.k)+'" title="'+esc(x.u+' · '+x.a+' · '+labels[x.z])+'" aria-label="'+esc(x.u+' '+x.a+' '+labels[x.z])+'"></button>').join('')+'</div>').join('')
+ if(sel){let e=sel.last;$('details').innerHTML='<b>'+esc(sel.u+' / '+sel.a+' · '+labels[sel.z])+'</b><p>'+esc([e[5],e[6],e[4]].filter(Boolean).join(' / '))+'</p><small>'+esc(sel.history.slice(-4).map(r=>clock(r[0])+' '+r[3]).join(' → ')||'No events in the window')+'</small>'}
+ let max=Math.max(1,...bins.map(b=>b[0]+b[1]))
+ $('bucket').textContent=T/20000+' s per bar · peak '+max
+ $('chart').innerHTML='<svg viewBox="0 0 440 160">'+[0,1,2].map(i=>'<path d="M0 '+(10+60*i)+'H440" stroke="#e6edf5"/>').join('')+bins.map(([a,b],i)=>'<g><title>Succeeded '+a+' · Failed '+b+'</title><rect x="'+(i*22+2)+'" y="'+(130-a*120/max)+'" width="17" height="'+a*120/max+'" fill="#19b59a"/><rect x="'+(i*22+2)+'" y="'+(130-(a+b)*120/max)+'" width="17" height="'+b*120/max+'" fill="#ed5663"/></g>').join('')+'<g font-size="12" fill="#587088"><text y="151">'+clock(now-T)+'</text><text x="437" y="151" text-anchor="end">'+clock(now)+'</text></g></svg>'
+ $('flow').innerHTML=[['Memory committed',counts.MEMORY_COMMITTED],['Memory aborted',counts.MEMORY_ABORTED],['Context packs',counts.CONTEXT_PACK_READY],['KV ready',counts.KV_READY],['Delivery ready',counts.DELIVERY_READY],['GPU receipts',counts.GPU_CONSUMED],['Delivered MiB',bt?(bytes/1048576).toFixed(1):null],['Selected tokens',tt?tokens:null],['SSD→DRAM',q(stages[0],.95)],['DRAM→HBM',q(stages[1],.95)],['HBM→consumed',q(stages[2],.95)],['On time',pct(met,dead)]].map(([a,b])=>'<div><small>'+a+'</small><b>'+(b==null?'—':fmt(b))+'</b></div>').join('')
+ $('total').textContent=vis.length+' / '+all.length
+ rows=vis.map(x=>{let e=x.last;return [x.u,x.a,labels[x.z],x.on,x.s,x.f,q(x.d,.95),e[3],e[4],e[5],e[6],e[7],e[8],e[0]?clock(e[0]):'—']})
+ $('body').innerHTML=rows.map((r,i)=>'<tr data-k="'+esc(vis[i].k)+'">'+r.map(v=>'<td>'+esc(v??'—')+'</td>').join('')+'</tr>').join('')
+}
+for(let id of ['user','window','status','name','progress'])$(id).oninput=()=>{selected='';render()}
+for(let id of ['matrix','body'])$(id).onclick=e=>{let n=e.target.closest('[data-k]');if(n){selected=n.dataset.k;render();if(id==='body')$('details').scrollIntoView({block:'center'})}}
+$('toggle').onclick=()=>{playing=!playing;$('toggle').textContent=playing?'Pause':'Resume'}
+$('export').onclick=()=>{let csv=[headers,...rows].map(r=>r.map(x=>'"'+(/^[=+@\-\t\r]/.test(x)?"'":'')+String(x??'').replaceAll('"','""')+'"').join(',')).join('\n');let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv'}));a.download='RapidsAgent.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)}
+async function load(){try{let r=await fetch('/fleet');if(!r.ok)throw Error();data=await r.json();init()}catch{$('badge').textContent='Query failed · showing the last snapshot'}}
+if(data)init();else load()
+setInterval(()=>{if(playing&&data?.first){$('progress').value=(+$('progress').value+4)%104;render()}},1000)
+setInterval(()=>{if(playing&&!data?.first)load()},5000)
+</script></html>

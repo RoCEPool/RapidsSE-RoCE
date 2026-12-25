@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RapidsAgent · Model calls</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#16202b;--mute:#5d6b7a;--line:#dfe4ea;--in:#2f6fde;--out:#e0862a;--bad:#c8372d}
+@media(prefers-color-scheme:dark){:root{--bg:#10151b;--card:#18202a;--ink:#e8edf2;--mute:#93a1b0;--line:#2a3542;--in:#6ea1ff;--out:#f0a657;--bad:#ff7b70}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
+header{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:baseline;padding:14px 18px 6px}h1{font-size:18px;margin:0}
+header span,header a{color:var(--mute);font-size:13px}select{font:inherit;padding:2px 6px;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:6px}
+main{padding:8px 18px 28px;display:grid;gap:14px}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px}
+.tile,.card{background:var(--card);border:1px solid var(--line);border-radius:10px}.tile{padding:10px 12px}
+.tile b{display:block;font-size:22px;font-variant-numeric:tabular-nums}.tile small{color:var(--mute)}.tile.bad b{color:var(--bad)}
+.card{padding:12px 14px;overflow-x:auto}.card h2{font-size:14px;margin:0 0 8px}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}th,td{padding:5px 8px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}
+th{color:var(--mute);font-weight:500}th:first-child,td:first-child,td.l,th.l{text-align:left}
+svg{width:100%;height:150px;display:block}.legend{color:var(--mute);font-size:12px;margin-top:4px}.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin:0 4px 0 10px}
+#note{color:var(--bad)}.empty{color:var(--mute);padding:8px 0}
+</style></head><body>
+<header><h1>Model calls</h1><span id="scope"></span>
+<label><span>Window </span><select id="win"><option value="5">5 minutes</option><option value="15">15 minutes</option><option value="60">60 minutes</option></select></label>
+<span id="stamp"></span><span id="note"></span><a href="/">Agent dashboard</a></header>
+<main>
+<section class="tiles" id="tiles"></section>
+<section class="card"><h2>Tokens per minute</h2><svg id="chart" viewBox="0 0 600 150" preserveAspectRatio="none" role="img" aria-label="Input and output tokens per minute"></svg>
+<div class="legend"><i style="background:var(--in)"></i>Input<i style="background:var(--out)"></i>Output &nbsp; oldest on the left, the latest minute on the right</div></section>
+<section class="card"><h2>By model</h2><div id="models"></div></section>
+<section class="card"><h2>By agent (most tokens first)</h2><div id="agents"></div></section>
+<section class="card"><h2>Slowest calls</h2><div id="slow"></div></section>
+</main>
+<script>
+const $=id=>document.getElementById(id),n=v=>v==null?'—':Number(v).toLocaleString('en-US'),ms=v=>v==null?'—':(v>=1000?(v/1000).toFixed(2)+' s':Math.round(v)+' ms');
+function el(tag,text,cls){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e}
+function table(host,heads,rows){host.replaceChildren();if(!rows.length){host.append(el('div','No model calls recorded in this window','empty'));return}
+ const t=el('table'),h=el('tr');heads.forEach((x,i)=>h.append(el('th',x[0],x[1]?'l':'')));t.append(h);
+ rows.forEach(r=>{const tr=el('tr');r.forEach((c,i)=>tr.append(el('td',c,heads[i][1]?'l':'')));t.append(tr)});host.append(t)}
+function tile(label,value,sub,bad){const d=el('div',null,'tile'+(bad?' bad':''));d.append(el('small',label),el('b',value));if(sub)d.append(el('small',sub));return d}
+function draw(series){const svg=$('chart'),NS='http://www.w3.org/2000/svg';svg.replaceChildren();const s=[...series].reverse(),max=Math.max(1,...s.map(x=>x.prompt_tokens+x.completion_tokens)),w=600/s.length;
+ s.forEach((x,i)=>{let y=150;[['prompt_tokens','var(--in)'],['completion_tokens','var(--out)']].forEach(([k,c])=>{const h=x[k]/max*140;if(h<=0)return;y-=h;const r=document.createElementNS(NS,'rect');
+  r.setAttribute('x',i*w+w*.12);r.setAttribute('y',y);r.setAttribute('width',w*.76);r.setAttribute('height',h);r.setAttribute('fill',c);
+  const t=document.createElementNS(NS,'title');t.textContent=x.minutes_ago+' min ago: '+n(x[k])+' tokens, '+x.calls+' calls';r.append(t);svg.append(r)})})}
+function row(b){return [n(b.calls),n(b.failed),n(b.prompt_tokens),n(b.completion_tokens),n(b.total_tokens),b.cached_share_of_prompt==null?'—':Math.round(b.cached_share_of_prompt*100)+'%',
+ n(b.tokens_per_minute),b.latency?ms(b.latency.median_ms):'—',b.latency?ms(b.latency.p95_ms):'—',b.first_byte?ms(b.first_byte.median_ms):'—',b.output_tokens_per_second_median==null?'—':b.output_tokens_per_second_median]}
+const HEAD=[['Calls'],['Failed'],['Tokens in'],['Tokens out'],['Total'],['Cached'],['Tokens/min'],['Median time'],['P95 time'],['First byte'],['Tokens out/s']];
+async function load(){try{const r=await fetch('/llm.json?minutes='+$('win').value,{cache:'no-store'});if(!r.ok)throw new Error(r.status);const d=await r.json(),t=d.totals;
+ $('scope').textContent=d.mode+' · '+(d.admin?'all users':d.scope);$('stamp').textContent='Updated '+new Date().toLocaleTimeString('en-GB');
+ $('note').textContent=d.incomplete?'Too many records: only the latest 20,000 are counted':'';
+ $('tiles').replaceChildren(tile('Calls',n(t.calls)),tile('Failed',n(t.failed),t.calls?(t.failed/t.calls*100).toFixed(1)+'%':'',t.failed>0),tile('Tokens in total',n(t.total_tokens),n(t.tokens_per_minute)+' / minute'),
+  tile('Tokens in',n(t.prompt_tokens),t.cached_share_of_prompt==null?'':'cached '+Math.round(t.cached_share_of_prompt*100)+'%'),tile('Tokens out',n(t.completion_tokens),t.reasoning_tokens?'reasoning '+n(t.reasoning_tokens):''),
+  tile('Median time',t.latency?ms(t.latency.median_ms):'—',t.latency?'P95 '+ms(t.latency.p95_ms):''),tile('Median first byte',t.first_byte?ms(t.first_byte.median_ms):'—'),
+  tile('Output speed',t.output_tokens_per_second_median==null?'—':t.output_tokens_per_second_median+' tokens/s','median'),tile('Calls without token counts',n(t.calls_without_token_counts),'',t.calls_without_token_counts>0));
+ draw(d.per_minute);
+ table($('models'),[['Model',1],['Provider',1],...HEAD],d.by_model.map(m=>[m.model,m.provider,...row(m)]));
+ table($('agents'),[['User',1],['Agent',1],...HEAD],d.by_agent.map(a=>[a.user,a.agent,...row(a)]));
+ table($('slow'),[['User',1],['Agent',1],['Model',1],['Time'],['Tokens'],['Status'],['Run',1],['Pod',1],['Ago']],d.slowest.map(s=>[s.user,s.agent,s.model,ms(s.latency_ms),n(s.total_tokens),s.status,s.run,s.pod,Math.round(s.seconds_ago)+' s']));
+}catch(e){$('note').textContent='Read failed: '+e.message}}
+$('win').onchange=load;load();setInterval(load,5000);
+</script></body></html>

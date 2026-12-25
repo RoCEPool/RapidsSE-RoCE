@@ -1,0 +1,2 @@
+# The bundled driver is small (about 100 KB): keep it in git itself, so that a clone without LFS has it.
+*.jar -filter -diff -merge -text

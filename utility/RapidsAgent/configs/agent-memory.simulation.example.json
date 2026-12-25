@@ -1,0 +1,23 @@
+{
+  "schema_version": "rapids.agent-memory-config/1.0",
+  "execution": {"mode": "simulation"},
+  "metadata": {
+    "provider": "sqlite_simulation",
+    "sqlite_path": "/tmp/rapids-agent-memory/metadata.sqlite3",
+    "schema_path": "../sql/001_agent_memory_schema.sql",
+    "auto_initialize_schema": true
+  },
+  "object_store": {"provider": "ragssd_simulation", "ragssd_config": "ragssd.simulation.example.json",
+                   "reserved_future_providers": ["sefs"]},
+  "vectors": {"dimensions": 1536, "max_memories_per_scan": 10000},
+  "context_pack": {"top_k": 32, "default_token_budget": 8192,
+                   "max_token_budget": 1048576, "max_prompt_bytes": 1048576},
+  "kv": {"max_entry_bytes": 67108864},
+  "delivery": {"provider": "simulation", "external_command": [], "max_retries": 3,
+               "retry_backoff_ms": 25, "queue_capacity": 4096, "high_watermark": 3072},
+  "security": {"instance_quota_bytes": 1073741824,
+               "rmdp": {"enabled": true, "key_env": "RMDP_HMAC_KEY",
+                         "provider_key_env": "RMDP_PROVIDER_HMAC_KEY",
+                         "ticket_ttl_seconds": 3600, "policy_version": "rmdp-policy-v1"}},
+  "evidence": {"root": "/tmp/rapids-agent-memory/evidence"}
+}

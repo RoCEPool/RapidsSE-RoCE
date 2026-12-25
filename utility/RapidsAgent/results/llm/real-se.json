@@ -1,0 +1,59 @@
+{
+ "overhead": {
+  "direct_ms_median": 0.607,
+  "through_gateway_ms_median": 0.712,
+  "added_ms": 0.105
+ },
+ "calls": 200,
+ "seconds": 1.37,
+ "usage_query_ms": 425.7,
+ "statements": 6,
+ "checks": [
+  {
+   "check": "node reads the spool directory",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "check": "every call got its answer through the gateway",
+   "ok": true,
+   "detail": "200 calls in 1.37 s"
+  },
+  {
+   "check": "every call was recorded",
+   "ok": true,
+   "detail": "{'calls': 200, 'recorded': 200, 'not_recorded': 0, 'statements': 5}"
+  },
+  {
+   "check": "token totals read back from RapidsSE are exact",
+   "ok": true,
+   "detail": "{'calls': 200, 'failed': 0, 'prompt_tokens': 17000, 'completion_tokens': 4000, 'total_tokens': 21000, 'cached_tokens': 14000, 'reasoning_tokens': 700, 'calls_without_token_counts': 0}"
+  },
+  {
+   "check": "per model and per agent",
+   "ok": true,
+   "detail": "[('qwen-plus-2026', 100), ('deepseek-flash', 100)]"
+  },
+  {
+   "check": "latency and time to first byte are present",
+   "ok": true,
+   "detail": "{'median_ms': 34.55, 'p95_ms': 66.8, 'max_ms': 70.8}"
+  },
+  {
+   "check": "another user sees none of it",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "check": "run views are unchanged by model calls",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "check": "the gateway adds little to a call",
+   "ok": true,
+   "detail": "{'direct_ms_median': 0.607, 'through_gateway_ms_median': 0.712, 'added_ms': 0.105}"
+  }
+ ],
+ "passed": true
+}

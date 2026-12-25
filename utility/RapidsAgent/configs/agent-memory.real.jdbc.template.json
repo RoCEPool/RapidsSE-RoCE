@@ -1,0 +1,37 @@
+{
+  "schema_version": "rapids.agent-memory-config/1.0",
+  "execution": {"mode": "real"},
+  "metadata": {
+    "provider": "jdbc",
+    "schema_path": "../sql/001_agent_memory_schema.sql",
+    "auto_initialize_schema": true,
+    "jdbc": {
+      "url": "jdbc:se://SE_HOST:9123",
+      "driver_jar": "../vendor/se/rapidsse-jdbc-2.0.1.jar",
+      "driver_class": "io.rocepool.rapidsse.jdbc.Driver",
+      "user_env": "RAPIDS_JDBC_USER",
+      "password_env": "RAPIDS_JDBC_PASSWORD",
+      "java_command": "java",
+      "bridge_classpath": "../java/build/classes"
+    }
+  },
+  "object_store": {"provider": "ragssd", "ragssd_config": "ragssd.real.template.json",
+                   "reserved_future_providers": ["sefs"]},
+  "vectors": {"dimensions": 1536, "max_memories_per_scan": 10000},
+  "context_pack": {"top_k": 32, "default_token_budget": 8192,
+                   "max_token_budget": 1048576, "max_prompt_bytes": 1048576},
+  "kv": {"max_entry_bytes": 67108864},
+  "delivery": {
+    "provider": "external_gpu_evidence",
+    "external_command": ["/opt/rapids-agent-memory/bin/site-gpu-consumer", "--request", "{request}"],
+    "max_retries": 3,
+    "retry_backoff_ms": 25,
+    "queue_capacity": 4096,
+    "high_watermark": 3072
+  },
+  "security": {"instance_quota_bytes": 1073741824,
+               "rmdp": {"enabled": true, "key_env": "RMDP_HMAC_KEY",
+                         "provider_key_env": "RMDP_PROVIDER_HMAC_KEY",
+                         "ticket_ttl_seconds": 3600, "policy_version": "rmdp-policy-v1"}},
+  "evidence": {"root": "/var/lib/rapids-agent-memory/evidence"}
+}

@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rapids-agent-memory-fabric"
+version = "0.9.4"
+description = "Rapids Agent Memory Fabric with optional multi-user workspace integration"
+requires-python = ">=3.10"
+
+[project.scripts]
+amctl = "agent_memory.cli:main"
+ragssdctl = "ragssd.cli:main"
+ramf-workspacectl = "workspace_integration.cli:main"
+ramf-runtime-gateway = "agent_memory.workspace_gateway:main"

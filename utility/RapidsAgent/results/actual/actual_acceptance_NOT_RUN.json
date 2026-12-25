@@ -1,0 +1,27 @@
+{
+  "schema_version": "rapids.agent-memory-actual-acceptance/2.0",
+  "version": "0.7.1",
+  "status": "NOT_RUN",
+  "execution_mode": "real",
+  "real_metadata_database_connected": false,
+  "real_ssd_array_connected": false,
+  "real_jdbc_database_connection_executed": false,
+  "ragssd_core_real_io_executed_this_release": false,
+  "rapids_vectordb_enabled": false,
+  "ready_for_real_acceptance": false,
+  "required": [
+    "reachable JDBC metadata database endpoint and credentials",
+    "the metadata database persistence/restart/failover evidence",
+    "mounted NVMe SSD array",
+    "real SQL/vector/ObjectFS/KV four-layer 100-user isolation test",
+    "real Context Pack latency and Deadline queue measurements",
+    "real SSD read, DRAM buffer, HBM allocation and GPU UUID evidence",
+    "real output token, wall-clock and vLLM counter evidence",
+    "real GPU consumer receipt with provider_attestation=REAL_SSD_DRAM_HBM_GPU",
+    "independent RMDP_HMAC_KEY and RMDP_PROVIDER_HMAC_KEY from a secret manager or secure one-click generation",
+    "TLS/mTLS transport and provider_attestation_signature validation",
+    "RMDP final state E2E_CLOSED with all eight signed stages"
+  ],
+  "actual_case_results": [],
+  "note": "RMDP logic, installer boundaries and platform behavior were executed in simulation; no database, real SSD/HBM/GPU, mTLS or real provider-signature E2E was attempted. Simulation results must not populate actual PASS cells."
+}

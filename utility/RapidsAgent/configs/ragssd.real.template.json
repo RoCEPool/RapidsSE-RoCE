@@ -1,0 +1,14 @@
+{
+  "schema_version": "ragssd.config/1.0",
+  "execution": {"mode": "real"},
+  "metadata": {"root": "/mnt/nvme0/.agent-memory/metadata", "shards": 256,
+               "connection_cache": 64, "sqlite_sync": "FULL"},
+  "array": {"volumes": [
+      {"id": "ssd0", "path": "/mnt/nvme0/.agent-memory/data", "enabled": true, "weight": 100},
+      {"id": "ssd1", "path": "/mnt/nvme1/.agent-memory/data", "enabled": true, "weight": 100}],
+    "replicas": 2, "pack_size_bytes": 1073741824, "alignment_bytes": 4096,
+    "stripe_threshold_bytes": 8388608, "stripe_size_bytes": 1048576, "fsync_data": true},
+  "prefetch": {"io_workers": 16},
+  "gpu": {"provider": "host_only", "external_command": [], "require_consume_ack": true},
+  "evidence": {"root": "/var/lib/rapids-agent-memory/ragssd-evidence"}
+}

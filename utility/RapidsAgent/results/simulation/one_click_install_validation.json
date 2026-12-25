@@ -1,0 +1,76 @@
+{
+  "schema_version": "rapids.agent-memory-one-click-install/1.0",
+  "version": "0.7.1",
+  "status": "INSTALLED",
+  "plan": {
+    "mode": "simulation",
+    "ssds": [
+      "/tmp/one-click-release-f2xnbs3s/ssd0",
+      "/tmp/one-click-release-f2xnbs3s/ssd1"
+    ],
+    "replicas": 2,
+    "jdbc_url": null,
+    "jdbc_driver_jar": "/home/claude/util/utility/RapidsAgent/vendor/se/rapidsse-jdbc-2.0.1.jar",
+    "jdbc_driver_class": "io.rocepool.rapidsse.jdbc.Driver",
+    "delivery_command": [],
+    "prefix": "/opt/rapids-agent-memory",
+    "config": "/etc/rapids-agent-memory/config.json",
+    "install_root": "/tmp/one-click-release-f2xnbs3s/host",
+    "persist_runtime_env": true,
+    "blockers": [],
+    "warnings": []
+  },
+  "scan": {
+    "profile": null,
+    "storage_candidates": [
+      {
+        "path": "/tmp/one-click-release-f2xnbs3s/ssd0",
+        "source": "SIMULATION",
+        "fstype": "simulation",
+        "score": 0,
+        "origin": "generated"
+      },
+      {
+        "path": "/tmp/one-click-release-f2xnbs3s/ssd1",
+        "source": "SIMULATION",
+        "fstype": "simulation",
+        "score": 0,
+        "origin": "generated"
+      }
+    ]
+  },
+  "human_selection_count": 0,
+  "human_selection_limit": 3,
+  "rmdp_keys": {
+    "generated_names": [],
+    "values_reported": false
+  },
+  "security": {
+    "raw_devices_modified": false,
+    "formatted": false,
+    "mounted": false,
+    "silent_real_to_simulation_fallback": false,
+    "secrets_in_config_or_report": false
+  },
+  "acceptance_boundary": {
+    "simulation_never_populates_actual_pages": true,
+    "real_requires_jdbc_ragssd_and_external_gpu_provider": true
+  },
+  "installer_result": {
+    "status": "SIMULATION_ONLY_INSTALLED",
+    "config": "/tmp/one-click-release-f2xnbs3s/host/etc/rapids-agent-memory/config.json",
+    "verification": {
+      "status": "SIMULATION_ONLY_PASS",
+      "context_id": "1e520e4aa65d4befaeeb7eb884a960a4",
+      "real_acceptance": false
+    },
+    "runtime_env": null,
+    "next": "amctl --tenant TENANT --user USER --agent AGENT create-instance",
+    "safety": {
+      "raw_devices_modified": false,
+      "formatted": false,
+      "existing_data_deleted": false
+    }
+  },
+  "error": null
+}

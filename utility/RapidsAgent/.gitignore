@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+results/simulation/runtime*/
+results/simulation/concurrency-runtime*/
+results/actual/ragssd-real-*/
+results/llm/calls.db*
+java/build/
+sejdbc/build/

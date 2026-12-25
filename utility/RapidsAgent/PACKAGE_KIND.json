@@ -1,0 +1,43 @@
+{
+  "schema_version": "rapids.agent-memory-package/1.0",
+  "package_kind": "PHASE_1_2_FOUNDATION_MVP",
+  "product": "Rapids Agent Memory Fabric",
+  "version": "0.9.4",
+  "sql_integration": "SQL_JDBC",
+  "rapids_vectordb_enabled": false,
+  "vector_storage": "RAGSSD_OBJECTFS",
+  "ragssd_bundled": true,
+  "ragssd_real_mode_acceptance": "NOT_RUN_THIS_RELEASE_RAGSSD_CODE_BUNDLED",
+  "jdbc_driver": "vendor/se/rapidsse-jdbc-2.0.1.jar (io.rocepool.rapidsse.jdbc.Driver)",
+  "test_mode": "REAL_RAPIDSSE_OBSERVER_PATH_PLUS_SIMULATED_PLATFORM",
+  "mandatory_real_runtime_providers": [
+    "jdbc",
+    "ragssd"
+  ],
+  "reserved_future_object_store_providers": [
+    "sefs"
+  ],
+  "real_database_acceptance": false,
+  "gpu_hbm_acceptance": false,
+  "rmdp_secure_e2e_protocol": "SIGNED_TICKET_HASH_CHAIN_REPLAY_PROTECTED",
+  "one_click_install": {
+    "entrypoint": "install.sh",
+    "auto_scan": [
+      "site_profile",
+      "jdbc",
+      "mounted_ssd",
+      "java",
+      "gpu_provider"
+    ],
+    "maximum_character_selections": 3,
+    "silent_real_to_simulation_fallback": false,
+    "raw_device_mutation": false,
+    "runtime_secrets_file_mode": "0600"
+  },
+  "manual_bundle": {
+    "included": false,
+    "reason": "The V0.7/V0.8 manuals and Excel reports exist in Chinese only; this repository holds the English edition of code and guides",
+    "core_public_interface_changed": false,
+    "core_internal_recovery_hardening": true
+  }
+}

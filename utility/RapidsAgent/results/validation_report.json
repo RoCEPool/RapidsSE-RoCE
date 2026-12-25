@@ -1,0 +1,287 @@
+{
+  "schema_version": "rapids.agent-memory-validation/5.1",
+  "version": "0.7.1",
+  "status": "PASS",
+  "checks_passed": 27,
+  "checks_total": 27,
+  "checks": [
+    {
+      "name": "python_compile",
+      "pass": true,
+      "details": ""
+    },
+    {
+      "name": "unit_integration_tests",
+      "pass": true,
+      "details": {
+        "passed": 137,
+        "tail": "ads_the_window_in_one_query (test_se_batch.SeLimits.test_fleet_reads_the_window_in_one_query) ... ok\ntest_identifiers_with_quote_or_backslash_are_refused (test_se_batch.SeLimits.test_identifiers_with_quote_or_backslash_are_refused) ... ok\ntest_spool_options (test_se_batch.SeLimits.test_spool_options) ... ok\ntest_failed (test_se_events.WriterTest.test_failed) ... ok\ntest_writer (test_se_events.WriterTest.test_writer) ... ok\ntest_identity_escape_rejected (test_workspace_integration.WorkspaceIntegrationTests.test_identity_escape_rejected) ... ok\ntest_independent_product_boundary (test_workspace_integration.WorkspaceIntegrationTests.test_independent_product_boundary) ... ok\ntest_kubernetes_policy_is_fail_closed (test_workspace_integration.WorkspaceIntegrationTests.test_kubernetes_policy_is_fail_closed) ... ok\ntest_provision_stop_delete_closure (test_workspace_integration.WorkspaceIntegrationTests.test_provision_stop_delete_closure) ... ok\ntest_runtime_failure_rolls_back_workspace (test_workspace_integration.WorkspaceIntegrationTests.test_runtime_failure_rolls_back_workspace) ... ok\ntest_runtime_gateway_binding_is_durable_and_scope_locked (test_workspace_integration.WorkspaceIntegrationTests.test_runtime_gateway_binding_is_durable_and_scope_locked) ... ok\ntest_unapproved_profile_rejected (test_workspace_integration.WorkspaceIntegrationTests.test_unapproved_profile_rejected) ... ok\n\n----------------------------------------------------------------------\nRan 140 tests in 37.377s\n\nOK\n"
+      }
+    },
+    {
+      "name": "phase1_2_simulation",
+      "pass": true,
+      "details": "{\n  \"status\": \"SIMULATION_ONLY_PASS\",\n  \"report\": \"/home/claude/util/utility/RapidsAgent/results/simulation/simulation_report.json\",\n  \"users\": 100,\n  \"closed_loops\": 100,\n  \"cases\": {\n    \"total\": 72,\n    \"passed\": 72,\n    \"failed\": 0,\n    \"failures\": []\n  },\n  \"cross_user_leaks\": 0\n}\n"
+    },
+    {
+      "name": "100_user_isolation",
+      "pass": true,
+      "details": {
+        "users": 100,
+        "receipts": 100
+      }
+    },
+    {
+      "name": "memory_context_kv_closure_scale",
+      "pass": true,
+      "details": {
+        "memories": 100,
+        "kv": 100,
+        "contexts": 100,
+        "closed_loops": 100
+      }
+    },
+    {
+      "name": "72_case_acceptance",
+      "pass": true,
+      "details": {
+        "total": 72,
+        "passed": 72,
+        "failed": 0,
+        "failures": []
+      }
+    },
+    {
+      "name": "concurrency_boundary_simulation",
+      "pass": true,
+      "details": "{\n  \"status\": \"SIMULATION_ONLY_PASS\",\n  \"report\": \"/home/claude/util/utility/RapidsAgent/results/simulation/concurrency_boundary_report.json\",\n  \"scenario\": {\n    \"online_users\": 100,\n    \"concurrent_users\": 20,\n    \"agents_per_active_user\": 2,\n    \"concurrent_chains\": 40,\n    \"model_id\": \"Qwen3-70B\",\n    \"context_tokens\": [\n      131072,\n      262144,\n      524288,\n      1048576\n    ],\n    \"payload_model\": \"1 UTF-8 byte per logical token; not real model tensor sizing\"\n  },\n  \"cases\": {\n    \"total\": 24,\n    \"passed\": 24,\n    \"failed\": 0,\n    \"failures\": []\n  },\n  \"escape_total\": 0,\n  \"closed_chains\": 40\n}\n"
+    },
+    {
+      "name": "100_online_40_agent_boundary",
+      "pass": true,
+      "details": {
+        "online_users": 100,
+        "concurrent_users": 20,
+        "agents_per_active_user": 2,
+        "concurrent_chains": 40,
+        "model_id": "Qwen3-70B",
+        "context_tokens": [
+          131072,
+          262144,
+          524288,
+          1048576
+        ],
+        "payload_model": "1 UTF-8 byte per logical token; not real model tensor sizing"
+      }
+    },
+    {
+      "name": "24_concurrency_cases",
+      "pass": true,
+      "details": {
+        "total": 24,
+        "passed": 24,
+        "failed": 0,
+        "failures": []
+      }
+    },
+    {
+      "name": "rmdp_secure_e2e_protocol",
+      "pass": true,
+      "details": {
+        "cases": {
+          "total": 18,
+          "passed": 18,
+          "failed": 0
+        },
+        "live_closure": {
+          "execution_mode": "simulation",
+          "acceptance_claim": "SIMULATION_ONLY_NOT_REAL_GPU_EVIDENCE",
+          "closure_id": "0ba679ec4c3e4b0f808582bd27c4d94a",
+          "ticket_hash": "edf7bb2b3ff9e581149d99621463bafa2f1afe5be61506fe1935dd843e34b725",
+          "key_id": "6a0ef7054976ab08",
+          "job_id": "4b3f364de3df478282fa6818a54b2c4c",
+          "status": "CONSUMED",
+          "final_state": "E2E_CLOSED",
+          "closed_loop": true,
+          "stages": [
+            "DB_COMMITTED",
+            "OBJECTS_SEALED",
+            "CONTEXT_READY",
+            "SSD_READ",
+            "DRAM_READY",
+            "HBM_COMMITTED",
+            "GPU_CONSUMED",
+            "E2E_CLOSED"
+          ],
+          "stages_completed": 8,
+          "stages_required": 8,
+          "deadline_met": true
+        }
+      }
+    },
+    {
+      "name": "zero_user_agent_escape",
+      "pass": true,
+      "details": {
+        "sibling_agent": {
+          "memory": 0,
+          "kv": 0,
+          "context": 0,
+          "receipt": 0
+        },
+        "cross_user": {
+          "memory": 0,
+          "kv": 0,
+          "context": 0,
+          "receipt": 0
+        },
+        "total": 0
+      }
+    },
+    {
+      "name": "context_128k_to_1m_boundary",
+      "pass": true,
+      "details": {
+        "131072": 10,
+        "262144": 10,
+        "524288": 10,
+        "1048576": 10
+      }
+    },
+    {
+      "name": "failure_recovery_id_consistency",
+      "pass": true,
+      "details": true
+    },
+    {
+      "name": "no_rapids_vectordb",
+      "pass": true,
+      "details": "RAGSSD_PYTHON_COSINE_SCAN"
+    },
+    {
+      "name": "simulation_actual_separation",
+      "pass": true,
+      "details": {
+        "schema_version": "rapids.agent-memory-actual-acceptance/2.0",
+        "version": "0.7.1",
+        "status": "NOT_RUN",
+        "execution_mode": "real",
+        "real_metadata_database_connected": false,
+        "real_ssd_array_connected": false,
+        "real_jdbc_database_connection_executed": false,
+        "ragssd_core_real_io_executed_this_release": false,
+        "rapids_vectordb_enabled": false,
+        "ready_for_real_acceptance": false,
+        "required": [
+          "reachable JDBC metadata database endpoint and credentials",
+          "the metadata database persistence/restart/failover evidence",
+          "mounted NVMe SSD array",
+          "real SQL/vector/ObjectFS/KV four-layer 100-user isolation test",
+          "real Context Pack latency and Deadline queue measurements",
+          "real SSD read, DRAM buffer, HBM allocation and GPU UUID evidence",
+          "real output token, wall-clock and vLLM counter evidence",
+          "real GPU consumer receipt with provider_attestation=REAL_SSD_DRAM_HBM_GPU",
+          "independent RMDP_HMAC_KEY and RMDP_PROVIDER_HMAC_KEY from a secret manager or secure one-click generation",
+          "TLS/mTLS transport and provider_attestation_signature validation",
+          "RMDP final state E2E_CLOSED with all eight signed stages"
+        ],
+        "actual_case_results": [],
+        "note": "RMDP logic, installer boundaries and platform behavior were executed in simulation; no database, real SSD/HBM/GPU, mTLS or real provider-signature E2E was attempted. Simulation results must not populate actual PASS cells."
+      }
+    },
+    {
+      "name": "real_config_jdbc_fail_closed",
+      "pass": true,
+      "details": "jdbc"
+    },
+    {
+      "name": "dual_provider_runtime_contract",
+      "pass": true,
+      "details": null
+    },
+    {
+      "name": "sefs_reserved_not_usable",
+      "pass": true,
+      "details": null
+    },
+    {
+      "name": "sql_four_level_scope",
+      "pass": true,
+      "details": null
+    },
+    {
+      "name": "sql_kv_queue_receipt_schema",
+      "pass": true,
+      "details": null
+    },
+    {
+      "name": "java_jdbc_prepared_statements",
+      "pass": true,
+      "details": "credentials via environment"
+    },
+    {
+      "name": "installer_no_raw_device_mutation",
+      "pass": true,
+      "details": [
+        "--jdbc-url",
+        "--replicas",
+        "--simulation",
+        "--ssd",
+        "apt-get",
+        "bash",
+        "dnf",
+        "findmnt",
+        "zypper"
+      ]
+    },
+    {
+      "name": "documentation_complete",
+      "pass": true,
+      "details": [
+        "README.md",
+        "docs/ARCHITECTURE.md",
+        "docs/DEPLOYMENT_GUIDE.md",
+        "docs/PYTHON_CONTEXT_PACK_API.md",
+        "docs/PHASE1_2_ACCEPTANCE.md",
+        "docs/TEST_TEMPLATE_GUIDE.md",
+        "docs/GPU_DELIVERY_PROVIDER_PROTOCOL.md",
+        "docs/RMDP_SECURE_E2E_PROTOCOL.md",
+        "docs/RAGSSD_REAL_DEPLOYMENT.md",
+        "docs/MULTI_USER_WORKSPACE_INTEGRATION.md",
+        "START_HERE.md",
+        "FLEET.md",
+        "MODELS.md"
+      ]
+    },
+    {
+      "name": "one_click_autoscan_fail_closed",
+      "pass": true,
+      "details": null
+    },
+    {
+      "name": "one_click_simulation_install",
+      "pass": true,
+      "details": {
+        "status": "INSTALLED",
+        "human_selections": 0
+      }
+    },
+    {
+      "name": "phase_contract_1536_top32",
+      "pass": true,
+      "details": {
+        "dimensions": 1536,
+        "top_k": 32,
+        "delivery": "simulation"
+      }
+    },
+    {
+      "name": "rmdp_fail_closed_config",
+      "pass": true,
+      "details": {
+        "policy": "rmdp-policy-v1",
+        "ticket_ttl_seconds": 3600
+      }
+    }
+  ]
+}

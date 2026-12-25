@@ -1,0 +1,295 @@
+{
+  "schema_version": "rapids.workspace-acceptance/1.0",
+  "execution_mode": "simulation",
+  "users": 20,
+  "agents": 40,
+  "cases": [
+    {
+      "user_id": "user-01",
+      "agent_id": "agent-1",
+      "workspace_id": "ws-197a52c922c3473f",
+      "binding_id": "bind-b64ef60644f6452a",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-01",
+      "agent_id": "agent-2",
+      "workspace_id": "ws-80330b1e95ca4466",
+      "binding_id": "bind-e8303a2fac8b4663",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-02",
+      "agent_id": "agent-1",
+      "workspace_id": "ws-fdace41cc1e24ab6",
+      "binding_id": "bind-7e3f9ec4d9784f39",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-02",
+      "agent_id": "agent-2",
+      "workspace_id": "ws-c4d39090e630483e",
+      "binding_id": "bind-78115ba679544df2",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-03",
+      "agent_id": "agent-1",
+      "workspace_id": "ws-76823aedea224840",
+      "binding_id": "bind-cc80a12baa414b78",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-03",
+      "agent_id": "agent-2",
+      "workspace_id": "ws-d58544066abe419a",
+      "binding_id": "bind-a44c2122f07247ff",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-04",
+      "agent_id": "agent-1",
+      "workspace_id": "ws-6f04cf38e9cc46d6",
+      "binding_id": "bind-73547c6819254879",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-04",
+      "agent_id": "agent-2",
+      "workspace_id": "ws-74cca1162b884c9f",
+      "binding_id": "bind-523b9661390441bc",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-05",
+      "agent_id": "agent-1",
+      "workspace_id": "ws-1296f6ad8c554a80",
+      "binding_id": "bind-df086003466f4f04",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-05",
+      "agent_id": "agent-2",
+      "workspace_id": "ws-2f904d00e00f4eaa",
+      "binding_id": "bind-7db1ad042d0b4739",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-06",
+      "agent_id": "agent-1",
+      "workspace_id": "ws-bd2d721b05d943aa",
+      "binding_id": "bind-5b78194cf83d4262",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-06",
+      "agent_id": "agent-2",
+      "workspace_id": "ws-ad2a3be36e0a4bfa",
+      "binding_id": "bind-0bcb385448ee41ae",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-07",
+      "agent_id": "agent-1",
+      "workspace_id": "ws-6bb41cfbfa4740a6",
+      "binding_id": "bind-908be6021251498e",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-07",
+      "agent_id": "agent-2",
+      "workspace_id": "ws-720ca6eced6d4f97",
+      "binding_id": "bind-7415ea380f814da4",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-08",
+      "agent_id": "agent-1",
+      "workspace_id": "ws-763b18390c804026",
+      "binding_id": "bind-0b859a90ffcb4afa",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-08",
+      "agent_id": "agent-2",
+      "workspace_id": "ws-33cc9daca9554fed",
+      "binding_id": "bind-6b2a15c28dcd468c",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-09",
+      "agent_id": "agent-1",
+      "workspace_id": "ws-de32967edfcd473c",
+      "binding_id": "bind-7c9ce93b7dee4678",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-09",
+      "agent_id": "agent-2",
+      "workspace_id": "ws-4d439600458744b0",
+      "binding_id": "bind-93712aec053746aa",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-10",
+      "agent_id": "agent-1",
+      "workspace_id": "ws-5d05f4f310494e54",
+      "binding_id": "bind-8d08a23303774bf5",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-10",
+      "agent_id": "agent-2",
+      "workspace_id": "ws-11af3bbfcaa540d2",
+      "binding_id": "bind-b31089a5516d481b",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-11",
+      "agent_id": "agent-1",
+      "workspace_id": "ws-7f21812a7d024487",
+      "binding_id": "bind-94d06c1350e949de",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-11",
+      "agent_id": "agent-2",
+      "workspace_id": "ws-53fe83ccf9a04bdb",
+      "binding_id": "bind-f04b466f22ac4013",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-12",
+      "agent_id": "agent-1",
+      "workspace_id": "ws-bdedd6c130ce4f86",
+      "binding_id": "bind-be67f32593e041c7",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-12",
+      "agent_id": "agent-2",
+      "workspace_id": "ws-06543f8167184096",
+      "binding_id": "bind-22dcbccdb9af494d",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-13",
+      "agent_id": "agent-1",
+      "workspace_id": "ws-1699ea5af630417d",
+      "binding_id": "bind-427b59a73e7b4aa5",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-13",
+      "agent_id": "agent-2",
+      "workspace_id": "ws-1ec795a96cc44c15",
+      "binding_id": "bind-02b0fa3d5e9848d1",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-14",
+      "agent_id": "agent-1",
+      "workspace_id": "ws-85b745641e904aca",
+      "binding_id": "bind-ca394d6bb5a1468d",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-14",
+      "agent_id": "agent-2",
+      "workspace_id": "ws-d37a8b44bc2347af",
+      "binding_id": "bind-ee5ca8099f804ad2",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-15",
+      "agent_id": "agent-1",
+      "workspace_id": "ws-300e832a59a9411f",
+      "binding_id": "bind-83bf1eb85a3044c9",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-15",
+      "agent_id": "agent-2",
+      "workspace_id": "ws-41d67c40b49d487a",
+      "binding_id": "bind-df3b6fe6c3fa4b49",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-16",
+      "agent_id": "agent-1",
+      "workspace_id": "ws-727776df6174437e",
+      "binding_id": "bind-4019bff492eb4351",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-16",
+      "agent_id": "agent-2",
+      "workspace_id": "ws-5f014df259004cde",
+      "binding_id": "bind-dd86cfc99f2e4d07",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-17",
+      "agent_id": "agent-1",
+      "workspace_id": "ws-d790d1a592b34f0f",
+      "binding_id": "bind-654fb11d966c4c33",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-17",
+      "agent_id": "agent-2",
+      "workspace_id": "ws-6751c249f4644bee",
+      "binding_id": "bind-bad55a527d6c405f",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-18",
+      "agent_id": "agent-1",
+      "workspace_id": "ws-bc5f41d3e1d34b3f",
+      "binding_id": "bind-f63f37b6e6e248d5",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-18",
+      "agent_id": "agent-2",
+      "workspace_id": "ws-64ffb217c20a4fef",
+      "binding_id": "bind-2fca5fcf1be7447c",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-19",
+      "agent_id": "agent-1",
+      "workspace_id": "ws-d8eb5328f71b40a7",
+      "binding_id": "bind-9e618ce5b65e434a",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-19",
+      "agent_id": "agent-2",
+      "workspace_id": "ws-be726c0f0b2a44e3",
+      "binding_id": "bind-f492513a6f7445e2",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-20",
+      "agent_id": "agent-1",
+      "workspace_id": "ws-539ab7153e3f4ebf",
+      "binding_id": "bind-84bb3c9d2af347f8",
+      "status": "RUNNING"
+    },
+    {
+      "user_id": "user-20",
+      "agent_id": "agent-2",
+      "workspace_id": "ws-fba0e5e347844b3f",
+      "binding_id": "bind-8752249652f84a43",
+      "status": "RUNNING"
+    }
+  ],
+  "status": "SIMULATION_PASS",
+  "wall_clock_ns": 2627571,
+  "limitations": [
+    "Coder API not contacted",
+    "Kubernetes objects rendered but not applied",
+    "Core/GPU real acceptance remains separate"
+  ]
+}

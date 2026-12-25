@@ -1,0 +1,80 @@
+{
+  "agents": 250,
+  "users": 50,
+  "burst": {
+    "events": 500,
+    "tasks_done_seconds": 0.157,
+    "all_written_seconds": 0.329,
+    "events_per_second": 1521,
+    "task_overhead_ms_median": 0.093,
+    "task_overhead_ms_max": 27.432,
+    "statements": 1
+  },
+  "read": {
+    "admin_seconds": 0.564,
+    "admin_queries": 1,
+    "user_seconds_median": 0.438,
+    "user_seconds_max": 0.592
+  },
+  "sustained": {
+    "seconds": 21.0,
+    "runs": 18719,
+    "events": 37438,
+    "events_per_second": 1785,
+    "statements": 76,
+    "largest_batch": 500,
+    "dashboard_polls": 5,
+    "dashboard_seconds_median": 0.71,
+    "dashboard_seconds_max": 8.32,
+    "dashboard_events_last": 26792,
+    "dashboard_partial": false,
+    "rows_in_table": 37938
+  },
+  "checks": [
+    {
+      "check": "node reads the spool directory",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "JDBC session uses the batched writer",
+      "ok": true,
+      "detail": "200 ms"
+    },
+    {
+      "check": "burst: 500 events written",
+      "ok": true,
+      "detail": "{'events': 500, 'tasks_done_seconds': 0.157, 'all_written_seconds': 0.329, 'events_per_second': 1521, 'task_overhead_ms_median': 0.093, 'task_overhead_ms_max': 27.432, 'statements': 1}"
+    },
+    {
+      "check": "admin view sees every agent",
+      "ok": true,
+      "detail": "500 events, 1 query, 0.56 s"
+    },
+    {
+      "check": "each of the 50 users sees only its own 5 agents",
+      "ok": true,
+      "detail": "median 0.44 s, max 0.59 s per user view"
+    },
+    {
+      "check": "another tenant sees nothing",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "quote and backslash identifiers are refused",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "check": "sustained: every event is in the table",
+      "ok": true,
+      "detail": "{'seconds': 21.0, 'runs': 18719, 'events': 37438, 'events_per_second': 1785, 'statements': 76, 'largest_batch': 500, 'dashboard_polls': 5, 'dashboard_seconds_median': 0.71, 'dashboard_seconds_max': 8.32, 'dashboard_events_last': 26792, 'dashboard_partial': False, 'rows_in_table': 37938}"
+    },
+    {
+      "check": "node still answers",
+      "ok": true,
+      "detail": ""
+    }
+  ]
+}

@@ -1,0 +1,247 @@
+{
+ "rows": 60,
+ "loaded": 60,
+ "read_back_identical": true,
+ "total_tokens": 4337,
+ "usage_from_rapidsse": {
+  "window_minutes": 4,
+  "scope": "all users",
+  "incomplete": false,
+  "totals": {
+   "calls": 60,
+   "failed": 2,
+   "prompt_tokens": 1909,
+   "completion_tokens": 2428,
+   "total_tokens": 4337,
+   "cached_tokens": 1547,
+   "reasoning_tokens": 0,
+   "calls_without_token_counts": 0,
+   "latency": {
+    "median_ms": 5712.85,
+    "p95_ms": 8749.6,
+    "max_ms": 10098.8
+   },
+   "first_byte": {
+    "median_ms": 4376.5,
+    "p95_ms": 8243.9,
+    "max_ms": 10098.6
+   },
+   "output_tokens_per_second_median": 15.5,
+   "tokens_per_minute": 1084.2,
+   "cached_share_of_prompt": 0.81
+  },
+  "by_model": [
+   {
+    "provider": "local",
+    "model": "qwen3-0.6b",
+    "calls": 60,
+    "failed": 2,
+    "prompt_tokens": 1909,
+    "completion_tokens": 2428,
+    "total_tokens": 4337,
+    "cached_tokens": 1547,
+    "reasoning_tokens": 0,
+    "calls_without_token_counts": 0,
+    "latency": {
+     "median_ms": 5712.85,
+     "p95_ms": 8749.6,
+     "max_ms": 10098.8
+    },
+    "first_byte": {
+     "median_ms": 4376.5,
+     "p95_ms": 8243.9,
+     "max_ms": 10098.6
+    },
+    "output_tokens_per_second_median": 15.5,
+    "tokens_per_minute": 1084.2,
+    "cached_share_of_prompt": 0.81
+   }
+  ],
+  "by_agent": [
+   {
+    "user": "U01",
+    "agent": "Plan",
+    "calls": 12,
+    "failed": 0,
+    "prompt_tokens": 394,
+    "completion_tokens": 497,
+    "total_tokens": 891,
+    "cached_tokens": 305,
+    "reasoning_tokens": 0,
+    "calls_without_token_counts": 0,
+    "latency": {
+     "median_ms": 5376.85,
+     "p95_ms": 9018.6,
+     "max_ms": 9018.6
+    },
+    "first_byte": {
+     "median_ms": 4723.0,
+     "p95_ms": 5960.5,
+     "max_ms": 5960.5
+    },
+    "output_tokens_per_second_median": 15.9,
+    "tokens_per_minute": 222.8,
+    "cached_share_of_prompt": 0.774
+   },
+   {
+    "user": "U01",
+    "agent": "Code",
+    "calls": 12,
+    "failed": 0,
+    "prompt_tokens": 394,
+    "completion_tokens": 493,
+    "total_tokens": 887,
+    "cached_tokens": 371,
+    "reasoning_tokens": 0,
+    "calls_without_token_counts": 0,
+    "latency": {
+     "median_ms": 5927.55,
+     "p95_ms": 8403.2,
+     "max_ms": 8403.2
+    },
+    "first_byte": {
+     "median_ms": 4188.6,
+     "p95_ms": 8243.9,
+     "max_ms": 8243.9
+    },
+    "output_tokens_per_second_median": 13.9,
+    "tokens_per_minute": 221.8,
+    "cached_share_of_prompt": 0.942
+   },
+   {
+    "user": "U01",
+    "agent": "Search",
+    "calls": 12,
+    "failed": 0,
+    "prompt_tokens": 394,
+    "completion_tokens": 491,
+    "total_tokens": 885,
+    "cached_tokens": 252,
+    "reasoning_tokens": 0,
+    "calls_without_token_counts": 0,
+    "latency": {
+     "median_ms": 5729.4,
+     "p95_ms": 8074.2,
+     "max_ms": 8074.2
+    },
+    "first_byte": {
+     "median_ms": 4163.55,
+     "p95_ms": 7787.2,
+     "max_ms": 7787.2
+    },
+    "output_tokens_per_second_median": 15.7,
+    "tokens_per_minute": 221.2,
+    "cached_share_of_prompt": 0.64
+   },
+   {
+    "user": "U01",
+    "agent": "Review",
+    "calls": 12,
+    "failed": 1,
+    "prompt_tokens": 359,
+    "completion_tokens": 508,
+    "total_tokens": 867,
+    "cached_tokens": 295,
+    "reasoning_tokens": 0,
+    "calls_without_token_counts": 0,
+    "latency": {
+     "median_ms": 6013.75,
+     "p95_ms": 10098.8,
+     "max_ms": 10098.8
+    },
+    "first_byte": {
+     "median_ms": 4156.6,
+     "p95_ms": 10098.6,
+     "max_ms": 10098.6
+    },
+    "output_tokens_per_second_median": 15.4,
+    "tokens_per_minute": 216.8,
+    "cached_share_of_prompt": 0.822
+   },
+   {
+    "user": "U01",
+    "agent": "Test",
+    "calls": 12,
+    "failed": 1,
+    "prompt_tokens": 368,
+    "completion_tokens": 439,
+    "total_tokens": 807,
+    "cached_tokens": 324,
+    "reasoning_tokens": 0,
+    "calls_without_token_counts": 0,
+    "latency": {
+     "median_ms": 5320.85,
+     "p95_ms": 8638.6,
+     "max_ms": 8638.6
+    },
+    "first_byte": {
+     "median_ms": 4770.65,
+     "p95_ms": 8638.4,
+     "max_ms": 8638.4
+    },
+    "output_tokens_per_second_median": 10.1,
+    "tokens_per_minute": 201.8,
+    "cached_share_of_prompt": 0.88
+   }
+  ],
+  "agents_not_listed": 0,
+  "slowest": [
+   {
+    "user": "U01",
+    "agent": "Review",
+    "model": "qwen3-0.6b",
+    "latency_ms": 10098.8,
+    "total_tokens": 83,
+    "status": 200,
+    "run": "Q235337-Review-0",
+    "pod": "qwen-local",
+    "seconds_ago": 134.7
+   },
+   {
+    "user": "U01",
+    "agent": "Plan",
+    "model": "qwen3-0.6b",
+    "latency_ms": 9018.6,
+    "total_tokens": 82,
+    "status": 200,
+    "run": "Q235337-Plan-3",
+    "pod": "qwen-local",
+    "seconds_ago": 118.7
+   },
+   {
+    "user": "U01",
+    "agent": "Plan",
+    "model": "qwen3-0.6b",
+    "latency_ms": 8749.6,
+    "total_tokens": 97,
+    "status": 200,
+    "run": "Q235337-Plan-7",
+    "pod": "qwen-local",
+    "seconds_ago": 97.8
+   },
+   {
+    "user": "U01",
+    "agent": "Test",
+    "model": "qwen3-0.6b",
+    "latency_ms": 8638.6,
+    "total_tokens": 68,
+    "status": 200,
+    "run": "Q235337-Test-4",
+    "pod": "qwen-local",
+    "seconds_ago": 116.8
+   },
+   {
+    "user": "U01",
+    "agent": "Code",
+    "model": "qwen3-0.6b",
+    "latency_ms": 8403.2,
+    "total_tokens": 107,
+    "status": 200,
+    "run": "Q235337-Code-1",
+    "pod": "qwen-local",
+    "seconds_ago": 129.7
+   }
+  ]
+ },
+ "passed": true
+}

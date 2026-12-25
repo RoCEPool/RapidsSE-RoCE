@@ -1,0 +1,30 @@
+{
+  "schema_version": "rapids.module-boundary/1.0",
+  "modules": [
+    {
+      "module_id": "rapids-agent-memory-fabric-core",
+      "independently_installable": true,
+      "required_packages": [
+        "agent_memory",
+        "ragssd"
+      ],
+      "optional_packages": [
+        "workspace_integration"
+      ],
+      "public_contract": "rapids.agent-runtime-gateway/1.0"
+    },
+    {
+      "module_id": "rapids-multi-user-agent-workspace",
+      "independently_installable": true,
+      "required_packages": [
+        "workspace_integration"
+      ],
+      "external_dependencies": [
+        "Coder",
+        "Kubernetes"
+      ],
+      "compatible_runtime_contract": "rapids.agent-runtime-gateway/1.0"
+    }
+  ],
+  "isolation_rule": "No workspace provider implementation is imported by the Core. Integration is activated only by explicit workspace config."
+}

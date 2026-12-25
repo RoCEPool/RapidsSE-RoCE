@@ -1,0 +1,10 @@
+{
+  "status": "PASS",
+  "driver_class": "org.rocepool.se.SeDriver",
+  "driver_version": "0.1",
+  "jdbc_compliant": false,
+  "accepts_url": true,
+  "driver_class_match": true,
+  "property_count": 0,
+  "connection_attempted": false
+}

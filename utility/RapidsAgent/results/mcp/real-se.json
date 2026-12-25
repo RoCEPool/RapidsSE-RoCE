@@ -1,0 +1,47 @@
+{
+ "tool_first_call_ms": 423.3,
+ "mcp_process_seconds": 1.32,
+ "checks": [
+  {
+   "check": "node reads the spool directory",
+   "ok": true,
+   "detail": ""
+  },
+  {
+   "check": "overview counts the runs just written",
+   "ok": true,
+   "detail": "{'window_seconds': 300, 'scope': 'all users', 'users': 50, 'agents': 250, 'agents_with_activity': 15, 'runs': {'running': 0, 'succeeded': 14, 'failed': 1}, 'events': 30, 'events_per_minute': 6.0, 'deadline_missed': 0, 'incomplete': False, 'agents_outside_roster': 0}"
+  },
+  {
+   "check": "the failed run is found with its pod and namespace",
+   "ok": true,
+   "detail": "[{'user': 'U02', 'agent': 'Plan', 'run': 'M-090217-U02-Plan', 'pod': 'u02-plan', 'namespace': 'ns-U02', 'seconds_ago': 0.1, 'events_before_failure': 1}]"
+  },
+  {
+   "check": "an agent's latest events come back newest first",
+   "ok": true,
+   "detail": "[{'event': 'RUN_SUCCEEDED', 'seconds_ago': 0.6, 'run': 'M-090217-U01-Plan', 'pod': 'u01-plan', 'namespace': 'ns-U01', 'memory_space': 'dev'}, {'event': 'RUN_STARTED', 'seconds_ago': 0.6, 'run': 'M-090217-U01-Plan', 'pod': 'u01-plan', 'namespace': 'ns-U01', 'memory_space': 'dev'}]"
+  },
+  {
+   "check": "model bridge: tool results from RapidsSE reach the model",
+   "ok": true,
+   "detail": "[{'tool': 'fleet_overview', 'arguments': '{}', 'ok': True}, {'tool': 'failed_runs', 'arguments': '{\"user\": \"U02\"}', 'ok': True}]"
+  },
+  {
+   "check": "model bridge: a user scope gives the model nothing of another user",
+   "ok": true,
+   "detail": "['This server answers only for user U03']"
+  },
+  {
+   "check": "MCP (2026-07-28, admin): discover, list, call against RapidsSE",
+   "ok": true,
+   "detail": "[{'user': 'U02', 'agent': 'Plan', 'state': 'failed', 'run': 'M-090217-U02-Plan', 'last_event': 'RUN_FAILED', 'seconds_ago': 2.0, 'pod': 'u02-plan', 'namespace': 'ns-U02'}]"
+  },
+  {
+   "check": "MCP (2025-06-18 handshake, one user): sees only that user",
+   "ok": true,
+   "detail": "This server answers only for user U03"
+  }
+ ],
+ "passed": true
+}

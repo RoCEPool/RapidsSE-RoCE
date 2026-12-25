@@ -1,0 +1,42 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rapids Agent · Run view</title>
+<style>
+*{box-sizing:border-box}body{background:#0b1421;color:#e8eff7;font:15px system-ui;margin:4% auto;width:min(1150px,93%)}
+header,nav{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{border-bottom:1px solid #304053;padding-bottom:20px}b{color:#65e1cb}small,p,th{color:#97b0c7}h1{font-size:27px;margin:30px 0 6px}
+#cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(235px,1fr));gap:12px;margin:22px 0 33px}
+article,input,button{background:#142339;color:inherit;border:1px solid #314760;border-radius:10px;padding:12px}
+article{padding:19px;overflow-wrap:anywhere}article strong{font-size:20px;display:block;margin-bottom:10px}
+button{cursor:pointer}section{overflow:auto}table{width:100%;border-collapse:collapse;white-space:nowrap;font:14px monospace}
+td,th{padding:14px 11px;text-align:left;border-bottom:1px solid #213347}.bad{color:#ff958a}.ok{color:#69dfbb}.start{color:#93bdff}
+</style>
+<header><strong><b>◩</b>&nbsp; RAPIDS&nbsp; /&nbsp; AGENT</strong><span id="mode">Connecting</span></header>
+<h1>Agent run view</h1><small id="status"></small><div id="cards"></div>
+<nav><h3>Event timeline</h3><form><input placeholder="Full agent_id" aria-label="Agent ID"><button>Filter</button> <button type="reset">All</button></form></nav>
+<section><table><thead><tr><th>Local time</th><th>Agent</th><th>Event</th><th>Run ID</th><th>Namespace / Pod</th><th>Pod UID</th><th>Memory space</th></tr></thead><tbody></tbody></table></section>
+<script>
+const $=s=>document.querySelector(s);
+let agent='',version=0;
+$('form').onsubmit=e=>{e.preventDefault();agent=$('input').value.trim();version++};
+$('form').onreset=()=>{agent='';version++};
+function add(root,tag,t,c=''){let el=document.createElement(tag);el.textContent=t;el.className=c;root.append(el);return el}
+const color=e=>({RUN_FAILED:'bad',RUN_SUCCEEDED:'ok',RUN_STARTED:'start'})[e]||'';
+async function poll(){
+ let v=version;
+ try{
+ let r=await fetch('/events?agent='+encodeURIComponent(agent));if(!r.ok)throw Error();
+ let {mode,events}=await r.json();if(v!==version)return;
+ $('#mode').textContent=mode;
+ $('#status').textContent='Refreshed every second · latest '+events.length+' events (200 at most) · '+new Date().toLocaleTimeString();
+ $('tbody').replaceChildren();$('#cards').replaceChildren();
+ let seen=new Set();
+ for(let e of events){
+ let tr=add($('tbody'),'tr',''),dt=new Date(e.ms).toLocaleTimeString();
+ for(let x of [dt,e.agent,e.event,e.run||'—',[e.namespace,e.pod].filter(Boolean).join('/')||'—',e.uid||'—',e.space])add(tr,'td',x,x===e.event?color(x):'');
+ if(!seen.has(e.agent)){seen.add(e.agent);let a=add($('#cards'),'article','');add(a,'strong',e.agent);add(a,'span',e.event,color(e.event));add(a,'p',e.pod||'No pod marker');add(a,'small',dt+' · last event')}
+ }
+ }catch{$('#status').textContent='Query failed · the last snapshot is shown below';$('#mode').textContent='Offline'}
+ finally{setTimeout(poll,1000)}
+}
+poll()
+</script></html>

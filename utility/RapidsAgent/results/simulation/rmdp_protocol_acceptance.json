@@ -1,0 +1,119 @@
+{
+  "schema_version": "rapids.rmdp-acceptance/1.0",
+  "version": "0.7.1",
+  "status": "SIMULATION_ONLY_PASS",
+  "protocol_version": "rapids.rmdp/1.0",
+  "test_boundary": {
+    "protocol_logic": "FUNCTIONALLY_EXECUTED",
+    "jdbc": "SQLITE_SIMULATION",
+    "ragssd": "RAGSSD_SIMULATION_PROVIDER",
+    "gpu": "SIMULATION_PROVIDER",
+    "actual_e2e": "NOT_RUN"
+  },
+  "cases": {
+    "total": 18,
+    "passed": 18,
+    "failed": 0
+  },
+  "live_closure": {
+    "execution_mode": "simulation",
+    "acceptance_claim": "SIMULATION_ONLY_NOT_REAL_GPU_EVIDENCE",
+    "closure_id": "0ba679ec4c3e4b0f808582bd27c4d94a",
+    "ticket_hash": "edf7bb2b3ff9e581149d99621463bafa2f1afe5be61506fe1935dd843e34b725",
+    "key_id": "6a0ef7054976ab08",
+    "job_id": "4b3f364de3df478282fa6818a54b2c4c",
+    "status": "CONSUMED",
+    "final_state": "E2E_CLOSED",
+    "closed_loop": true,
+    "stages": [
+      "DB_COMMITTED",
+      "OBJECTS_SEALED",
+      "CONTEXT_READY",
+      "SSD_READ",
+      "DRAM_READY",
+      "HBM_COMMITTED",
+      "GPU_CONSUMED",
+      "E2E_CLOSED"
+    ],
+    "stages_completed": 8,
+    "stages_required": 8,
+    "deadline_met": true
+  },
+  "live_error": null,
+  "before_after_controls": [
+    {
+      "control": "Authorisation ticket",
+      "before_v0_6": "Context/Request/Scope only compared field by field",
+      "before_risk": "Fields can be copied; nothing unforgeable carries the authorisation",
+      "after_v0_7": "HMAC-SHA256 closure ticket bound to scope, context, request, mode, deadline and GPU",
+      "positive": "A valid ticket runs through the whole chain",
+      "negative": "A changed ticket, another user or a replaced context is refused",
+      "result": "PASS"
+    },
+    {
+      "control": "Sealing of object content",
+      "before_v0_6": "ObjectIDs and some checksums verified separately",
+      "before_risk": "No single root digest over prompt, memory, vector and KV",
+      "after_v0_7": "Sealing receipt with context manifest root, pack SHA-256 and ObjectID",
+      "positive": "The pack hash is recomputed on read",
+      "negative": "Any change to pack, manifest or ObjectID is refused",
+      "result": "PASS"
+    },
+    {
+      "control": "Stage order",
+      "before_v0_6": "Order of four timestamps checked",
+      "before_risk": "Cannot prove that the database and object stages belong to the same closure",
+      "after_v0_7": "Ordered 8-stage state machine; a missed performance deadline degrades but does not stop",
+      "positive": "Strictly completes DB→Object→Context→SSD→DRAM→HBM→GPU→Close",
+      "negative": "Out-of-order stages are refused and no partial delivery chain is written",
+      "result": "PASS"
+    },
+    {
+      "control": "Continuity of evidence",
+      "before_v0_6": "A single consumption receipt with matching values",
+      "before_risk": "Stage evidence can be replaced or detached",
+      "after_v0_7": "Every stage signed and chained by previous_receipt_hash; the tail hash can be re-verified",
+      "positive": "8 signed receipts verifiable in sequence",
+      "negative": "A changed previous hash or receipt is refused",
+      "result": "PASS"
+    },
+    {
+      "control": "One-time delivery / replay protection",
+      "before_v0_6": "Delivery jobs could be created repeatedly for one context",
+      "before_risk": "Possible repeated delivery to HBM or repeated consumption",
+      "after_v0_7": "ClosureID + nonce + one-time JobID/GPU binding",
+      "positive": "A single job completes the closure",
+      "negative": "A second reservation, a wrong JobID or a wrong GPU is refused",
+      "result": "PASS"
+    },
+    {
+      "control": "Simulated/real boundary",
+      "before_v0_6": "provider_attestation field matched",
+      "before_risk": "The run mode was declared outside the signed chain",
+      "after_v0_7": "execution.mode written to the ticket and every receipt; separate key domains",
+      "positive": "simulation only produces simulated evidence",
+      "negative": "A SIM run posing as a REAL attestation is refused",
+      "result": "PASS"
+    },
+    {
+      "control": "Crash Recovery",
+      "before_v0_6": "Database jobs requeued",
+      "before_risk": "Possible repeated delivery when the GPU consumed but the database was not updated",
+      "after_v0_7": "Persistent keys and an atomic four-stage commit; write-back resumes from GPU_CONSUMED",
+      "positive": "key_id and chain verification unchanged after a restart",
+      "negative": "A job or scope mismatch during recovery is refused",
+      "result": "PASS"
+    },
+    {
+      "control": "Final E2E closing gate",
+      "before_v0_6": "closed_loop as soon as the consumption receipt fields passed",
+      "before_risk": "No proof that the protocol chain itself is complete",
+      "after_v0_7": "The signed E2E_CLOSED receipt is written only after the database receipt passed",
+      "positive": "Final state E2E_CLOSED, 8/8 stages",
+      "negative": "GPU_CONSUMED alone may not be claimed as the final closure",
+      "result": "PASS"
+    }
+  ],
+  "elapsed_seconds": 4.385977849000028,
+  "test_output_tail": "test_context_substitution_is_rejected (tests.test_rmdp_protocol.RmdpProtocolTests.test_context_substitution_is_rejected) ... ok\ntest_cross_user_chain_verification_is_rejected (tests.test_rmdp_protocol.RmdpProtocolTests.test_cross_user_chain_verification_is_rejected) ... ok\ntest_duplicate_delivery_reservation_is_replay (tests.test_rmdp_protocol.RmdpProtocolTests.test_duplicate_delivery_reservation_is_replay) ... ok\ntest_empty_memory_selection_can_close_when_deadline_degrades (tests.test_rmdp_protocol.RmdpProtocolTests.test_empty_memory_selection_can_close_when_deadline_degrades) ... ok\ntest_enqueue_recovers_only_sealed_pack_metadata_commit_window (tests.test_rmdp_protocol.RmdpProtocolTests.test_enqueue_recovers_only_sealed_pack_metadata_commit_window) ... ok\ntest_expired_unfinished_ticket_is_rejected (tests.test_rmdp_protocol.RmdpProtocolTests.test_expired_unfinished_ticket_is_rejected) ... ok\ntest_gpu_stage_is_not_final_until_database_receipt_closes_e2e (tests.test_rmdp_protocol.RmdpProtocolTests.test_gpu_stage_is_not_final_until_database_receipt_closes_e2e) ... ok\ntest_happy_path_has_all_signed_stages_and_closes (tests.test_rmdp_protocol.RmdpProtocolTests.test_happy_path_has_all_signed_stages_and_closes) ... ok\ntest_invalid_checksum_is_rejected_atomically (tests.test_rmdp_protocol.RmdpProtocolTests.test_invalid_checksum_is_rejected_atomically) ... ok\ntest_nonadvancing_vllm_counter_is_rejected_atomically (tests.test_rmdp_protocol.RmdpProtocolTests.test_nonadvancing_vllm_counter_is_rejected_atomically) ... ok\ntest_out_of_order_stage_is_rejected (tests.test_rmdp_protocol.RmdpProtocolTests.test_out_of_order_stage_is_rejected) ... ok\ntest_real_provider_signature_detects_endpoint_evidence_tamper (tests.test_rmdp_protocol.RmdpProtocolTests.test_real_provider_signature_detects_endpoint_evidence_tamper) ... ok\ntest_receipt_hash_chain_tamper_is_detected (tests.test_rmdp_protocol.RmdpProtocolTests.test_receipt_hash_chain_tamper_is_detected) ... ok\ntest_restart_preserves_key_and_verifies_incomplete_chain (tests.test_rmdp_protocol.RmdpProtocolTests.test_restart_preserves_key_and_verifies_incomplete_chain) ... ok\ntest_signed_ticket_is_bound_to_manifest_and_pack (tests.test_rmdp_protocol.RmdpProtocolTests.test_signed_ticket_is_bound_to_manifest_and_pack) ... ok\ntest_simulation_cannot_present_real_attestation (tests.test_rmdp_protocol.RmdpProtocolTests.test_simulation_cannot_present_real_attestation) ... ok\ntest_target_gpu_is_bound_by_signed_ticket (tests.test_rmdp_protocol.RmdpProtocolTests.test_target_gpu_is_bound_by_signed_ticket) ... ok\ntest_ticket_tamper_is_detected (tests.test_rmdp_protocol.RmdpProtocolTests.test_ticket_tamper_is_detected) ... ok\n\n----------------------------------------------------------------------\nRan 18 tests in 4.026s\n\nOK\n"
+}
