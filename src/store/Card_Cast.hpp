@@ -16,6 +16,7 @@ namespace STORE
     Card_Cast(void);
    ~Card_Cast(void) noexcept(false);
 
+    static bool bAllReplicated(Card_StreamPtn* p_streamPtn);
     static eXK eStageCast(CardIter* pCI,
                           Card_StreamPtn* p_streamPtn,
                           Symbol* p_Y_tblCol_prior,

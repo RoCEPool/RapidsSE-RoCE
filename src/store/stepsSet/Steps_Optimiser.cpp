@@ -104,8 +104,17 @@ namespace {
     std::string sCode = std::to_string((long long) rPlan.iCode);
     std::string s;
     s += "  stage RA" + sL + " on all partitions :\n      scan " + rPlan.sTable + "\n";
+    if (! rPlan.sTableR.empty()) {
+      // the filter is on R: the key of T and its column that R is joined to,
+      // then the join of R, which every partition has all rows of
+      s += "    | project \"type INTEGER ( 19 ) as BL_KEY_" + sL + " " + rPlan.sKeyCol +
+           " , type INTEGER ( 19 ) as BL_FK_" + sL + " " + rPlan.sFkCol + "\"\n";
+      s += "    | combined 0\n    | next\n\n";
+      s += "  stage RJ" + sL + " on all partitions :\n      indexJoin " + rPlan.sTableR + " " + rPlan.sIndexR +
+           " \" BOUND $I1 $2 == \"\n";
+    }
     s += "    | filter \"" + rPlan.sFilter + "\"\n";
-    s += "    | project \"type INTEGER ( 19 ) as BL_KEY_" + sL + " " + rPlan.sKeyCol + "\"\n";
+    s += "    | project \"type INTEGER ( 19 ) as BL_KEY_" + sL + " " + (rPlan.sTableR.empty() ? rPlan.sKeyCol : "$1") + "\"\n";
     s += "    | combined 0\n    | next broadcast\n\n";
     s += "  stage RS" + sL + " on all partitions :\n      filter \" type BOOLEAN $1 " + sCode + " bloomAdd \"\n";
     s += "    | combined 0\n    | next\n\n";
@@ -157,8 +166,11 @@ namespace {
     for (const std::string& x : vsCode) sCode += x;
     // (the weave numbers the stages: S01 to the one before the output stage.
     // Here they become R01 and so on, in the text and in the names of their code.)
+    i8 nFillStages = 0;
+    for (const STORE::BloomPlan& x : *pvPlan)
+      nFillStages += x.nStages();
     s256 sLastStage;
-    sLastStage.vSprint("  stage S%02lld"_Stz, (long long) (5 * pvPlan->size() + 1));
+    sLastStage.vSprint("  stage S%02lld"_Stz, (long long) nFillStages + 1);
     size_t a = sText.find("  stage S01");
     size_t b = sText.find((const char*) sLastStage.azChar());
     static const std::string sHeader = "vFLAT_Header.h\"\n";
@@ -200,14 +212,17 @@ namespace {
       sAfter.vSprint(" after the rows of R%02lld"_Stz, (long long) iStageBefore);
       rsText.insert(e + 1, (const char*) sAfter.azChar());
     };
-    vScanAfter(sMain, h, 5 * (i8) pvPlan->size());
+    vScanAfter(sMain, h, nFillStages);
     for (size_t i = pvPlan->size(); i-- > 1; ) {
+      i8 nBefore = 0;
+      for (size_t j = 0; j < i; j++)
+        nBefore += (*pvPlan)[j].nStages();
       s256 sStage;
-      sStage.vSprint("  stage R%02lld"_Stz, (long long) (5 * i + 1));
+      sStage.vSprint("  stage R%02lld"_Stz, (long long) nBefore + 1);
       size_t pStage = sStages.find((const char*) sStage.azChar());
       if (pStage == std::string::npos)
         vFail("a stage is missing");
-      vScanAfter(sStages, pStage, 5 * (i8) i);
+      vScanAfter(sStages, pStage, nBefore);
     }
     sMain.insert(h, sStages);
     if (AM::JOB::bHasTag(C_OPTIMISER_TRACE))
