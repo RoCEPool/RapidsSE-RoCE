@@ -23,6 +23,7 @@ hashGbyAgg.test
 joinProjectDup.test
 joinIndexPtn.test
 joinBloom.test
+joinBloomChain.test
 repartGbyAgg.test
 sumAvgPrecision.test
 joinKeysHere.test
@@ -36,3 +37,4 @@ nodeHashJoin.test
 notLikeEarly.test
 keyMemo.test
 repartMerge.test
+replicatedJoinNoIndex.test

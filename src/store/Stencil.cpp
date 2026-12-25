@@ -295,6 +295,14 @@ eEC Stencil::eSynthesise(PipelineDef *pPipelineDef) {
 // a filter that lets more than half the rows of T pass is switched off when
 // it is filled (IndexTree.cpp). One integer key; at most eight a statement.
 // Job tag /optimiser_off_join_bloom: none.
+//
+// The filter may also be one table further on: T has none, but a later join of
+// a small replicated table R by a column of T has one on R's columns (TPC-H
+// Q07: supplier, then nation with n_name in ('FRANCE', 'GERMANY'): 14.6 M rows
+// of lineitem went to the join of supplier at SF100 and 1.2 M of them passed
+// that of nation). The stages in front then join R to the rows of T. Looked
+// for when no filter on T itself was found. Job tag
+// /optimiser_off_join_bloom_chain: not.
 thread_local std::map<OpDef*, std::string> Stencil::st_mBloomTest;
 static thread_local i8 st_iStatementMark = 1;      // (vBloomPlans: the mark of the statement's filters)
 
@@ -365,13 +373,15 @@ void Stencil::vBloomPlans(PipelineDef* pPipelineDef)
   // (TPC-H Q21 with /join_bloom_any: lineitem, then orders; Q08: orders, then
   // region). TPC-H Q08 and Q09 at SF100 have one each.
   const size_t nMaxFilters = 1;
+  for (i8 iPass = 0; iPass < (AM::JOB::bHasTag("<optimiser_off_join_bloom_chain>"_Stz) ? 1 : 2); iPass++)
   for (i8 i_Stage = 1; i_Stage < nStages && pvPlan->size() < nMaxFilters; i_Stage++) {   // (L is in an earlier stage)
     StageDef* pStageDef = pPipelineDef->pGet(i_Stage);
-    for (i8 i_Op = 0; i_Op + 1 < pStageDef->nItems() && pvPlan->size() < nMaxFilters; i_Op++) {
+    for (i8 i_Op = 0; i_Op < pStageDef->nItems() && pvPlan->size() < nMaxFilters; i_Op++) {
       OpDef* pJoin = pStageDef->pGet(i_Op);
-      OpDef* pFilter = pStageDef->pGet(i_Op + 1);
-      if (! bOpIs(pJoin, "indexJoin") || ! bOpIs(pFilter, "filter") ||
-          ! pJoin->m_pIndex_indexJoin || ! pJoin->pArgDef_expr() || ! pFilter->pArgDef_expr())
+      OpDef* pFilter = i_Op + 1 < pStageDef->nItems() ? pStageDef->pGet(i_Op + 1) : nullptr;
+      if (! bOpIs(pJoin, "indexJoin") || ! pJoin->m_pIndex_indexJoin || ! pJoin->pArgDef_expr())
+        continue;
+      if (iPass == 0 && (! pFilter || ! bOpIs(pFilter, "filter") || ! pFilter->pArgDef_expr()))
         continue;
       // the join: one key, a column of the arriving rows
       std::string sJoin((const char*) pJoin->pArgDef_expr()->szArgVal()->azChar());
@@ -390,7 +400,49 @@ void Stencil::vBloomPlans(PipelineDef* pPipelineDef)
       if (pIxT->nColumns() != 1)
         continue;
       std::string sKeyT = sColBase(pIxT->pGetColumn(0)->szColNm());
-      // the filter: columns of T only, as $<position in T>
+      // pass 1: the join of R by a column of T, with a filter behind it
+      OpDef* pJoinR = nullptr;
+      std::string sFk;
+      if (iPass == 1) {
+        bool bGo = true;
+        for (i8 j_Stage = i_Stage; j_Stage < nStages && bGo && ! pJoinR; j_Stage++) {
+          StageDef* pS = pPipelineDef->pGet(j_Stage);
+          for (i8 j_Op = j_Stage == i_Stage ? i_Op + 1 : 0; j_Op < pS->nItems() && bGo && ! pJoinR; j_Op++) {
+            OpDef* pO = pS->pGet(j_Op);
+            if (! bOpIs(pO, "indexJoin")) {
+              // (what keeps a row or drops it by itself; no row counts here)
+              bGo = bOpIs(pO, "filter") || bOpIs(pO, "project") || bOpIs(pO, "hash") || bOpIs(pO, "pdsRow") ||
+                    bOpIs(pO, "inflate") || bOpIs(pO, "dynamic");
+              continue;
+            }
+            if (! pO->m_pIndex_indexJoin || ! pO->pArgDef_expr()) {
+              bGo = false;
+              break;
+            }
+            std::string sR((const char*) pO->pArgDef_expr()->szArgVal()->azChar());
+            std::smatch mR;
+            StreamDef* pRArr = pO->m_pStreamDef_arriving;
+            Table* pR = pO->m_pIndex_indexJoin->pTable();
+            i8 iFk = std::regex_match(sR, mR, reJoin) ? atoll(mR[1].str().c_str()) - 1 : -1;
+            if (pRArr && iFk >= 0 && iFk < pRArr->nColumns() && pRArr->pGetColumn(iFk)->eColumnType() == CT_INTEGER &&
+                pR != pT && pR->bIsReplicated() && pO->m_pIndex_indexJoin->pIndexDef()->nColumns() == 1 &&
+                j_Op + 1 < pS->nItems() && bOpIs(pS->pGet(j_Op + 1), "filter") && pS->pGet(j_Op + 1)->pArgDef_expr()) {
+              sFk = sColBase(pRArr->pGetColumn(iFk)->szColNm());
+              // (T brought the column in, no other table)
+              if (iColOf(pTDef, sFk) >= 0 && ! bHasCol(pArr, sFk)) {
+                pJoinR = pO;
+                pFilter = pS->pGet(j_Op + 1);
+                break;
+              }
+            }
+            // (another join of T, or of a table with columns of the same names)
+            bGo = pR != pT;
+          }
+        }
+        if (! pJoinR)
+          continue;
+      }
+      // the filter: columns of T only, as $<position in T>; of R in pass 1
       std::string sFilter((const char*) pFilter->pArgDef_expr()->szArgVal()->azChar());
       StreamDef* pFArr = pFilter->m_pStreamDef_arriving;
       std::string sOut;
@@ -416,9 +468,21 @@ void Stencil::vBloomPlans(PipelineDef* pPipelineDef)
             bOk = false;
             break;
           }
-          std::string sNm = sColBase(pFArr->pGetColumn(iCol)->szColNm());
-          i8 iT = iColOf(pTDef, sNm);
-          if (iT < 0 || bHasCol(pArr, sNm)) {
+          i8 iT = -1;
+          if (pJoinR) {
+            // (by position: the rows of the join are those that arrive with
+            // R's columns behind them. The names do not tell the two nations
+            // of Q07 apart.) In the stages in front two columns arrive.
+            i8 nArr = pJoinR->m_pStreamDef_arriving->nColumns();
+            StreamDef* pRDef = pJoinR->m_pIndex_indexJoin->pTable()->pStreamDef();
+            if (pFArr->nColumns() == nArr + pRDef->nColumns() && iCol >= nArr)
+              iT = iCol - nArr + 2;
+          }
+          else {
+            std::string sNm = sColBase(pFArr->pGetColumn(iCol)->szColNm());
+            iT = bHasCol(pArr, sNm) ? -1 : iColOf(pTDef, sNm);
+          }
+          if (iT < 0) {
             bOk = false;
             break;
           }
@@ -499,6 +563,11 @@ void Stencil::vBloomPlans(PipelineDef* pPipelineDef)
       xPlan.sTable = (const char*) pT->szTableNm()->azChar();
       xPlan.sKeyCol = sKeyT;
       xPlan.sFilter = sOut;
+      if (pJoinR) {
+        xPlan.sFkCol = sFk;
+        xPlan.sTableR = (const char*) pJoinR->m_pIndex_indexJoin->pTable()->szTableNm()->azChar();
+        xPlan.sIndexR = (const char*) pJoinR->m_pIndex_indexJoin->pIndexDef()->szIndexNm()->azChar();
+      }
       xPlan.nRows = nRowsT;
       i8 iLog = 16;
       while (iLog < 33 && ((i8) 1 << iLog) < nRowsT * 8)
@@ -522,8 +591,9 @@ void Stencil::vBloomPlans(PipelineDef* pPipelineDef)
       std::string sColL((const char*) pJoinL->m_pStreamDef_emitted->pGetColumn(iOutL)->szColNm()->azChar());
       st_mBloomTest[pJoinL] = " " + sColL + " " + std::to_string((long long) xPlan.iCode) + " bloomHas";
       if (bTrace)
-        vTrace("join filter %lld: %s.%s where%s, tested by the join of %s on %s (%lld and %lld rows)\n"_Stz,
-               (i8) pvPlan->size(), (Stz*) xPlan.sTable.c_str(), (Stz*) sKeyT.c_str(), (Stz*) sOut.c_str(),
+        vTrace("join filter %lld: %s.%s%s%s where%s, tested by the join of %s on %s (%lld and %lld rows)\n"_Stz,
+               (i8) pvPlan->size(), (Stz*) xPlan.sTable.c_str(), (Stz*) sKeyT.c_str(),
+               (Stz*) (pJoinR ? " joined to " : ""), (Stz*) xPlan.sTableR.c_str(), (Stz*) sOut.c_str(),
                pL->szTableNm(), (Stz*) sKeyL.c_str(), nRowsT, nRowsL);
       pvPlan->push_back(xPlan);
     }
