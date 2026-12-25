@@ -5,9 +5,6 @@ as its high-speed foundation.
 
 
 - **Origin.** This repository starts from the full history of upstream RapidsSE
-  (Copyright (C) 2026 Boray Data), taken from the unmodified mirror
-  [RoCEPool/RapidsSE](https://github.com/RoCEPool/RapidsSE) of
-  https://bitbucket.org/rapidsdataproject/rapidsse/.
 - **License.** Apache License 2.0, unchanged from upstream. See `LICENSE` and
   `COPYRIGHT`. Code under `thirdparty/` keeps its own licenses.
 - **Branches.**
