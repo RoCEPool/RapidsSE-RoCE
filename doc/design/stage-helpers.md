@@ -63,6 +63,14 @@ its operator waits for input more often and goes on in another engine thread,
 and 28 of 485 runs of a `sum_charge` on four partitions were one unit off in
 the last digit before this.
 
+A merge costs about 0.3 us for each group of a helper when the table is large,
+on the partition's thread. With many small groups that is what the helper
+saved, or more: Q18 S01 at SF100 makes 150 million groups of four rows, and
+with helpers the query took 1733 ms instead of 1265. So a helper looks at what
+it has after each buffer: from 16384 groups on, when the keys already repeat
+(three rows for two groups) and its time is below 1 us for each group, the
+stage takes no more help (`StageArrivals::bNoGain`).
+
 ### Which stages
 
 `Stencil::eSynthesise` marks a stage when
@@ -103,10 +111,22 @@ thread in the stage, ms, results identical.
 | Q13 S02 | 103 | 80 |
 | Q19 S02 | 58 | 31 |
 
-Two cores of their own are the best case. On the SF100 machines the 24
-partitions have a physical core each and a helper gets the second hardware
-thread of one, so the gain there is that of hyperthreads and of partitions
-that finish early. Not measured yet.
+Two cores of their own are the best case.
+
+## Measured at SF100
+
+Two r6a.12xlarge, 24 partitions each, best of three, ms, before the rule for
+many small groups:
+
+| query | alone | with helpers |
+|---|---|---|
+| Q01 | 703 | 425 |
+| Q13 | 1079 | 880 |
+| Q19 | 396 | 314 |
+| Q21 | 969 | 828 |
+| Q18 | 1265 | 1733 |
+
+Q18 with the rule has not been measured at SF100 yet.
 
 ## Switch
 

@@ -63,6 +63,9 @@ namespace STORE
     // the rests of its DECIMAL sums (MathMacros.h keeps them by thread; the
     // state may go on in another one)
     char aRest[4096] = {0};
+    // what it has run so far (StageArrivals::vHelp)
+    i8 nRows = 0;
+    i8 nNs = 0;
 
     HelperState(Dynamic_T* aOwner, LogicUnit* pLogicUnit);
    ~HelperState();
@@ -89,6 +92,7 @@ namespace STORE
     std::vector<DataBuffer*> vpTub;         // full buffers for the owner's tub
     std::vector<std::pair<i8, DataBuffer*>> vPot;
     i8 iErrorCode;
+    bool bNoGain = false;                   // the merge of the groups costs what the helpers save
 
     StageArrivals(Dynamic_T* aOwner, LogicUnit* pLogicUnit);
    ~StageArrivals();
