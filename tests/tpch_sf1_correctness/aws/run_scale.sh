@@ -28,6 +28,8 @@
 #               cheapest order of each starting table run, where the cores are while it runs
 #               <ref>::tags:<...>: the comparison with <ref> (both builds, all 22 queries), then
 #               the tags part on the same machines
+#               block:<a>  one load, all 22 queries with switch a off, then on, one block after the
+#               other, for a switch whose effect outlives a statement (aws/block_ab.py)
 #   TAG_EXTRA   with tags:, job tags added to every configuration, comma separated
 #
 # A cluster of two nodes (node 1 is this machine and runs this script, DuckDB and the client):
@@ -216,6 +218,21 @@ if [ -n "${BASE_REF:-}" ] && [ "${BASE_REF#tags:}" != "$BASE_REF" ]; then
   run_tags "${BASE_REF#tags:}" "$WORK/matrix.md"
   echo "DONE rc=$RC" > "$WORK/result"
   status "DONE (tag_ab exit $RC)"
+  exit 0
+fi
+
+# block:<switch>: no second build and no run_all.py; one load of REPO_REF, the 22 queries with
+# /optimiser_off_<switch>, then without it, DuckDB's rows and times (aws/block_ab.py)
+if [ -n "${BASE_REF:-}" ] && [ "${BASE_REF#block:}" != "$BASE_REF" ]; then
+  phase block "one load, the 22 queries with ${BASE_REF#block:} off, then on"
+  TPCH_SCALE=$SF TPCH_SE_PARTITIONS=$PARTS TPCH_SE_THREADS=$THREADS TPCH_SE_SIZE=$SE_SIZE TPCH_SE_LOAD_TIMEOUT=14400 \
+    python3 -u "$REPO_DIR/tests/tpch_sf1_correctness/aws/block_ab.py" --switch "${BASE_REF#block:}" --data-dir "$DATA" \
+      --out "$WORK/ab" --timeout "$QTIMEOUT" --matrix "$WORK/matrix.md" 2>&1 \
+    | while IFS= read -r l; do echo "$l" >> "$WORK/ab.log"; status "$l"; done
+  RC=${PIPESTATUS[0]}
+  done_ "block_ab exit $RC"
+  echo "DONE rc=$RC" > "$WORK/result"
+  status "DONE (block_ab exit $RC)"
   exit 0
 fi
 

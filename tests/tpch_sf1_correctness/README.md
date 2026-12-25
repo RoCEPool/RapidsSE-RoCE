@@ -167,7 +167,9 @@ hash_join_node (the rows of a broadcast to a hash join on a large table are stor
 probed by all its partitions, not stored by each; doc/design/node-hash-join.md), and
 scan_cost (the join order of a cluster counts a table that is scanned against the arriving rows
 as the engine runs it: a row as a row of a head table, an arriving row as stored and not looked up,
-and scanned when the engine would scan; off: 0.3 a row and whichever is less).
+and scanned when the engine would scan; off: 0.3 a row and whichever is less),
+and join_hash_memory (the join hashes a node keeps get an eighth of its memory and a small one is always made;
+off: 2 GB for all of them; those made under the other setting are dropped, see doc/design/join-hash.md).
 
 Between the nodes of a cluster every node opens `SE_DATA_SOCKETS` (environment of the node,
 default one a partition of a node, 0: none) data connections to every other node next to the first connection; see

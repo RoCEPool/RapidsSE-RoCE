@@ -76,6 +76,11 @@ queries. `SE_JOINHASH_TRACE=1` writes a line for every join hash made; the
 comparison of two builds on AWS reports them, and times every query once more
 after all have run.
 
+Job tag `/optimiser_off_join_hash_memory`: the limit as it was. The join hashes
+made under the other setting are dropped when a statement with (or without) the
+tag comes, so the two can be compared one after the other on one load
+(`aws/block_ab.py`).
+
 Job tag `/optimiser_off_join_hash`: as before.
 
 ## Found on the way (not changed here)

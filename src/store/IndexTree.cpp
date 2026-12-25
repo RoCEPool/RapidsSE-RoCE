@@ -2864,6 +2864,7 @@ namespace {
   };
   std::mutex goJoinHashLock;
   std::map<IndexTree*, std::shared_ptr<JoinHash>> goJoinHash;
+  bool gbJoinHashOldLimit = false;       // those in goJoinHash were made with the job tag /optimiser_off_join_hash_memory
   static const size_t C_JOINHASH_BUDGET = (size_t) 2 << 30;
   // The limit of all join hashes of the node together: an eighth of the
   // memory of the machine, at least C_JOINHASH_BUDGET (the column cache takes
@@ -3018,8 +3019,19 @@ extern "C" void vExtern_JoinHashAttach(void* aIndexInfo)
   // SE_JOINHASH_TRACE=1 in the environment of the node: a line for every join hash made (why, how large, kept or not)
   static const bool bTraceEnv = getenv("SE_JOINHASH_TRACE") && atoi(getenv("SE_JOINHASH_TRACE")) > 0;
   const char* szWhy = "first";
+  // Job tag /optimiser_off_join_hash_memory: the limit as it was, 2 GB for all join hashes of the
+  // node and none beyond it, however small. The join hashes outlive a statement, so those made
+  // under the other limit are dropped when a statement with (or without) the tag comes: for
+  // comparing the two one after the other on one load, not for mixing them.
+  const bool bOldLimit = AM::JOB::bHasTag("<optimiser_off_join_hash_memory>"_Stz) || AM::JOB::bHasTag("<optimiser_off_all>"_Stz);
+  const size_t nLimit = bOldLimit ? C_JOINHASH_BUDGET : nJoinHashBudget();
+  std::map<IndexTree*, std::shared_ptr<JoinHash>> oDropped;      // (freed behind the lock)
   {
     std::lock_guard<std::mutex> oGuard(goJoinHashLock);
+    if (gbJoinHashOldLimit != bOldLimit) {
+      oDropped.swap(goJoinHash);
+      gbJoinHashOldLimit = bOldLimit;
+    }
     auto it = goJoinHash.find(pIndexTree);
     if (it != goJoinHash.end()) {
       JoinHash* p = it->second.get();
@@ -3047,7 +3059,7 @@ extern "C" void vExtern_JoinHashAttach(void* aIndexInfo)
           ++it;
         }
     }
-    size_t nBudget = nUsed < nJoinHashBudget() ? nJoinHashBudget() - nUsed : 0;
+    size_t nBudget = nUsed < nLimit ? nLimit - nUsed : 0;
     // A join hash that fits the cache is made whatever the others have taken. The limit is
     // taken by whoever asks first, and an index that asked too late was joined through its
     // tree from then on, however small: at SF100 on 24 partitions a node the join hashes of
@@ -3055,8 +3067,8 @@ extern "C" void vExtern_JoinHashAttach(void* aIndexInfo)
     // (customer, the supplier and nation indexes other than their keys) never got theirs;
     // one made early and made again later (its index was filled meanwhile) lost it, as
     // nation's did between two runs of Q07 (2026-12-24: its join 1.3 s of handlers, then 5.4 s).
-    // Job tag none: SE_JOINHASH_MB sets the limit, SE_JOINHASH_TRACE=1 writes each one made.
-    if (nBudget < C_JOINHASH_SMALL)
+    // SE_JOINHASH_MB sets the limit, SE_JOINHASH_TRACE=1 writes each one made.
+    if (nBudget < C_JOINHASH_SMALL && ! bOldLimit)
       nBudget = C_JOINHASH_SMALL;
     if (pIndexTree->bDeferred()) {
       pHash = pJoinHashBuildScan(pIndexTree, nBudget);
@@ -3071,9 +3083,10 @@ extern "C" void vExtern_JoinHashAttach(void* aIndexInfo)
       vTrace("joinHash made (%s) %s.%s entries %lld: %lld KB, %s; %lld MB were in use of %lld\n"_Stz, (Stz*) szWhy,
              pIndexInfo->m_aTable ? ((TablePtn*) pIndexInfo->m_aTable)->pTable()->szTableNm() : "?"_Stz, pIndexDef->pGetColumn(0)->szColNm(),
              (long long) pIndexTree->nEntriesNow(), (long long) (pHash->nBytes() >> 10), pHash->bUse ? "kept" : "NOT USED",
-             (long long) (nUsed >> 20), (long long) (nJoinHashBudget() >> 20));
+             (long long) (nUsed >> 20), (long long) (nLimit >> 20));
     std::lock_guard<std::mutex> oGuard(goJoinHashLock);
-    goJoinHash[pIndexTree] = pHash;
+    if (gbJoinHashOldLimit == bOldLimit)
+      goJoinHash[pIndexTree] = pHash;
   }
   if (! pHash->bUse)
     return;
