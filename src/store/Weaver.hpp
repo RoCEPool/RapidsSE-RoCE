@@ -30,6 +30,7 @@ namespace STORE
     eCK  m_eStageCardPrev;
     s256 m_sKeyedJoin;
     i8   m_i_KeyedColumn;
+    i8   m_nKeyedTableRows;   // the rows of the joined table in the grid
     bool m_bOpPrinted;
 
     ExtendedText* m_pOptStmt;

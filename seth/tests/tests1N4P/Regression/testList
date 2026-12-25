@@ -32,3 +32,4 @@ broadcastKeyed.test
 uniqueDeclared.test
 singleEnd.test
 havingTwoPass.test
+nodeHashJoin.test
