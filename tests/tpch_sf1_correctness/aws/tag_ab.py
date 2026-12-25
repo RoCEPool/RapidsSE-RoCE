@@ -6,6 +6,7 @@
 The switches are names of job tags /optimiser_off_<name>. Configuration 0 has all of them off
 (as before the changes they guard), configuration k has the first k on. So a comparison of two
 changes in one build costs one build and one load instead of a build and a load per change.
+a.b.c is a group of switches that are turned on together.
 
 Phase 1, every query: one run per configuration with the optimiser trace. It gives the pipeline
 the optimiser made (the plan), the first run's time and the rows.
@@ -35,8 +36,9 @@ except Exception:
 
 def configs(switches):
     out = []
+    # (a.b.c is a group: switches that are turned on together)
     for k in range(len(switches) + 1):
-        tags = ''.join('/optimiser_off_%s\n' % s for s in switches[k:])
+        tags = ''.join('/optimiser_off_%s\n' % x for s in switches[k:] for x in s.split('.'))
         label = 'all off' if k == 0 else '+' + switches[k - 1]
         out.append((label, tags))
     return out
@@ -95,6 +97,8 @@ def stage_cell(v):
             s += '; %.0f-%.0f' % (v[3], v[4])
         if len(v) >= 7:
             s += '; rows till %.0f; end work max %.0f' % (v[5], v[6])
+        if len(v) >= 8:
+            s += '; helped %.0f' % v[7]
     return s
 
 
@@ -141,6 +145,17 @@ def report(r, cfgs):
             timed, ' |' * len(lab), ' | '.join('**%d**' % t for t in tot), pct(tot[0], tot[-1])))
         md += ['', 'Change of each configuration against "all off" on the timed queries: ' +
                ', '.join('%s %s' % (lab[i], pct(tot[0], tot[i])) for i in range(1, len(lab)))]
+    duck = r.get('duckdb_ms') or {}
+    both = [q for q in c.QIDS if q in duck and None not in [x.get('best_ms') for x in (r['queries'].get(q) or {'cfg': [{}]})['cfg']]]
+    if both:
+        md += ['', '### Against DuckDB on one of the machines (best of three), ms', '', '| Query | DuckDB | ' + ' | '.join(lab) + ' | runs |',
+               '|---|---:|' + '---:|' * len(lab) + '---|']
+        for q in both:
+            md.append('| Q%s | %d | %s | %s |' % (q, duck[q], ' | '.join(str(x['best_ms']) for x in r['queries'][q]['cfg']),
+                                                 ' / '.join(str(x.get('runs_ms')) for x in r['queries'][q]['cfg'])))
+        t = [sum(r['queries'][q]['cfg'][i]['best_ms'] for q in both) for i in range(len(lab))]
+        td = sum(duck[q] for q in both)
+        md.append('| **Total** of %d | **%d** | %s | |' % (len(both), td, ' | '.join('**%d** (%.2f)' % (x, x / td) for x in t)))
     md += ['', '### Stages of the timed queries: handler time summed over the partitions (ms), rows', '']
     for q in c.QIDS:
         d = r['queries'].get(q)
@@ -234,9 +249,16 @@ def main():
                 con.execute(insert)
             r['duckdb_load_seconds'] = round(time.time() - t1, 1)
             for q in qids:
-                ref[q] = [['NULL' if v is None else str(v) for v in row] for row in con.execute(rr.query_sql(q)).fetchall()]
+                best = None
+                for _ in range(3):
+                    t2 = time.time()
+                    rows = con.execute(rr.query_sql(q)).fetchall()
+                    ms = int(round((time.time() - t2) * 1000))
+                    best = ms if best is None else min(best, ms)
+                r.setdefault('duckdb_ms', {})[q] = best
+                ref[q] = [['NULL' if v is None else str(v) for v in row] for row in rows]
             con.close()
-            print('DuckDB reference of %d queries, load %.1f s' % (len(ref), r['duckdb_load_seconds']), flush=True)
+            print('DuckDB: %d queries, best of three, total %d ms, load %.1f s' % (len(ref), sum(r['duckdb_ms'].values()), r['duckdb_load_seconds']), flush=True)
         except Exception as e:
             print('no DuckDB reference: %s' % e, flush=True)
     r['rows'] = se.start(a.data_dir, os.path.join(a.out, 'tag_ab_node.log'))

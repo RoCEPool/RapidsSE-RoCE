@@ -59,15 +59,17 @@ def stages_of(lines):
     without rows (the marker at the end of the rows: a hash join probes there)]."""
     st = {}
     for l in lines:
-        m = re.search(r'stageTime (\S+) (\d+) us calls (\d+) rows (\d+)(?: first (\d+) last (\d+))?(?: rowslast (\d+) marks (\d+))?', l)
+        m = re.search(r'stageTime (\S+) (\d+) us calls (\d+) rows (\d+)(?: first (\d+) last (\d+))?(?: rowslast (\d+) marks (\d+))?(?: helpers (\d+) helped (\d+))?', l)
         if not m:
             continue
         us = int(m.group(2))
-        d = st.setdefault(m.group(1), [0.0, 0, 0.0, None, None, None, 0.0])
+        d = st.setdefault(m.group(1), [0.0, 0, 0.0, None, None, None, 0.0, None])
         if m.group(7):
             if int(m.group(7)):
                 d[5] = int(m.group(7)) if d[5] is None else max(d[5], int(m.group(7)))
             d[6] = max(d[6], int(m.group(8)) / 1000.0)
+        if m.group(9):                       # the time of helper threads (not in the first number)
+            d[7] = (d[7] or 0.0) + int(m.group(10)) / 1000.0
         d[0] += us / 1000.0
         d[1] += int(m.group(4))
         d[2] = max(d[2], us / 1000.0)
@@ -82,6 +84,8 @@ def stages_of(lines):
         out[k] = [round(v[0], 1), v[1], round(v[2], 1)] + span
         if t0 is not None and v[5] is not None:      # the last rows came (ms), the longest marker time of a partition (ms)
             out[k] += [round((v[5] - t0) / 1000.0, 1), round(v[6], 1)]
+            if v[7] is not None:
+                out[k].append(round(v[7], 1))
     return out
 
 
