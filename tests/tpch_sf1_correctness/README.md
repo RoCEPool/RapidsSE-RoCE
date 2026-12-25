@@ -164,10 +164,14 @@ and gbyagg_there (no hash cast for a GROUP BY on the partition column of the tab
 defer_free (the table of groups and the stored rows of a hash join are freed by one thread of
 the node behind the query, not by each operator before it ends; doc/design/defer-free.md),
 hash_join_node (the rows of a broadcast to a hash join on a large table are stored once a node and
-probed by all its partitions, not stored by each; doc/design/node-hash-join.md), and
+probed by all its partitions, not stored by each; doc/design/node-hash-join.md),
 scan_cost (the join order of a cluster counts a table that is scanned against the arriving rows
 as the engine runs it: a row as a row of a head table, an arriving row as stored and not looked up,
-and scanned when the engine would scan; off: 0.3 a row and whichever is less).
+and scanned when the engine would scan; off: 0.3 a row and whichever is less),
+having_groups_ptn, repart_before_join and repart_merge (the last merge of the groups in the
+partitions, not by one thread), early_not_like (NOT LIKE is tested where its table is read) and
+key_memo (EXISTS whose condition reads the joined table only is answered once a key), all in
+doc/design/final-merge.md.
 
 Between the nodes of a cluster every node opens `SE_DATA_SOCKETS` (environment of the node,
 default one a partition of a node, 0: none) data connections to every other node next to the first connection; see
@@ -181,7 +185,7 @@ every connected order, and `/jo_pick = <number>` takes the order with that numbe
 
     python3 tests/tpch_sf1_correctness/scripts/run_optimiser_equivalence.py
 
-runs each of the 22 queries normally and with every switch (660 executions) and compares the
+runs each of the 22 queries normally and with every switch (22 times the number of switches) and compares the
 rows with the reference by the rules above. It writes `reports/OPTIMISER_EQUIVALENCE.md`.
 It needs more memory than the correctness test (plans without early projection carry every
 column); on a machine with 8 GB the node is killed for memory part of the way. CI has 16 GB.

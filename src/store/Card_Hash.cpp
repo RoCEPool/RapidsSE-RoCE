@@ -49,7 +49,8 @@ Card_Hash::~Card_Hash(void) noexcept(false)
 /*                                                                            */
 /*----------------------------------------------------------------------------*/
 Card_Hash* Card_Hash::pDerive(Card_Expr* p_expr,
-                              Card_Emit* p_emitted_prev)
+                              Card_Emit* p_emitted_prev,
+                              bool bKeepPlace)
 {
   _static_
   UNUSED(p_emitted_prev);
@@ -66,7 +67,8 @@ Card_Hash* Card_Hash::pDerive(Card_Expr* p_expr,
   p_hshColList->vAppendChild(p_hshCol);
 
   Card_Term* p_card_term = p_expr->pGet_term(0)->pClone();
-  p_card_term->pSymbol()->vDeleteFacet(SF_EXP_COL);
+  if (! bKeepPlace)
+    p_card_term->pSymbol()->vDeleteFacet(SF_EXP_COL);
   p_hshCol->vAppendChild(p_card_term);
 
   if (p_emitted_prev)

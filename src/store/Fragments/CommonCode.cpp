@@ -965,6 +965,71 @@ void vPLIntKeyToHash(Dynamic_T* aDynamicT) {
 }
 
 /*----------------------------------------------------------------------------*/
+/*-- vPLGenIntKeyToHash ---------------------------------------------------------*/
+/*----------------------------------------------------------------------------*/
+// function-vPLGenIntKeyToHash
+void vPLGenIntKeyToHash(Dynamic_T* aDynamicT) {
+
+	i8 iMixVal;
+	i8 iMixLen;
+	i8 iKeySize;
+	byte* aMixVal;
+  i8 CURRENT_DUP_OP;
+
+	struct __STRUCT_FROM___PREV_OP {
+			union Vch_T __COLUMN_FROM__;
+	};
+
+	struct __STRUCT_FROM___PREV_OP* p__STRUCT_FROM___PREV_OP;
+
+	struct __STRUCT_TO___CURRENT_OP {
+			union Vch_T __COLUMN_TO__;
+	};
+
+	struct __STRUCT_TO___CURRENT_OP* p__STRUCT_TO___CURRENT_OP;
+
+	// marker-start
+	  // (an entry with several keys: its key bytes stand behind their number)
+	  iMixVal = *(i8*)((char*)(&((struct Ent_int*)aDynamicT->m_xIndexInfoPL[CURRENT_DUP_OP].m_aEntInt)->m_iIntElm0) + 8 + iKeySize);
+	  iMixLen = sizeof(i8);
+	  aMixVal = (byte*)&iMixVal;
+
+	// marker-end
+}
+
+/*----------------------------------------------------------------------------*/
+/*-- vPLWholeKeyToHash ---------------------------------------------------------*/
+/*----------------------------------------------------------------------------*/
+// function-vPLWholeKeyToHash
+void vPLWholeKeyToHash(Dynamic_T* aDynamicT) {
+
+	i8 iMixVal;
+	i8 iMixLen;
+	i8 iKeySize;
+	byte* aMixVal;
+  i8 CURRENT_DUP_OP;
+
+	struct __STRUCT_FROM___PREV_OP {
+			union Vch_T __COLUMN_FROM__;
+	};
+
+	struct __STRUCT_FROM___PREV_OP* p__STRUCT_FROM___PREV_OP;
+
+	struct __STRUCT_TO___CURRENT_OP {
+			union Vch_T __COLUMN_TO__;
+	};
+
+	struct __STRUCT_TO___CURRENT_OP* p__STRUCT_TO___CURRENT_OP;
+
+	// marker-start
+	  // all the key bytes of the group: the same group has the same bytes in every partition
+	  iMixLen = ((struct Ent_int*)aDynamicT->m_xIndexInfoPL[CURRENT_DUP_OP].m_aEntInt)->m_iIntElm0;
+	  aMixVal = (byte*)(&((struct Ent_int*)aDynamicT->m_xIndexInfoPL[CURRENT_DUP_OP].m_aEntInt)->m_iIntElm0) + 8;
+
+	// marker-end
+}
+
+/*----------------------------------------------------------------------------*/
 /*-- vPLSkipVchKey -----------------------------------------------------------*/
 /*----------------------------------------------------------------------------*/
 // function-vPLSkipVchKey

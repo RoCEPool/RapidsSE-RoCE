@@ -1,0 +1,148 @@
+/*----------------------------------------------------------------------------*/
+/* keyMemo.test -- EXISTS / NOT EXISTS answered once a key                    */
+/*----------------------------------------------------------------------------*/
+
+// A semi or anti join on one integer key whose condition reads the joined table
+// only keeps its answer by key (CombinedSrc::vKeyMemo, IndexTree.cpp KeyMemo; tag
+// /optimiser_off_key_memo: every row looks its key up). Keys the joined table does
+// not have, several rows a key of which none, some or all meet the condition,
+// NULL in the condition, more keys than the first table of answers holds, and a
+// condition on both tables, which is not kept. Expected rows from SQLite.
+
+create table ${testName2}_p (k integer not null, t varchar(25), b varchar(10)) partition by (k);
+success
+create index ${testName2}_p_Ix on ${testName2}_p (k);
+affected: 0
+create table ${testName2}_s (k integer not null, s integer not null, c varchar(30)) partition by (k);
+success
+create index ${testName2}_s_Ix on ${testName2}_s (k);
+affected: 0
+create table ${testName2}_a (k integer not null, x integer, s varchar(30), t varchar(4)) partition by (k);
+success
+create index ${testName2}_a_Ix on ${testName2}_a (k);
+affected: 0
+load ${testName2}_p "../DATA/NotLike/p.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_s "../DATA/NotLike/s.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_a "../DATA/BcKeyed/a.tbl" <field_delimiter> = "|";
+success
+
+select count(*), sum(s.s) from ${testName2}_s s where exists (select * from ${testName2}_p p where p.k = s.k and t like 'MEDIUM%');
+rows: (91, 13992)
+
+/optimiser_off_key_memo
+select count(*), sum(s.s) from ${testName2}_s s where exists (select * from ${testName2}_p p where p.k = s.k and t like 'MEDIUM%');
+rows: (91, 13992)
+
+select count(*), sum(s.s) from ${testName2}_s s where exists (select * from ${testName2}_p p where p.k = s.k and b = 'B1');
+rows: (59, 8520)
+
+/optimiser_off_key_memo
+select count(*), sum(s.s) from ${testName2}_s s where exists (select * from ${testName2}_p p where p.k = s.k and b = 'B1');
+rows: (59, 8520)
+
+select count(*), sum(s.s) from ${testName2}_s s where exists (select * from ${testName2}_p p where p.k = s.k and t = 'SMALL RED' and b <> 'B2');
+rows: (44, 6393)
+
+/optimiser_off_key_memo
+select count(*), sum(s.s) from ${testName2}_s s where exists (select * from ${testName2}_p p where p.k = s.k and t = 'SMALL RED' and b <> 'B2');
+rows: (44, 6393)
+
+select count(*), sum(p.k) from ${testName2}_p p where exists (select * from ${testName2}_s s where s.k = p.k and c like '%box');
+rows: (51, 1524)
+
+/optimiser_off_key_memo
+select count(*), sum(p.k) from ${testName2}_p p where exists (select * from ${testName2}_s s where s.k = p.k and c like '%box');
+rows: (51, 1524)
+
+select count(*), sum(p.k) from ${testName2}_p p where exists (select * from ${testName2}_s s where s.k = p.k and c = 'red box');
+rows: (39, 1095)
+
+/optimiser_off_key_memo
+select count(*), sum(p.k) from ${testName2}_p p where exists (select * from ${testName2}_s s where s.k = p.k and c = 'red box');
+rows: (39, 1095)
+
+select count(*), sum(s.s) from ${testName2}_s s where exists (select * from ${testName2}_p p where p.k = s.k and p.k + 100 < s.s);
+rows: (144, 30892)
+
+/optimiser_off_key_memo
+select count(*), sum(s.s) from ${testName2}_s s where exists (select * from ${testName2}_p p where p.k = s.k and p.k + 100 < s.s);
+rows: (144, 30892)
+
+select count(*), sum(s.s) from ${testName2}_s s where not exists (select * from ${testName2}_p p where p.k = s.k and t like 'MEDIUM%');
+rows: (209, 30858)
+
+/optimiser_off_key_memo
+select count(*), sum(s.s) from ${testName2}_s s where not exists (select * from ${testName2}_p p where p.k = s.k and t like 'MEDIUM%');
+rows: (209, 30858)
+
+select count(*), sum(s.s) from ${testName2}_s s where not exists (select * from ${testName2}_p p where p.k = s.k and b = 'B1');
+rows: (241, 36330)
+
+/optimiser_off_key_memo
+select count(*), sum(s.s) from ${testName2}_s s where not exists (select * from ${testName2}_p p where p.k = s.k and b = 'B1');
+rows: (241, 36330)
+
+select count(*), sum(s.s) from ${testName2}_s s where not exists (select * from ${testName2}_p p where p.k = s.k and t = 'SMALL RED' and b <> 'B2');
+rows: (256, 38457)
+
+/optimiser_off_key_memo
+select count(*), sum(s.s) from ${testName2}_s s where not exists (select * from ${testName2}_p p where p.k = s.k and t = 'SMALL RED' and b <> 'B2');
+rows: (256, 38457)
+
+select count(*), sum(p.k) from ${testName2}_p p where not exists (select * from ${testName2}_s s where s.k = p.k and c like '%box');
+rows: (9, 246)
+
+/optimiser_off_key_memo
+select count(*), sum(p.k) from ${testName2}_p p where not exists (select * from ${testName2}_s s where s.k = p.k and c like '%box');
+rows: (9, 246)
+
+select count(*), sum(p.k) from ${testName2}_p p where not exists (select * from ${testName2}_s s where s.k = p.k and c = 'red box');
+rows: (21, 675)
+
+/optimiser_off_key_memo
+select count(*), sum(p.k) from ${testName2}_p p where not exists (select * from ${testName2}_s s where s.k = p.k and c = 'red box');
+rows: (21, 675)
+
+select count(*), sum(s.s) from ${testName2}_s s where not exists (select * from ${testName2}_p p where p.k = s.k and p.k + 100 < s.s);
+rows: (156, 13958)
+
+/optimiser_off_key_memo
+select count(*), sum(s.s) from ${testName2}_s s where not exists (select * from ${testName2}_p p where p.k = s.k and p.k + 100 < s.s);
+rows: (156, 13958)
+
+select count(*), sum(s.s) from ${testName2}_s s where s.k in (select k from ${testName2}_p p where t like 'MEDIUM%');
+rows: (91, 13992)
+
+/optimiser_off_key_memo
+select count(*), sum(s.s) from ${testName2}_s s where s.k in (select k from ${testName2}_p p where t like 'MEDIUM%');
+rows: (91, 13992)
+
+select count(*), sum(s.s) from ${testName2}_s s where s.k not in (select k from ${testName2}_p p where t like 'MEDIUM%');
+rows: (209, 30858)
+
+/optimiser_off_key_memo
+select count(*), sum(s.s) from ${testName2}_s s where s.k not in (select k from ${testName2}_p p where t like 'MEDIUM%');
+rows: (209, 30858)
+
+select count(*), sum(a.x) from ${testName2}_a a where exists (select * from ${testName2}_a b where b.k = a.k and b.s like '%e%');
+rows: (4546, 173053842)
+
+/optimiser_off_key_memo
+select count(*), sum(a.x) from ${testName2}_a a where exists (select * from ${testName2}_a b where b.k = a.k and b.s like '%e%');
+rows: (4546, 173053842)
+
+select count(*), sum(a.x) from ${testName2}_a a where not exists (select * from ${testName2}_a b where b.k = a.k and b.s like '%e%');
+rows: (1454, 55374294)
+
+/optimiser_off_key_memo
+select count(*), sum(a.x) from ${testName2}_a a where not exists (select * from ${testName2}_a b where b.k = a.k and b.s like '%e%');
+rows: (1454, 55374294)
+
+drop table ${testName2}_p;
+success
+drop table ${testName2}_s;
+success
+drop table ${testName2}_a;
+success

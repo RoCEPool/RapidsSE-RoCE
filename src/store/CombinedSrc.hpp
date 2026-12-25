@@ -32,7 +32,7 @@ namespace STORE {
 
     char m_caCode[C_FLATTEN_SOURCE_V2];
     char *m_azCodeCrs;
-    bool m_bHavingGroupsHere = false;   // this stage's group by is the last one (Stencil.cpp)
+    i8 m_iHavingGroupsHere = 0;   // 1: this stage's group by is the last one; 2: the one of the partitions before it, its groups final (Stencil.cpp)
     i8 m_iHgBefore = -1;    // having over the groups: where its first pass goes
     i8 m_iHgInside = -1;    // and where its test goes
 
@@ -43,6 +43,7 @@ namespace STORE {
     // between two consecutive stages (Stencil::eSynthesise)
     static bool bPruneTub(std::string& rsStageA, const std::string& rsStageB);
     void vJoinHashAttach(OpSketch* pOpSketch, char* azInit);
+    void vKeyMemo(OpSketch* pOpSketch, char* azPosition);
     void vScanOnce(char* azHandler);
     void vJoinPred(void);
     void vAggLocals(void);
@@ -50,7 +51,7 @@ namespace STORE {
     void vGbyPrefetch(void);
     void vNullPasses(OpSketch* pOpSketch, char* azNullCheck);
     static bool bFilterInEos(std::string& rsStageA, const std::string& rsStageB);
-    void vHavingGroupsHere(bool b) { m_bHavingGroupsHere = b; }
+    void vHavingGroupsHere(i8 i) { m_iHavingGroupsHere = i; }
     void *operator new(size_t);
 
     void operator delete(void *);
@@ -84,6 +85,7 @@ namespace STORE {
     void vVecFilter(void);
     void vGbyKeyCache(void);
     void vAppendCodeHavingGroups(void);
+    bool bHavingGroupsFits(void);
     void vInsertText(char* azAt, const char* szText);
     bool bHashJoinEligible(Stencil* pStencil, i8 iOpSketch, eHK eHandler);
     void vAppendText(const char* szText);

@@ -1,0 +1,278 @@
+/*----------------------------------------------------------------------------*/
+/* repartMerge.test -- partial groups merged in the partitions, not at the origin */
+/*----------------------------------------------------------------------------*/
+
+// The groups of a GROUP BY whose stream is not partitioned on its keys are hash
+// cast on one of the keys and merged in the partitions
+// (Card_Deck::bRepartMerge_gbyAgg; /repart_merge_any: for any number of groups,
+// as here; /optimiser_off_repart_merge: on the nodes and at the origin). Keys:
+// one integer, one string, an integer and a string, two strings, with NULL in
+// each; a sort and LIMIT behind the groups; the groups joined again
+// (/optimiser_off_repart_before_join); a HAVING against the largest group
+// (/optimiser_off_having_groups_ptn). Expected rows from SQLite.
+
+create table ${testName2}_a (k integer not null, x integer, s varchar(30), t varchar(4)) partition by (k);
+success
+create index ${testName2}_a_Ix on ${testName2}_a (k);
+affected: 0
+create table ${testName2}_f (id integer not null, g integer not null, w integer) partition by (g);
+success
+create index ${testName2}_f_Ix on ${testName2}_f (id);
+affected: 0
+load ${testName2}_a "../DATA/BcKeyed/a.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_f "../DATA/NodeJoin/f.tbl" <field_delimiter> = "|";
+success
+
+/repart_merge_any
+select s, count(*), sum(k), min(x), max(x) from ${testName2}_a a group by s order by s;
+rows: (NULL, 545, 1636635, 302, 89541)
+      ('a longer name with spaces', 909, 2728728, 59, 89969)
+      ('blue', 909, 2724726, 75, 89985)
+      ('e', 909, 2726727, 22, 89932)
+      ('green', 909, 2722725, 38, 89858)
+      ('red', 910, 2732730, 43, 89911)
+      ('x', 909, 2730729, 6, 89874)
+
+select s, count(*), sum(k), min(x), max(x) from ${testName2}_a a group by s order by s;
+rows: (NULL, 545, 1636635, 302, 89541)
+      ('a longer name with spaces', 909, 2728728, 59, 89969)
+      ('blue', 909, 2724726, 75, 89985)
+      ('e', 909, 2726727, 22, 89932)
+      ('green', 909, 2722725, 38, 89858)
+      ('red', 910, 2732730, 43, 89911)
+      ('x', 909, 2730729, 6, 89874)
+
+/optimiser_off_repart_merge
+select s, count(*), sum(k), min(x), max(x) from ${testName2}_a a group by s order by s;
+rows: (NULL, 545, 1636635, 302, 89541)
+      ('a longer name with spaces', 909, 2728728, 59, 89969)
+      ('blue', 909, 2724726, 75, 89985)
+      ('e', 909, 2726727, 22, 89932)
+      ('green', 909, 2722725, 38, 89858)
+      ('red', 910, 2732730, 43, 89911)
+      ('x', 909, 2730729, 6, 89874)
+
+/repart_merge_any
+select t, s, count(*), count(x), sum(k) from ${testName2}_a a group by t, s order by t, s;
+rows: (NULL, NULL, 41, 39, 123123)
+      (NULL, 'a longer name with spaces', 70, 65, 212212)
+      (NULL, 'blue', 70, 67, 208208)
+      (NULL, 'e', 70, 65, 210210)
+      (NULL, 'green', 70, 67, 206206)
+      (NULL, 'red', 70, 66, 210210)
+      (NULL, 'x', 70, 65, 214214)
+      ('n0', NULL, 101, 95, 303985)
+      ('n0', 'a longer name with spaces', 167, 157, 498530)
+      ('n0', 'blue', 169, 159, 510830)
+      ('n0', 'e', 168, 158, 504810)
+      ('n0', 'green', 168, 158, 504420)
+      ('n0', 'red', 168, 158, 504060)
+      ('n0', 'x', 167, 158, 498295)
+      ('n1', NULL, 101, 96, 302621)
+      ('n1', 'a longer name with spaces', 169, 159, 504184)
+      ('n1', 'blue', 167, 158, 504472)
+      ('n1', 'e', 168, 158, 504198)
+      ('n1', 'green', 167, 157, 498707)
+      ('n1', 'red', 168, 158, 504948)
+      ('n1', 'x', 168, 158, 504588)
+      ('n2', NULL, 101, 95, 301532)
+      ('n2', 'a longer name with spaces', 166, 157, 498922)
+      ('n2', 'blue', 169, 158, 504308)
+      ('n2', 'e', 168, 158, 504756)
+      ('n2', 'green', 168, 159, 504036)
+      ('n2', 'red', 168, 158, 504336)
+      ('n2', 'x', 168, 158, 504636)
+      ('n3', NULL, 100, 94, 300300)
+      ('n3', 'a longer name with spaces', 168, 158, 510174)
+      ('n3', 'blue', 168, 157, 498834)
+      ('n3', 'e', 167, 157, 498501)
+      ('n3', 'green', 168, 159, 504984)
+      ('n3', 'red', 168, 159, 504504)
+      ('n3', 'x', 168, 158, 504024)
+      ('n4', NULL, 101, 94, 305074)
+      ('n4', 'a longer name with spaces', 169, 159, 504706)
+      ('n4', 'blue', 166, 157, 498074)
+      ('n4', 'e', 168, 159, 504252)
+      ('n4', 'green', 168, 157, 504372)
+      ('n4', 'red', 168, 158, 504672)
+      ('n4', 'x', 168, 158, 504972)
+
+select t, s, count(*), count(x), sum(k) from ${testName2}_a a group by t, s order by t, s;
+rows: (NULL, NULL, 41, 39, 123123)
+      (NULL, 'a longer name with spaces', 70, 65, 212212)
+      (NULL, 'blue', 70, 67, 208208)
+      (NULL, 'e', 70, 65, 210210)
+      (NULL, 'green', 70, 67, 206206)
+      (NULL, 'red', 70, 66, 210210)
+      (NULL, 'x', 70, 65, 214214)
+      ('n0', NULL, 101, 95, 303985)
+      ('n0', 'a longer name with spaces', 167, 157, 498530)
+      ('n0', 'blue', 169, 159, 510830)
+      ('n0', 'e', 168, 158, 504810)
+      ('n0', 'green', 168, 158, 504420)
+      ('n0', 'red', 168, 158, 504060)
+      ('n0', 'x', 167, 158, 498295)
+      ('n1', NULL, 101, 96, 302621)
+      ('n1', 'a longer name with spaces', 169, 159, 504184)
+      ('n1', 'blue', 167, 158, 504472)
+      ('n1', 'e', 168, 158, 504198)
+      ('n1', 'green', 167, 157, 498707)
+      ('n1', 'red', 168, 158, 504948)
+      ('n1', 'x', 168, 158, 504588)
+      ('n2', NULL, 101, 95, 301532)
+      ('n2', 'a longer name with spaces', 166, 157, 498922)
+      ('n2', 'blue', 169, 158, 504308)
+      ('n2', 'e', 168, 158, 504756)
+      ('n2', 'green', 168, 159, 504036)
+      ('n2', 'red', 168, 158, 504336)
+      ('n2', 'x', 168, 158, 504636)
+      ('n3', NULL, 100, 94, 300300)
+      ('n3', 'a longer name with spaces', 168, 158, 510174)
+      ('n3', 'blue', 168, 157, 498834)
+      ('n3', 'e', 167, 157, 498501)
+      ('n3', 'green', 168, 159, 504984)
+      ('n3', 'red', 168, 159, 504504)
+      ('n3', 'x', 168, 158, 504024)
+      ('n4', NULL, 101, 94, 305074)
+      ('n4', 'a longer name with spaces', 169, 159, 504706)
+      ('n4', 'blue', 166, 157, 498074)
+      ('n4', 'e', 168, 159, 504252)
+      ('n4', 'green', 168, 157, 504372)
+      ('n4', 'red', 168, 158, 504672)
+      ('n4', 'x', 168, 158, 504972)
+
+/optimiser_off_repart_merge
+select t, s, count(*), count(x), sum(k) from ${testName2}_a a group by t, s order by t, s;
+rows: (NULL, NULL, 41, 39, 123123)
+      (NULL, 'a longer name with spaces', 70, 65, 212212)
+      (NULL, 'blue', 70, 67, 208208)
+      (NULL, 'e', 70, 65, 210210)
+      (NULL, 'green', 70, 67, 206206)
+      (NULL, 'red', 70, 66, 210210)
+      (NULL, 'x', 70, 65, 214214)
+      ('n0', NULL, 101, 95, 303985)
+      ('n0', 'a longer name with spaces', 167, 157, 498530)
+      ('n0', 'blue', 169, 159, 510830)
+      ('n0', 'e', 168, 158, 504810)
+      ('n0', 'green', 168, 158, 504420)
+      ('n0', 'red', 168, 158, 504060)
+      ('n0', 'x', 167, 158, 498295)
+      ('n1', NULL, 101, 96, 302621)
+      ('n1', 'a longer name with spaces', 169, 159, 504184)
+      ('n1', 'blue', 167, 158, 504472)
+      ('n1', 'e', 168, 158, 504198)
+      ('n1', 'green', 167, 157, 498707)
+      ('n1', 'red', 168, 158, 504948)
+      ('n1', 'x', 168, 158, 504588)
+      ('n2', NULL, 101, 95, 301532)
+      ('n2', 'a longer name with spaces', 166, 157, 498922)
+      ('n2', 'blue', 169, 158, 504308)
+      ('n2', 'e', 168, 158, 504756)
+      ('n2', 'green', 168, 159, 504036)
+      ('n2', 'red', 168, 158, 504336)
+      ('n2', 'x', 168, 158, 504636)
+      ('n3', NULL, 100, 94, 300300)
+      ('n3', 'a longer name with spaces', 168, 158, 510174)
+      ('n3', 'blue', 168, 157, 498834)
+      ('n3', 'e', 167, 157, 498501)
+      ('n3', 'green', 168, 159, 504984)
+      ('n3', 'red', 168, 159, 504504)
+      ('n3', 'x', 168, 158, 504024)
+      ('n4', NULL, 101, 94, 305074)
+      ('n4', 'a longer name with spaces', 169, 159, 504706)
+      ('n4', 'blue', 166, 157, 498074)
+      ('n4', 'e', 168, 159, 504252)
+      ('n4', 'green', 168, 157, 504372)
+      ('n4', 'red', 168, 158, 504672)
+      ('n4', 'x', 168, 158, 504972)
+
+/repart_merge_any
+select count(*), sum(n), sum(m) from (select x, count(*) as n, sum(k) as m from ${testName2}_a a group by x) z;
+rows: (5649, 6000, 18003000)
+
+select count(*), sum(n), sum(m) from (select x, count(*) as n, sum(k) as m from ${testName2}_a a group by x) z;
+rows: (5649, 6000, 18003000)
+
+/optimiser_off_repart_merge
+select count(*), sum(n), sum(m) from (select x, count(*) as n, sum(k) as m from ${testName2}_a a group by x) z;
+rows: (5649, 6000, 18003000)
+
+/repart_merge_any
+select count(*), sum(n), sum(m) from (select x, s, count(*) as n, sum(k) as m from ${testName2}_a a group by x, s) z;
+rows: (5655, 6000, 18003000)
+
+select count(*), sum(n), sum(m) from (select x, s, count(*) as n, sum(k) as m from ${testName2}_a a group by x, s) z;
+rows: (5655, 6000, 18003000)
+
+/optimiser_off_repart_merge
+select count(*), sum(n), sum(m) from (select x, s, count(*) as n, sum(k) as m from ${testName2}_a a group by x, s) z;
+rows: (5655, 6000, 18003000)
+
+/repart_merge_any
+select count(*), sum(n), sum(m) from (select s, x, count(*) as n, sum(k) as m from ${testName2}_a a group by s, x) z;
+rows: (5655, 6000, 18003000)
+
+select count(*), sum(n), sum(m) from (select s, x, count(*) as n, sum(k) as m from ${testName2}_a a group by s, x) z;
+rows: (5655, 6000, 18003000)
+
+/optimiser_off_repart_merge
+select count(*), sum(n), sum(m) from (select s, x, count(*) as n, sum(k) as m from ${testName2}_a a group by s, x) z;
+rows: (5655, 6000, 18003000)
+
+/repart_merge_any
+select x, s, count(*), sum(k) from ${testName2}_a a where k < 3000 and x is not null and s is not null group by x, s order by 4 desc, 1, 2 limit 5;
+rows: (20964, 'x', 1, 2999)
+      (20927, 'a longer name with spaces', 1, 2998)
+      (20890, 'e', 1, 2997)
+      (20853, 'blue', 1, 2996)
+      (20816, 'green', 1, 2995)
+
+select x, s, count(*), sum(k) from ${testName2}_a a where k < 3000 and x is not null and s is not null group by x, s order by 4 desc, 1, 2 limit 5;
+rows: (20964, 'x', 1, 2999)
+      (20927, 'a longer name with spaces', 1, 2998)
+      (20890, 'e', 1, 2997)
+      (20853, 'blue', 1, 2996)
+      (20816, 'green', 1, 2995)
+
+/optimiser_off_repart_merge
+select x, s, count(*), sum(k) from ${testName2}_a a where k < 3000 and x is not null and s is not null group by x, s order by 4 desc, 1, 2 limit 5;
+rows: (20964, 'x', 1, 2999)
+      (20927, 'a longer name with spaces', 1, 2998)
+      (20890, 'e', 1, 2997)
+      (20853, 'blue', 1, 2996)
+      (20816, 'green', 1, 2995)
+
+select count(*), sum(z.n), sum(f.w) from (select x, count(*) as n from ${testName2}_a a group by x) z, ${testName2}_f f where z.x = f.id;
+rows: (7264, 7264, 360391)
+
+/optimiser_off_repart_before_join
+select count(*), sum(z.n), sum(f.w) from (select x, count(*) as n from ${testName2}_a a group by x) z, ${testName2}_f f where z.x = f.id;
+rows: (7264, 7264, 360391)
+
+/optimiser_off_repart_before_join /optimiser_off_repart_merge
+select count(*), sum(z.n), sum(f.w) from (select x, count(*) as n from ${testName2}_a a group by x) z, ${testName2}_f f where z.x = f.id;
+rows: (7264, 7264, 360391)
+
+select w, count(*) from ${testName2}_f f where w is not null group by w having count(*) = (select max(n) from (select w as v, count(*) as n from ${testName2}_f f where w is not null group by w) z) order by w;
+rows: (7, 143)
+
+/optimiser_off_having_groups_ptn
+select w, count(*) from ${testName2}_f f where w is not null group by w having count(*) = (select max(n) from (select w as v, count(*) as n from ${testName2}_f f where w is not null group by w) z) order by w;
+rows: (7, 143)
+
+/repart_merge_any
+select w, count(*) from ${testName2}_f f where w is not null group by w having count(*) = (select max(n) from (select w as v, count(*) as n from ${testName2}_f f where w is not null group by w) z) order by w;
+rows: (7, 143)
+
+select count(*) from (select w, sum(id) as r from ${testName2}_f f where w is not null group by w having sum(id) >= (select max(n) from (select w as v, sum(id) as n from ${testName2}_f f where w is not null group by w) z)) y;
+rows: (1)
+
+/optimiser_off_having_groups_ptn
+select count(*) from (select w, sum(id) as r from ${testName2}_f f where w is not null group by w having sum(id) >= (select max(n) from (select w as v, sum(id) as n from ${testName2}_f f where w is not null group by w) z)) y;
+rows: (1)
+
+drop table ${testName2}_a;
+success
+drop table ${testName2}_f;
+success
