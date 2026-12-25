@@ -1,0 +1,70 @@
+/*----------------------------------------------------------------------------*/
+/* replicatedJoinNoIndex.test -- a replicated table drives a join by a column */
+/*                               that has no index                            */
+/*----------------------------------------------------------------------------*/
+
+// Nations (_n, replicated: every partition has all rows), suppliers (_s) and partsupp rows (_ps).
+// _s has no index on its nation. When the plan started from _n, its rows were broadcast to every
+// partition although each had them, and every match came out once per partition
+// (Card_Cast::eStageCast): 4000 suppliers instead of 2000 on two partitions.
+// Expected values from DATA/TPCH/nation.tbl, supplier_2k.tbl and partsupp_2k.tbl with a script.
+
+create table ${testName2}_ps (pk integer not null, sk integer not null, qty integer not null, cost decimal(15,2) not null, cmt varchar(199) not null);
+success
+create index ${testName2}_ps_pk on ${testName2}_ps (pk);
+affected: 0
+create table ${testName2}_s (sk integer not null, name varchar(25) not null, addr varchar(40) not null, nk integer not null, phone varchar(15) not null, bal decimal(15,2) not null, cmt varchar(101) not null);
+success
+create index ${testName2}_s_sk on ${testName2}_s (sk);
+affected: 0
+create table ${testName2}_n (nk integer not null, name varchar(25) not null, rk integer not null, cmt varchar(152) not null) replicated tablesize 1;
+success
+create index ${testName2}_n_nk on ${testName2}_n (nk);
+affected: 0
+load ${testName2}_ps "../DATA/TPCH/partsupp_2k.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_s "../DATA/TPCH/supplier_2k.tbl" <field_delimiter> = "|";
+success
+loadReplicated ${testName2}_n "../DATA/TPCH/nation.tbl" <field_delimiter> = "|";
+success
+
+select count(*) from ${testName2}_s s, ${testName2}_n n where s.nk = n.nk;
+rows: (2000)
+
+/optimiser_off_join_rows
+select count(*) from ${testName2}_s s, ${testName2}_n n where s.nk = n.nk;
+rows: (2000)
+
+select count(*) from ${testName2}_n n, ${testName2}_s s where s.nk = n.nk and n.name = 'FRANCE';
+rows: (78)
+
+/optimiser_off_join_rows
+select count(*) from ${testName2}_n n, ${testName2}_s s where s.nk = n.nk and n.name = 'FRANCE';
+rows: (78)
+
+select count(*) from ${testName2}_n n, ${testName2}_n m, ${testName2}_s s where n.nk = m.nk and s.nk = n.nk and m.rk = 1;
+rows: (378)
+
+/optimiser_off_join_rows
+select count(*) from ${testName2}_n n, ${testName2}_n m, ${testName2}_s s where n.nk = m.nk and s.nk = n.nk and m.rk = 1;
+rows: (378)
+
+select count(*), sum(ps.qty) from ${testName2}_ps ps, ${testName2}_s s, ${testName2}_n n where ps.sk = s.sk and s.nk = n.nk and n.name = 'FRANCE';
+rows: (78, 383502)
+
+/optimiser_off_join_rows
+select count(*), sum(ps.qty) from ${testName2}_ps ps, ${testName2}_s s, ${testName2}_n n where ps.sk = s.sk and s.nk = n.nk and n.name = 'FRANCE';
+rows: (78, 383502)
+
+CLEANUP {
+  drop table ${testName2}_ps;
+  mute
+  drop table ${testName2}_s;
+  mute
+  drop table ${testName2}_n;
+  mute
+}
+
+/*----------------------------------------------------------------------------*/
+/* end                                                                        */
+/*----------------------------------------------------------------------------*/
