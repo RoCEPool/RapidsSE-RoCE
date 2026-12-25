@@ -312,6 +312,13 @@ void XF::vTransform(void)
     m_pCI->E.p_deck->bSplitOrigin_gbyAgg(m_pCI);   // Card_Deck.cpp
     m_pCI->vEndTransform(__LINE__);
   }
+  // what is left of the merges on the nodes and at the origin, with many
+  // groups: in the partitions (Card_Deck.cpp)
+  if (! bOptimisationOff("repart_merge") && ! bLocalOff) {
+    m_pCI->vTransform(__FILE__, __func__, XF_OPTIMISE_LOCAL_GBYAGG);
+    m_pCI->E.p_deck->bRepartMerge_gbyAgg(m_pCI);
+    m_pCI->vEndTransform(__LINE__);
+  }
   // an ORDER BY ... LIMIT at the origin behind final groups of the
   // partitions: sort and keep the first rows in each partition first
   if (! bOptimisationOff("topn_partitions")) {

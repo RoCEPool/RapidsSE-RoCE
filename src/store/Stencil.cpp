@@ -104,13 +104,38 @@ eEC Stencil::eSynthesise(PipelineDef *pPipelineDef) {
 
   // the last stage with a group by: the one at the origin, whose groups a
   // HAVING over the groups filters (job tag <havingGroups>, CombinedSrc)
-  i8 iLastGbyStage = -1;
+  // (and the one of the stage before it, when its groups are final)
+  i8 iLastGbyStage = -1, iBeforeGbyStage = -1;
   for (i8 i_Stage = 0; i_Stage < nStages; i_Stage++) {
     StageDef *pStageDef = pPipelineDef->pGet(i_Stage);
     for (i8 i_Op = 0; i_Op < pStageDef->nItems(); i_Op++)
-      if (pStageDef->pGet(i_Op)->szOpNm()->bSame("gbyAgg"_Stz))
+      if (pStageDef->pGet(i_Op)->szOpNm()->bSame("gbyAgg"_Stz)) {
+        iBeforeGbyStage = iLastGbyStage;
         iLastGbyStage = i_Stage;
+      }
   }
+  // Its groups are final when its rows were hash cast on its key: a stage of
+  // nothing but that GROUP BY, behind one that ends in a hash without a GROUP
+  // BY of its own (Card_Deck::bRepartition_gbyAgg; the hash of a join is
+  // followed by the join). Job tag /optimiser_off_having_groups_ptn: only the
+  // origin filters.
+  if (iBeforeGbyStage > 0 && iBeforeGbyStage == iLastGbyStage - 1 && AM::JOB::bHasTag("<havingGroups>"_Stz) &&
+      ! AM::JOB::bHasTag("<optimiser_off_having_groups_ptn>"_Stz) && ! AM::JOB::bHasTag("<optimiser_off_all>"_Stz)) {
+    auto bHas = [&](i8 i_Stage, const char* az) {
+      StageDef* pStageDef = pPipelineDef->pGet(i_Stage);
+      for (i8 i_Op = 0; i_Op < pStageDef->nItems(); i_Op++)
+        if (0 == strcmp((const char*) pStageDef->pGet(i_Op)->szOpNm()->azChar(), az))
+          return true;
+      return false;
+    };
+    bool bFinal = bHas(iBeforeGbyStage - 1, "hash") && ! bHas(iBeforeGbyStage - 1, "gbyAgg");
+    for (const char* az : {"indexJoin", "crossJoin", "keyExists", "keyNotExists", "scan", "indexScan"})
+      bFinal = bFinal && ! bHas(iBeforeGbyStage, az);
+    if (! bFinal)
+      iBeforeGbyStage = -1;
+  }
+  else
+    iBeforeGbyStage = -1;
 
   // join filters: before the code of any stage is made (Stencil::vBloomPlans)
   vBloomPlans(pPipelineDef);
@@ -125,7 +150,7 @@ eEC Stencil::eSynthesise(PipelineDef *pPipelineDef) {
     if (eErrorCode != EC_NONE) {
       return eErrorCode;
     }
-    pStencil->m_pOpSource->vHavingGroupsHere(i_Stage == iLastGbyStage);
+    pStencil->m_pOpSource->vHavingGroupsHere(i_Stage == iLastGbyStage ? 1 : i_Stage == iBeforeGbyStage && i_Stage >= 0 ? 2 : 0);
 
     // synthesise the code for the stage
     pStencil->vSynthesise(i_Stage == 0           ? true : false /* firstStage */,

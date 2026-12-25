@@ -1,0 +1,110 @@
+/*----------------------------------------------------------------------------*/
+/* notLikeEarly.test -- NOT LIKE is tested where its table is read            */
+/*----------------------------------------------------------------------------*/
+
+// NOT LIKE on a column of one table stayed behind the joins; it now moves to the
+// table like any comparison (Card_Predicate::vMark_rlnConj_Wrt_table, tag
+// /optimiser_off_early_not_like: as before). NULL strings, NOT around AND and OR,
+// NOT LIKE under OR, on both tables of a join, in the ON of an outer join and in
+// EXISTS (refused before). Expected rows from SQLite.
+
+create table ${testName2}_p (k integer not null, t varchar(25), b varchar(10)) partition by (k);
+success
+create index ${testName2}_p_Ix on ${testName2}_p (k);
+affected: 0
+create table ${testName2}_s (k integer not null, s integer not null, c varchar(30)) partition by (k);
+success
+create index ${testName2}_s_Ix on ${testName2}_s (k);
+affected: 0
+load ${testName2}_p "../DATA/NotLike/p.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_s "../DATA/NotLike/s.tbl" <field_delimiter> = "|";
+success
+
+select count(*), sum(s.s) from ${testName2}_p p, ${testName2}_s s where p.k = s.k and t not like 'MEDIUM%';
+rows: (139, 20315)
+
+/optimiser_off_early_not_like
+select count(*), sum(s.s) from ${testName2}_p p, ${testName2}_s s where p.k = s.k and t not like 'MEDIUM%';
+rows: (139, 20315)
+
+select count(*), sum(s.s) from ${testName2}_p p, ${testName2}_s s where p.k = s.k and not (t like 'MEDIUM%');
+rows: (139, 20315)
+
+/optimiser_off_early_not_like
+select count(*), sum(s.s) from ${testName2}_p p, ${testName2}_s s where p.k = s.k and not (t like 'MEDIUM%');
+rows: (139, 20315)
+
+select count(*), sum(s.s) from ${testName2}_p p, ${testName2}_s s where p.k = s.k and t not like 'MEDIUM%' and c not like '%box';
+rows: (31, 4346)
+
+/optimiser_off_early_not_like
+select count(*), sum(s.s) from ${testName2}_p p, ${testName2}_s s where p.k = s.k and t not like 'MEDIUM%' and c not like '%box';
+rows: (31, 4346)
+
+select count(*), sum(s.s) from ${testName2}_p p, ${testName2}_s s where p.k = s.k and (t not like 'MEDIUM%' or c like 'red%');
+rows: (167, 25202)
+
+/optimiser_off_early_not_like
+select count(*), sum(s.s) from ${testName2}_p p, ${testName2}_s s where p.k = s.k and (t not like 'MEDIUM%' or c like 'red%');
+rows: (167, 25202)
+
+select count(*), sum(s.s) from ${testName2}_p p, ${testName2}_s s where p.k = s.k and not (t not like 'MEDIUM%');
+rows: (91, 13992)
+
+/optimiser_off_early_not_like
+select count(*), sum(s.s) from ${testName2}_p p, ${testName2}_s s where p.k = s.k and not (t not like 'MEDIUM%');
+rows: (91, 13992)
+
+select count(*), sum(s.s) from ${testName2}_p p, ${testName2}_s s where p.k = s.k and not (t like 'MEDIUM%' and b = 'B1');
+rows: (247, 36574)
+
+/optimiser_off_early_not_like
+select count(*), sum(s.s) from ${testName2}_p p, ${testName2}_s s where p.k = s.k and not (t like 'MEDIUM%' and b = 'B1');
+rows: (247, 36574)
+
+select count(*), sum(s.s) from ${testName2}_p p, ${testName2}_s s where p.k = s.k and not (t like 'MEDIUM%' or c like 'red%');
+rows: (67, 8648)
+
+/optimiser_off_early_not_like
+select count(*), sum(s.s) from ${testName2}_p p, ${testName2}_s s where p.k = s.k and not (t like 'MEDIUM%' or c like 'red%');
+rows: (67, 8648)
+
+select count(*), sum(s.s) from ${testName2}_p p, ${testName2}_s s where p.k = s.k and t not like 'MEDIUM%' and b <> 'B1' and c not like 'blue%';
+rows: (48, 7451)
+
+/optimiser_off_early_not_like
+select count(*), sum(s.s) from ${testName2}_p p, ${testName2}_s s where p.k = s.k and t not like 'MEDIUM%' and b <> 'B1' and c not like 'blue%';
+rows: (48, 7451)
+
+select count(*), sum(s.s) from ${testName2}_p p left outer join ${testName2}_s s on p.k = s.k and c not like 'red%';
+rows: (135, 17726)
+
+/optimiser_off_early_not_like
+select count(*), sum(s.s) from ${testName2}_p p left outer join ${testName2}_s s on p.k = s.k and c not like 'red%';
+rows: (135, 17726)
+
+select count(*), sum(s.s) from ${testName2}_p p left outer join ${testName2}_s s on p.k = s.k where t not like 'MEDIUM%';
+rows: (139, 20315)
+
+/optimiser_off_early_not_like
+select count(*), sum(s.s) from ${testName2}_p p left outer join ${testName2}_s s on p.k = s.k where t not like 'MEDIUM%';
+rows: (139, 20315)
+
+select count(*), sum(s.s) from ${testName2}_p p left outer join ${testName2}_s s on p.k = s.k where c not like 'red%';
+rows: (130, 17726)
+
+/optimiser_off_early_not_like
+select count(*), sum(s.s) from ${testName2}_p p left outer join ${testName2}_s s on p.k = s.k where c not like 'red%';
+rows: (130, 17726)
+
+select count(*), sum(p.k) from ${testName2}_p p where t not like 'MEDIUM%' and exists (select * from ${testName2}_s s where s.k = p.k and c not like 'red%');
+rows: (30, 923)
+
+select count(*), sum(p.k) from ${testName2}_p p where not exists (select * from ${testName2}_s s where s.k = p.k and c not like 'red%');
+rows: (5, 144)
+
+drop table ${testName2}_p;
+success
+drop table ${testName2}_s;
+success

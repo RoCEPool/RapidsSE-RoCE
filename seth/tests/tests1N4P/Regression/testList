@@ -33,3 +33,6 @@ uniqueDeclared.test
 singleEnd.test
 havingTwoPass.test
 nodeHashJoin.test
+notLikeEarly.test
+keyMemo.test
+repartMerge.test

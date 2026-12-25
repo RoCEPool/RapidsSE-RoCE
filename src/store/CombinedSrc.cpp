@@ -165,7 +165,7 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
     switch(pOpSketch->eSketchKind()) {
 
       case SK_ANTIJOIN:
-      case SK_SEMIJOIN:
+      case SK_SEMIJOIN: {
 
         bHasIndexInflate = true;
         // (the joined row is read by the join's constraint only: the columns
@@ -209,6 +209,7 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
         // - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
         // generate expressions for populating the key
         vAppendCodeFragment(pOpSketch, "vExprStack"_Stz);
+        char* azPosition = m_azCodeCrs;
 
         // - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
         // position at lower bound
@@ -241,6 +242,7 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
           vAppendCodeFragment(pOpSketch, "iIndexAntiJoinConstraint"_Stz, pOperatorFile);
         else
           vAppendCodeFragment(pOpSketch, "iIndexSemiJoinConstraint"_Stz, pOperatorFile);
+        vKeyMemo(pOpSketch, azPosition);
 
         // - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
         // close the indexJoin code fragments file
@@ -248,6 +250,7 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
         pOperatorFile->vClose();
 
         break;
+      }
 
       case SK_EOS:
         // - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -940,7 +943,7 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
           if (pOpSketch->m_eStencilFrom == SR_PL) {
 
             // (the groups of the last group by may be filtered: <havingGroups>)
-            bool bHg = bStageGbyAgg && m_bHavingGroupsHere && pOpSketch->m_pIndexDef->eKeyKind() == KE_INT &&
+            bool bHg = bStageGbyAgg && m_iHavingGroupsHere && bHavingGroupsFits() && pOpSketch->m_pIndexDef->eKeyKind() == KE_INT &&
                        AM::JOB::bHasTag("<havingGroups>"_Stz);
             if (bHg)
               m_iHgBefore = m_azCodeCrs - m_caCode;
@@ -1017,7 +1020,7 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
 					if (pOpSketch->m_eStencilFrom == SR_PL) {
 
             // (the groups of the last group by may be filtered: <havingGroups>)
-            bool bHg = bStageGbyAgg && m_bHavingGroupsHere && pOpSketch->m_pIndexDef->eKeyKind() == KE_INT &&
+            bool bHg = bStageGbyAgg && m_iHavingGroupsHere && bHavingGroupsFits() && pOpSketch->m_pIndexDef->eKeyKind() == KE_INT &&
                        AM::JOB::bHasTag("<havingGroups>"_Stz);
             if (bHg)
               m_iHgBefore = m_azCodeCrs - m_caCode;
@@ -1121,6 +1124,19 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
 /* does not compare as asked with that aggregate * num.                       */
 /* <havingGroups> = <sum|max>.<payload column>.<gt|ge|lt|le|eq>.<num>.<den>   */
 /*----------------------------------------------------------------------------*/
+bool CombinedSrc::bHavingGroupsFits(void)
+{
+  _precondition_(_ADDRESS_,_MAGIC_,CN_COMBINEDSRC,_FOOTER_);
+
+  if (2 != m_iHavingGroupsHere)
+    return true;
+  if (! AM::JOB::bHasTag("<havingGroups>"_Stz))
+    return false;
+  std::string s(AM::JOB::szTagValue("<havingGroups>"_Stz)->azChar());
+  return 0 == s.compare(0, 4, "max.") && s.find('-') == std::string::npos &&
+         (s.find(".eq.") != std::string::npos || s.find(".ge.") != std::string::npos || s.find(".gt.") != std::string::npos);
+}
+
 void CombinedSrc::vAppendCodeHavingGroups(void)
 {
   _precondition_(_ADDRESS_,_MAGIC_,CN_COMBINEDSRC,_FOOTER_);
@@ -1138,6 +1154,18 @@ void CombinedSrc::vAppendCodeHavingGroups(void)
   std::string sOp = sCmp == "gt" ? ">" : sCmp == "ge" ? ">=" : sCmp == "lt" ? "<" : sCmp == "le" ? "<=" : "==";
   RASSERT(sFn == "sum" || sFn == "max");
 
+  // In a partition, whose groups are final, before the origin does this over
+  // the groups of all of them (m_iHavingGroupsHere 2, bHavingGroupsFits: max,
+  // and =, > or >= a share of it that is not negative): the largest of all is
+  // at least the largest here, so a group below the share of the one here
+  // cannot pass there. The largest here goes too, whatever the share: the
+  // origin needs it for its max. TPC-H Q15 at SF100 on 48 partitions: the
+  // origin merged 1,000,000 final groups in one thread, 160 of 550 ms, for
+  // the one supplier with the largest revenue.
+  std::string sKeep = "xV * (__int128)" + sDen + " " + sOp + " xA * (__int128)" + sNum;
+  if (2 == m_iHavingGroupsHere)
+    sKeep = "xV == xA || xV * (__int128)" + sDen + " >= xA * (__int128)" + sNum;
+
   std::string sInside =
     "    // having over the groups: skip a group that does not pass\n"
     "    {\n"
@@ -1149,7 +1177,7 @@ void CombinedSrc::vAppendCodeHavingGroups(void)
     "        int iSV = xHgV.m_iScale, iSA = iHgScale;\n"
     "        while (iSV < iSA) { xV *= 10; iSV++; }\n"
     "        while (iSA < iSV) { xA *= 10; iSA++; }\n"
-    "        bHgKeep = xV * (__int128)" + sDen + " " + sOp + " xA * (__int128)" + sNum + ";\n"
+    "        bHgKeep = " + sKeep + ";\n"
     "      }\n"
     "      if ( ! bHgKeep) {\n"
     "        aDynamicT->m_xIndexInfoPL[0].m_aEntInt = (struct Ent_int*)aExtern_PLNext(\n"
@@ -1243,6 +1271,80 @@ void CombinedSrc::vJoinHashAttach(OpSketch* pOpSketch, char* azInit)
     return;
   std::string sCall = "    vExtern_JoinHashAttach(" + std::string(azInfo, azComma - azInfo) + ");\n";
   vInsertText(azEol + 1, sCall.c_str());
+}
+
+// EXISTS / NOT EXISTS (IN / NOT IN) on one integer key with a condition on the
+// joined table only: the answer is a matter of the key, so it is worked out
+// once a key in each partition and kept (IndexTree.cpp, KeyMemo). TPC-H Q16
+// looked the supplier up, decoded its row and matched s_comment with a LIKE for
+// each of 12.3 million rows at SF100, for 21 thousand suppliers a partition:
+// 11.8 s of handlers. The code of the join from azPosition (behind the key) to
+// the end of what has been generated is completed here:
+//   - before the lookup, a key met before takes its kept answer
+//   - each way out of the lookup keeps the answer it found
+// Job tag /optimiser_off_key_memo: every row looks its key up.
+void CombinedSrc::vKeyMemo(OpSketch* pOpSketch, char* azPosition)
+{
+  _precondition_(_ADDRESS_,_MAGIC_,CN_COMBINEDSRC,_FOOTER_);
+
+  if (AM::JOB::bHasTag("<optimiser_off_key_memo>"_Stz) || AM::JOB::bHasTag("<optimiser_off_all>"_Stz) ||
+      pOpSketch->m_pIndexDef->eKeyKind() != KE_INT || pOpSketch->m_pIndexDef->nColumns() != 1)
+    return;
+
+  std::string sCode(azPosition, m_azCodeCrs - azPosition);
+  // an equality: the range of the lookup is the key itself
+  if (sCode.find("m_fp_vExtern_IndexTreePositionGE_int(") == std::string::npos ||
+      sCode.find("m_fp_vExtern_IndexTreePositionLE_int(") == std::string::npos)
+    return;
+  // the condition reads cells of the joined row (pSR_IJ_) and constants only
+  size_t pCond = sCode.find("// join constraint");
+  size_t pCondEnd = pCond == std::string::npos ? pCond : sCode.find("// check for error", pCond);
+  if (pCondEnd == std::string::npos)
+    return;
+  std::string sCond = sCode.substr(pCond, pCondEnd - pCond);
+  for (size_t p = 0; (p = sCond.find("pSR_", p)) != std::string::npos; p += 4)
+    if (sCond.compare(p, 7, "pSR_IJ_") != 0)
+      return;
+  if (sCond.find("aDynamicT->m_x") != std::string::npos)
+    return;
+
+  const bool bAnti = pOpSketch->eSketchKind() == SK_ANTIJOIN;
+  const std::string sInfo = "&aDynamicT->m_xIndexInfoJ[" + std::to_string((long long) pOpSketch->m_iDupOpNo) + "]";
+  if (sCode.find(sInfo) == std::string::npos)
+    return;
+  const std::string sNoMatch = std::string("goto ") +
+      (bAnti ? pOpSketch->m_sLabelNext.azChar() : pOpSketch->m_sLabelOuterLoop.azChar()) + ";";
+  const std::string sDone = "L_KeyMemoDone_" + std::to_string((long long) pOpSketch->m_iOperatorNo);
+
+  // the two ways out without a match: no entry at or after the key, no entry
+  // of the key (left)
+  i8 nOut = 0;
+  const std::string sSet = "vExtern_KeyMemoSet(" + sInfo + ", 2);\n    ";
+  for (size_t p = sCode.rfind(sNoMatch, pCond); p != std::string::npos; p = p ? sCode.rfind(sNoMatch, p - 1) : std::string::npos) {
+    sCode.insert(p, sSet);
+    nOut++;
+  }
+  if (nOut != 2)
+    return;
+
+  std::string sHead =
+      "  // the answer of a key met before (IndexTree.cpp, KeyMemo)\n"
+      "  {\n"
+      "    i8 iKeyMemo = iExtern_KeyMemo(" + sInfo + ");\n"
+      "    if (iKeyMemo == 1) {\n"
+      "      aDynamicT->m_bProcessRow = " + (bAnti ? "false" : "true") + ";\n"
+      "      goto " + sDone + ";\n"
+      "    }\n"
+      "    if (iKeyMemo == 2) {\n"
+      "      aDynamicT->m_bProcessRow = " + (bAnti ? "true" : "false") + ";\n"
+      "      " + sNoMatch + "\n"
+      "    }\n"
+      "  }\n";
+  sCode = sHead + sCode + "    vExtern_KeyMemoSet(" + sInfo + ", 1);\n  " + sDone + ":;\n";
+
+  m_azCodeCrs = azPosition;
+  *m_azCodeCrs = '\0';
+  vAppendText(sCode.c_str());
 }
 
 // A scan of a replicated table whose stream meets no inner join to a
@@ -4425,16 +4527,18 @@ void CombinedSrc::vAppendCodePLToHashCols(OpSketch* pOpSketch)
 				continue;
 
 			// found the key column
+			// (a string: only to merge these groups by all their keys behind the
+			// cast, Card_Deck::bRepartMerge_gbyAgg: the hash of the whole key does)
 			if (pOpSketch->m_pColMap->m_axCol[i_ColMap].m_i_EmittedCol - 1 == i_StreamCol) {
 				switch (pColumn->eColumnType()) {
 
 					case CT_VARCHAR:
 					case CT_CHAR:
-						RASSERT(0);
+						vAppendCodeFragment(pOpSketch, "vPLWholeKeyToHash"_Stz, pColumn);
 						break;
 
 					default:
-						vAppendCodeFragment(pOpSketch, "vPLIntKeyToHash"_Stz, pColumn);
+						vAppendCodeFragment(pOpSketch, "vPLGenIntKeyToHash"_Stz, pColumn);
 						break;
 				}
 				break;

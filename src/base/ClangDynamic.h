@@ -76,6 +76,10 @@ struct IndexInfo {
   u8    m_uKeysHereMask;
   i8    m_nKhSeen;
   i8    m_nKhPass;
+  // EXISTS / NOT EXISTS whose condition reads the joined table only: the
+  // answer of each key met so far (IndexTree.cpp, KeyMemo)
+  void* m_aKeyMemo;
+  i8    m_bKeyMemoOff;
 };
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

@@ -3043,6 +3043,84 @@ extern "C" void vExtern_JoinHashAttach(void* aIndexInfo)
   pIndexInfo->m_bJoinHashSmall = pHash->nBytes() <= C_JOINHASH_SMALL;
 }
 
+namespace {
+  // The answers of an EXISTS / NOT EXISTS by key, for one stage of one
+  // partition (CombinedSrc::vKeyMemo): open addressing, linear probing.
+  // iAnswer 0: free slot, 1: a row of the key meets the condition, 2: none.
+  struct KeyMemo {
+    struct Slot { i8 iKey; i8 iAnswer; };
+    std::vector<Slot> axSlot;
+    u8 uMask;
+    u8 uSlot;     // the free slot of the key asked for last
+    i8 iKey;      // that key
+    i8 nKeys;
+    i8 nHits;
+
+    KeyMemo() : axSlot(1024, Slot{0, 0}), uMask(1023), uSlot(0), iKey(0), nKeys(0), nHits(0) {}
+
+    u8 uFind(i8 iFind) const
+    {
+      u8 u = JoinHash::uHash(iFind) & uMask;
+      while (axSlot[u].iAnswer && axSlot[u].iKey != iFind)
+        u = (u + 1) & uMask;
+      return u;
+    }
+  };
+  const i8 C_KEYMEMO_MAX = 1 << 20;     // keys kept, and entries of the joined index
+  const i8 C_KEYMEMO_TRIAL = 1 << 16;   // keys after which it must have served as many rows
+}
+
+// the kept answer of the key in m_aEntKey, or 0
+extern "C" i8 iExtern_KeyMemo(void* aIndexInfo)
+{
+  IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
+  if (pIndexInfo->m_bKeyMemoOff)
+    return 0;
+  KeyMemo* pMemo = (KeyMemo*) pIndexInfo->m_aKeyMemo;
+  if (! pMemo) {
+    // (a large joined table, as lineitem in TPC-H Q4, has a key for each row
+    // that arrives: nothing would be asked for twice)
+    if (iExtern_HashJoinEntries(aIndexInfo) > C_KEYMEMO_MAX) {
+      pIndexInfo->m_bKeyMemoOff = 1;
+      return 0;
+    }
+    pIndexInfo->m_aKeyMemo = pMemo = new KeyMemo;
+  }
+  i8 iKey = *(i8*) pIndexInfo->m_aEntKey;
+  u8 u = pMemo->uFind(iKey);
+  if (pMemo->axSlot[u].iAnswer) {
+    pMemo->nHits++;
+    return pMemo->axSlot[u].iAnswer;
+  }
+  pMemo->uSlot = u;
+  pMemo->iKey = iKey;
+  return 0;
+}
+
+// keep the answer of the key asked for last
+extern "C" void vExtern_KeyMemoSet(void* aIndexInfo, i8 iAnswer)
+{
+  IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
+  KeyMemo* pMemo = (KeyMemo*) pIndexInfo->m_aKeyMemo;
+  if (pIndexInfo->m_bKeyMemoOff || ! pMemo || pMemo->nKeys >= C_KEYMEMO_MAX)
+    return;
+  pMemo->axSlot[pMemo->uSlot] = KeyMemo::Slot{pMemo->iKey, iAnswer};
+  pMemo->nKeys++;
+  if (pMemo->nKeys == C_KEYMEMO_TRIAL && pMemo->nHits < pMemo->nKeys) {
+    pIndexInfo->m_bKeyMemoOff = 1;      // hardly a key comes twice
+    return;
+  }
+  if ((u8) pMemo->nKeys * 2 <= pMemo->uMask)
+    return;
+  std::vector<KeyMemo::Slot> axOld;
+  axOld.swap(pMemo->axSlot);
+  pMemo->axSlot.assign(axOld.size() * 2, KeyMemo::Slot{0, 0});
+  pMemo->uMask = pMemo->axSlot.size() - 1;
+  for (const KeyMemo::Slot& x : axOld)
+    if (x.iAnswer)
+      pMemo->axSlot[pMemo->uFind(x.iKey)] = x;
+}
+
 static void vJoinHashRange(IndexInfo* pIndexInfo)
 {
   JoinHash* pHash = (JoinHash*) pIndexInfo->m_aJoinHash;
@@ -3138,6 +3216,9 @@ namespace {
 extern "C" void vExtern_HashJoinFree(void* aIndexInfo)
 {
   IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
+  if (pIndexInfo->m_aKeyMemo)
+    delete (KeyMemo*) pIndexInfo->m_aKeyMemo;
+  pIndexInfo->m_aKeyMemo = nullptr;
   if (pIndexInfo->m_aJoinHashPin)
     delete (std::shared_ptr<JoinHash>*) pIndexInfo->m_aJoinHashPin;
   pIndexInfo->m_aJoinHashPin = nullptr;
