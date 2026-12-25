@@ -27,6 +27,10 @@ namespace STORE
     i8   m_nStageLastNs = 0;    // and of the end of the last
     i8   m_nStageRowsLastNs = 0;  // wall clock of the end of the last call with rows
     i8   m_nStageMarkNs = 0;      // the time in the calls without rows (markers: the end of the stream)
+    i8   m_nStageHelpers = 0;     // helper threads that came (StageHelp.cpp), and their time
+    i8   m_nStageHelpNs = 0;
+    void* m_pArrivals = nullptr;   // StageArrivals (StageHelp.hpp): buffers handed on to helpers
+    i8   m_nArrivals = 0;         // buffers that have arrived
     s256 m_sStageName;
 
   private:

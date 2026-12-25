@@ -35,6 +35,12 @@
 #include "Table.hpp"
 
 #include "ClangDynamic.h"
+#include "StageHelp.hpp"
+#include "Dynamic.hpp"
+#include "LogicUnit.hpp"
+#include "Pot.hpp"
+#include "Tub.hpp"
+#include "LglPtnMap.hpp"
 #include <algorithm>
 #include <vector>
 #include <map>
@@ -2023,6 +2029,26 @@ namespace {
     // partition's own probe needs (its scan, its hits)
     std::shared_ptr<HashJoin> pShared;
     HashJoin* pStore(void) { return pShared ? pShared.get() : this; }
+    // several threads scan (vExtern_HashJoinRun): the list the buffers are taken from
+    STORE::StageHelp* pHelp = nullptr;
+    bool bHelper = false;
+    // several threads look the stored rows up (replay): every C_REPLAY_PIECE-th
+    // row in arrival order, made once for the stored rows, and the rows left of
+    // the piece at hand
+    std::vector<char*> vaPiece;
+    std::once_flag oPieces;
+    i8 nPieceLeft = 0;
+    static const i8 C_REPLAY_PIECE = 256;
+    void vPieces(void)
+    {
+      std::call_once(oPieces, [this] {
+        i8 i = 0;
+        vaPiece.reserve(nRows / C_REPLAY_PIECE + 1);
+        for (char* aRow = aAllFirst; aRow; aRow = *(char**) (aRow + 8), i++)
+          if (i % C_REPLAY_PIECE == 0)
+            vaPiece.push_back(aRow);
+      });
+    }
 
     static u8 uHash(i8 iKey) { u8 u = (u8) iKey * 0x9E3779B97F4A7C15ull; return u ^ (u >> 29); }
 
@@ -2329,6 +2355,10 @@ extern "C" i8 iExtern_HashJoinScanHits(void* aIndexInfo, i8 i, i8* piBuffer, voi
 {
   IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
   HashJoin* pHash = (HashJoin*) pIndexInfo->m_aHashJoin;
+  // (with helpers the next buffer nobody has taken yet; a helper goes when
+  // the machine has more to run than threads for it)
+  if (pHash && pHash->pHelp)
+    i = pHash->bHelper && STORE::STAGEHELP::bMustLeave() ? -1 : pHash->pHelp->iTake();
   if (! pHash || i < 0 || i >= (i8) pHash->vScan.size())
     return -1;
   const HashJoin::ScanBuf& rBuf = pHash->vScan[i];
@@ -2638,6 +2668,178 @@ extern "C" i8 iExtern_HashJoinMode(void* aIndexInfo, i8 iFlags)
   return 1;
 }
 
+extern "C" void vExtern_GbyMerge(void* aDstT, void* aSrcT, void* aRest);
+
+// The probe by several threads: a scan, or the stored rows looked up one by
+// one (replay). The stored rows, their slots and
+// their Bloom filter are only read, and the buffers of the joined table (or
+// the pieces of the stored rows) are independent of each other: idle threads
+// of the node (StageHelp) take them from the same list as the partition's own
+// thread. A helper runs the same
+// row handler with a state of its own: a Dynamic_T like the owner's, a view of
+// the hash join, an empty tub and pot. The rows it made go into the owner's
+// tub and pot when all are done, before the owner's end-of-rows code returns.
+namespace {
+  struct JoinHelpers
+  {
+    Dynamic_T* pOwner;                 // the state of the partition's thread
+    IndexInfo xOwnerJ;                 // its joined table, before the probe
+    i8 bProbe;                         // how to probe (iExtern_HashJoinMode): 2 or 3
+    LogicUnit* pLogicUnit;
+    Task* pTask;                       // whose job, tags and statistics the helpers use
+    int (*afHandler)(Dynamic_T*);
+    std::shared_ptr<HashJoin> pStore;  // the stored rows
+    std::vector<HashJoin::ScanBuf> vScan;   // the buffers, without pins (the owner has them)
+    bool bScanBatch;
+    std::mutex oLock;                  // what follows
+    std::vector<STORE::HelperState*> vpState;
+    i8 iErrorCode = (i8) EC_NONE;
+  };
+
+  void vJoinHelp(STORE::StageHelp* pHelp)
+  {
+    JoinHelpers* pJ = (JoinHelpers*) pHelp->aContext;
+    i8 iErrorCode = (i8) EC_NONE;
+    STORE::HelperState* pState = nullptr;
+    Task::vHelpTask(pJ->pTask);
+    try {
+      Dynamic_T* aO = pJ->pOwner;
+      pState = new STORE::HelperState(aO, pJ->pLogicUnit);
+      Dynamic_T* aT = pState->aT;
+      // the joined table, as the owner's thread found it
+      IndexInfo& rJ = aT->m_xIndexInfoJ[0];
+      const IndexInfo& rO = pJ->xOwnerJ;
+      rJ.m_bInitialize = false;
+      memcpy(rJ.m_cTableName, rO.m_cTableName, sizeof(rJ.m_cTableName));
+      memcpy(rJ.m_cIndexName, rO.m_cIndexName, sizeof(rJ.m_cIndexName));
+      rJ.m_aTable = rO.m_aTable;
+      rJ.m_aIndex = rO.m_aIndex;
+      rJ.m_aIndexTree = rO.m_aIndexTree;
+      rJ.m_aIndexDef = rO.m_aIndexDef;
+      rJ.m_auHjBloom = rO.m_auHjBloom;
+      rJ.m_uHjBloomMask = rO.m_uHjBloomMask;
+      rJ.m_iHjEntries = rO.m_iHjEntries;
+      rJ.m_aHjNode = rO.m_aHjNode;
+      rJ.m_bHjNodeDone = 1;
+      rJ.m_aJoinHash = rO.m_aJoinHash;       // (the owner's pin holds it)
+      rJ.m_bJoinHashSmall = rO.m_bJoinHashSmall;
+      rJ.m_iKeysHere = rO.m_iKeysHere;
+      rJ.m_auKeysHere = rO.m_auKeysHere;
+      rJ.m_uKeysHereMask = rO.m_uKeysHereMask;
+      HashJoin* pView = new HashJoin;
+      rJ.m_aHashJoin = pView;          // (freed with the Dynamic)
+      pView->pShared = pJ->pStore;
+      pView->vScan = pJ->vScan;
+      pView->bScanBatch = pJ->bScanBatch;
+      pView->pHelp = pHelp;
+      pView->bHelper = true;
+      aT->m_bHashProbe = pJ->bProbe;
+      pState->vRest(false);
+      (void) pJ->afHandler(aT);
+      pState->vRest(true);
+      iErrorCode = aT->m_iErrorCode;
+    }
+    catch (LowMemory xLowMemory) {
+      iErrorCode = (i8) EC_LOW_MEMORY;
+    }
+    catch (...) {
+      iErrorCode = (i8) EC_INTERNAL_ERROR;
+    }
+    Task::vHelpTask(nullptr);
+    if (iErrorCode != (i8) EC_NONE)
+      pHelp->iNext.store(pHelp->nPieces);     // no more buffers: the query fails
+    std::lock_guard<std::mutex> oGuard(pJ->oLock);
+    if (pState)
+      pJ->vpState.push_back(pState);
+    if (iErrorCode != (i8) EC_NONE && pJ->iErrorCode == (i8) EC_NONE)
+      pJ->iErrorCode = iErrorCode;
+  }
+}
+
+// The stage's end-of-rows code runs its row handler to probe. bHelp: parts of
+// the probe may run at the same time (CombinedSrc::bStageHelp): nothing behind
+// the join in the handler keeps anything from row to row but a GROUP BY, whose
+// groups are merged afterwards.
+extern "C" void vExtern_HashJoinRun(void* aDynamicT, void* afHandler, i8 bHelp)
+{
+  Dynamic_T* aO = (Dynamic_T*) aDynamicT;
+  int (*afFun)(Dynamic_T*) = (int (*)(Dynamic_T*)) afHandler;
+  HashJoin* pHash = (HashJoin*) aO->m_xIndexInfoJ[0].m_aHashJoin;
+  LogicUnit* pLogicUnit = MY::pOpLogicUnit();
+  // (a walk of the index has no pieces)
+  i8 nPieces = 0;
+  if (bHelp && pHash && pLogicUnit && STORE::STAGEHELP::bOn()) {
+    if (aO->m_bHashProbe == 3)
+      nPieces = (i8) pHash->vScan.size();
+    else if (aO->m_bHashProbe == 2 && pHash->pStore()->nRows >= 4 * HashJoin::C_REPLAY_PIECE) {
+      pHash->pStore()->vPieces();
+      nPieces = (i8) pHash->pStore()->vaPiece.size();
+    }
+  }
+  if (nPieces < 4) {
+    (void) afFun(aO);
+    return;
+  }
+  JoinHelpers xJ;
+  xJ.pOwner = aO;
+  xJ.xOwnerJ = aO->m_xIndexInfoJ[0];
+  xJ.bProbe = aO->m_bHashProbe;
+  xJ.pLogicUnit = pLogicUnit;
+  xJ.pTask = MY::pTask();
+  xJ.afHandler = afFun;
+  // (the owner's rows outlive the helpers: vCloseAndWait)
+  xJ.pStore = pHash->pShared ? pHash->pShared : std::shared_ptr<HashJoin>(std::shared_ptr<void>(), pHash);
+  xJ.bScanBatch = pHash->bScanBatch;
+  xJ.vScan.reserve(pHash->vScan.size());
+  for (const HashJoin::ScanBuf& x : pHash->vScan)
+    xJ.vScan.push_back(HashJoin::ScanBuf{x.iBuffer, x.nHeads, x.aiKeys, nullptr, x.pCrw, {}, {}});
+
+  STORE::StageHelp xHelp;
+  xHelp.nPieces = nPieces;
+  xHelp.fRun = vJoinHelp;
+  xHelp.aContext = &xJ;
+  pHash->pHelp = &xHelp;
+  xHelp.vOpen();
+  (void) afFun(aO);
+  if (aO->m_iErrorCode != (i8) EC_NONE)
+    xHelp.iNext.store(xHelp.nPieces);
+  xHelp.vCloseAndWait();
+  pHash->pHelp = nullptr;
+
+  if (aO->m_iErrorCode == (i8) EC_NONE)
+    aO->m_iErrorCode = xJ.iErrorCode;
+
+  // the helpers' rows, a buffer at a time, and their groups
+  try {
+    std::vector<DataBuffer*> vTub;
+    std::vector<std::pair<i8, DataBuffer*>> vPot;
+    for (STORE::HelperState* pState : xJ.vpState) {
+      if (aO->m_iErrorCode != (i8) EC_NONE)
+        break;
+      if (pState->aT->m_bGeneratePot)
+        aO->m_bGeneratePot = true;
+      pState->vTakeOutput(true, vTub, vPot);
+      vExtern_GbyMerge(aO, pState->aT, pState->aRest);
+    }
+    for (DataBuffer* p : vTub)
+      ((Tub*) aO->m_pTub)->vAddBuffer(p);
+    for (const std::pair<i8, DataBuffer*>& x : vPot)
+      ((Pot*) aO->m_pPot)->vAddBuffer(x.first, x.second);
+  }
+  catch (LowMemory xLowMemory) {
+    if (aO->m_iErrorCode == (i8) EC_NONE)
+      aO->m_iErrorCode = (i8) EC_LOW_MEMORY;
+  }
+  for (STORE::HelperState* pState : xJ.vpState)
+    delete pState;
+
+  if (pLogicUnit->m_xpDynamic.bIsNotNull()) {
+    Dynamic* pDynamic = * pLogicUnit->m_xpDynamic;
+    pDynamic->m_nStageHelpers += xHelp.nCame;
+    pDynamic->m_nStageHelpNs += xHelp.nNs;
+  }
+}
+
 // the entries of the joined index (the rows of its table partition)
 extern "C" i8 iExtern_HashJoinEntries(void* aIndexInfo)
 {
@@ -2647,12 +2849,34 @@ extern "C" i8 iExtern_HashJoinEntries(void* aIndexInfo)
   return n > 0 ? n : 1;
 }
 
-// the first stored row in arrival order (replay), or null
+// the first stored row in arrival order (replay), or null; with helpers the
+// first of the next piece nobody has taken yet
 extern "C" void* aExtern_HashJoinAll(void* aIndexInfo)
 {
   IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
   HashJoin* pHash = (HashJoin*) pIndexInfo->m_aHashJoin;
-  return pHash ? pHash->pStore()->aAllFirst : nullptr;
+  if (! pHash)
+    return nullptr;
+  if (! pHash->pHelp)
+    return pHash->pStore()->aAllFirst;
+  const std::vector<char*>& raPiece = pHash->pStore()->vaPiece;
+  i8 i = pHash->bHelper && STORE::STAGEHELP::bMustLeave() ? -1 : pHash->pHelp->iTake();
+  if (i < 0 || i >= (i8) raPiece.size())
+    return nullptr;
+  pHash->nPieceLeft = HashJoin::C_REPLAY_PIECE - 1;
+  return raPiece[i];
+}
+
+// the stored row after aRow
+extern "C" void* aExtern_HashJoinAllNext(void* aIndexInfo, void* aRow)
+{
+  HashJoin* pHash = (HashJoin*) ((IndexInfo*) aIndexInfo)->m_aHashJoin;
+  char* aNext = *(char**) ((char*) aRow + 8);
+  if (! pHash->pHelp || ! aNext)
+    return pHash->pHelp ? aExtern_HashJoinAll(aIndexInfo) : aNext;
+  if (pHash->nPieceLeft-- > 0)
+    return aNext;
+  return aExtern_HashJoinAll(aIndexInfo);
 }
 
 // a place for the cells of a row with the key (nRowBytes of them)
@@ -3664,6 +3888,113 @@ static void* aGbyHashFindGen(void* aIndexInfo, void* pEntWrk, void* aKey, i8 nPa
     pIndexInfo->m_aGbyHash = pHash;
   }
   return pHash->pFindInsertGen((Ent*) pEntWrk, (Key*) aKey, nPayloadBytes, pbNew);
+}
+
+// The groups a helper made of a stage's rows (StageHelp.cpp) go to those of the
+// stage. A group the stage does not have is taken as it is (its block and the
+// memory of the helper's blocks change hands); the payload of the others is
+// merged by the stage's generated function (CombinedSrc::bStageHelp). aRest:
+// the helper's rests of DECIMAL sums. The slot of the group eight ahead is
+// fetched meanwhile: the groups of a helper come in no order of the slots.
+extern "C" void vExtern_GbyMerge(void* aDstT, void* aSrcT, void* aRest)
+{
+  Dynamic_T* aDst = (Dynamic_T*) aDstT;
+  Dynamic_T* aSrc = (Dynamic_T*) aSrcT;
+  void (*afMerge)(Dynamic_T*, i8*, i8*, void*) = (void (*)(Dynamic_T*, i8*, i8*, void*)) aDst->m_afGbyMerge;
+  // an aggregate of all rows: the one row
+  if (aDst->m_iAggHelp) {
+    RowInfo& rTo = aDst->m_xRowInfoAT[0];
+    RowInfo& rFrom = aSrc->m_xRowInfoAT[0];
+    if (rFrom.m_bInitialize)
+      return;                               // it had no row to add
+    if (rTo.m_bInitialize) {
+      for (i8 i = 0; i < (i8) (sizeof(rTo.m_iCell) / sizeof(rTo.m_iCell[0])); i++)
+        ((i8*) rTo.m_aRowCellArray)[i] = C_DATUM_NULL;
+      rTo.m_bInitialize = false;
+    }
+    afMerge(aDst, (i8*) rTo.m_aRowCellArray, (i8*) rFrom.m_aRowCellArray, aRest);
+    aDst->m_iRowsProcessed += aSrc->m_iRowsProcessed;
+    return;
+  }
+  IndexInfo& rDst = aDst->m_xIndexInfoPL[0];
+  IndexInfo& rSrc = aSrc->m_xIndexInfoPL[0];
+  GbyHash* pSrc = (GbyHash*) rSrc.m_aGbyHash;
+  if (! pSrc || pSrc->nUsed == 0)
+    return;
+  RASSERT(rSrc.m_aGbyHash != C_GBYHASH_OFF && rDst.m_aGbyHash != C_GBYHASH_OFF && aDst->m_afGbyMerge);
+  aDst->m_iRowsProcessed += aSrc->m_iRowsProcessed;
+  // (the merge reads the sums' rests by the address of their cells, which are
+  // the same after the exchange: nothing to merge then)
+  if (! rDst.m_aGbyHash) {
+    rDst.m_aGbyHash = rSrc.m_aGbyHash;
+    rSrc.m_aGbyHash = nullptr;
+    return;
+  }
+  GbyHash* pDst = (GbyHash*) rDst.m_aGbyHash;
+  RASSERT(pDst->bGen == pSrc->bGen && pDst->nBlockBytes == pSrc->nBlockBytes);
+  const size_t n = pSrc->xArrive.size();
+  pDst->bSorted = false;
+  if (pDst->bGen) {
+    for (size_t i = 0; i < n; i++) {
+      if ((u8)(pDst->nUsed + 1) * 2 > pDst->apBlock.size())
+        pDst->vGrowGen();
+      char* p = pSrc->xArrive[i];
+      Key* aKey = ((Ent*) p)->aKey();
+      i8 nKeyBytes = aKey->nElmSeqSize();
+      const i8* aiKey = (const i8*) aKey->aElmSeq_dtm();
+      u8 uH = GbyHash::uHashBytes(aiKey, nKeyBytes);
+      u8 u = uH & pDst->uMask;
+      char* pAt;
+      while ((pAt = pDst->apBlock[u]) != nullptr) {
+        if (pDst->auHash[u] == uH) {
+          Key* aKeyAt = ((Ent*) pAt)->aKey();
+          if (aKeyAt->nElmSeqSize() == nKeyBytes && 0 == memcmp(aKeyAt->aElmSeq_dtm(), aiKey, nKeyBytes))
+            break;
+        }
+        u = (u + 1) & pDst->uMask;
+      }
+      if (pAt) {
+        const i8 nHead = sizeof(Ent_int) + nKeyBytes + 8;
+        afMerge(aDst, (i8*) (pAt + nHead), (i8*) (p + nHead), aRest);
+        if (aDst->m_iErrorCode != (i8) EC_NONE)
+          break;
+      }
+      else {
+        pDst->auHash[u] = uH;
+        pDst->apBlock[u] = p;
+        pDst->xArrive.push_back(p);
+        pDst->nUsed++;
+      }
+    }
+  }
+  else {
+    while ((u8)(pDst->nUsed + pSrc->nUsed + 1) * 2 > pDst->axSlot.size())
+      pDst->vGrow();
+    const i8 nHead = sizeof(Ent_int) + 8;
+    GbyHash::Slot* axSlot = pDst->axSlot.data();
+    for (size_t i = 0; i < n; i++) {
+      if (i + 8 < n)
+        __builtin_prefetch(&axSlot[GbyHash::uHash(((Ent_int*) pSrc->xArrive[i + 8])->m_iIntElm0) & pDst->uMask], 1);
+      char* p = pSrc->xArrive[i];
+      i8 iKey = ((Ent_int*) p)->m_iIntElm0;
+      u8 u = GbyHash::uHash(iKey) & pDst->uMask;
+      while (axSlot[u].pBlock && axSlot[u].iKey != iKey)
+        u = (u + 1) & pDst->uMask;
+      if (axSlot[u].pBlock) {
+        afMerge(aDst, (i8*) (axSlot[u].pBlock + nHead), (i8*) (p + nHead), aRest);
+        if (aDst->m_iErrorCode != (i8) EC_NONE)
+          break;
+      }
+      else {
+        axSlot[u] = GbyHash::Slot{iKey, p};
+        pDst->xArrive.push_back(p);
+        pDst->nUsed++;
+      }
+    }
+  }
+  pDst->xChunks.insert(pDst->xChunks.end(), pSrc->xChunks.begin(), pSrc->xChunks.end());
+  pSrc->xChunks.clear();
+  vExtern_GbyHashFree(&rSrc);
 }
 
 /*----------------------------------------------------------------------------*/

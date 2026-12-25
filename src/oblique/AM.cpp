@@ -1325,7 +1325,7 @@ void AM::LOCK::vIntendReadUnlocked(Lock* pLock)
   _static_
 
   Task* pUnlockingTask = MY::pTask();
-  if (! pUnlockingTask)
+  if (! pUnlockingTask || Task::bHelping())
     return;
 
   LockSet* pReadLocks = pUnlockingTask->pReadLocks();
@@ -1341,7 +1341,7 @@ void AM::LOCK::vJustReadLocked(Lock* pLock)
   _static_
 
   Task* pUnlockingTask = MY::pTask();
-  if (! pUnlockingTask)
+  if (! pUnlockingTask || Task::bHelping())
     return;
 
   LockSet* pReadLocks = pUnlockingTask->pReadLocks();
@@ -1357,7 +1357,7 @@ void AM::LOCK::vIntendWriteUnlocked(Lock* pLock)
   _static_
 
   Task* pUnlockingTask = MY::pTask();
-  if (! pUnlockingTask)
+  if (! pUnlockingTask || Task::bHelping())
     return;
 
   LockSet* pWriteLocks = pUnlockingTask->pWriteLocks();
@@ -1373,7 +1373,7 @@ void AM::LOCK::vJustWriteLocked(Lock* pLock)
   _static_
 
   Task* pLockingTask = MY::pTask();
-  if (! pLockingTask)
+  if (! pLockingTask || Task::bHelping())
     return;
 
   LockSet* pWriteLocks = pLockingTask->pWriteLocks();
@@ -1792,6 +1792,8 @@ void AM::METRICS::vDerefMetrics(i8 iObjectNo, eCN eClassNo, eDR eAction)
     return;
 
   Thread* pThread = Thread::pThisTLSThread();
+  if (! pThread)                             // (not one of the engine's own, StageHelp.cpp)
+    return;
 
   ThreadScratch* pThreadScratch = pThread->pThreadScratch();
 
@@ -3412,7 +3414,8 @@ i8 AM::THREAD::iThisThreadNo(void)
   _static_
 
   Thread* pThread = Thread::pThisTLSThread();
-  i8 iThreadNo = pThread->iThreadNo();
+  // (a thread that is not one of the engine's own, StageHelp.cpp: -1)
+  i8 iThreadNo = pThread ? pThread->iThreadNo() : -1;
   
   return iThreadNo;
 }

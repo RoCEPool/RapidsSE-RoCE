@@ -207,6 +207,15 @@ struct Dynamic_T
 	i8*   m_aaColCache[64];
 	i8    (*m_fp_iExtern_ColCache)(void*,u8);
 	void* (*m_fp_aExtern_ColCacheJoin)(i8,i8,u8);   // index join: cached cells of a row (ColCache.cpp)
+
+  // idle threads may run the handler too, each with a Dynamic_T of its own
+  // (StageHelp.cpp): set by the handler when its operators allow it. The
+  // function that merges a group into another, and the one that saves and
+  // restores this thread's rests of DECIMAL sums; null when the stage has none.
+  i8    m_iStageHelp;
+  i8    m_iAggHelp;      // what is merged is the one row of an aggregate (m_xRowInfoAT[0]), not groups
+  void* m_afGbyMerge;
+  void* m_afSumRest;
 };
 
 /*============================================================================*/

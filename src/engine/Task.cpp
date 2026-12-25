@@ -276,11 +276,27 @@ Task::~Task(void) noexcept(false)
 // MY::pThread, ...), and pthread_getspecific was a call each time.
 namespace {
   thread_local Task* gtpThisTask = nullptr;
+  thread_local bool gtbHelping = false;
 }
 
 Task* Task::pThisTLSTask(void)
 {
   return gtpThisTask;
+}
+
+// A thread that helps the thread of pTask with the code of a stage
+// (StageHelp.cpp): it runs for the same job and operator, but the lists of the
+// locks a task holds belong to the task's own thread alone (AM::LOCK). Null:
+// done.
+void Task::vHelpTask(Task* pTask)
+{
+  gtbHelping = pTask != nullptr;
+  vSetThisTLSTask(pTask);
+}
+
+bool Task::bHelping(void)
+{
+  return gtbHelping;
 }
 
 void Task::vSetThisTLSTask(Task* pTask)
