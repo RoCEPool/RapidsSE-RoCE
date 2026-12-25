@@ -208,6 +208,7 @@ void Step::vDynamicExecute(void)
   // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
   // execute the dynamic function
   STAGEHELP::vBusy(1);
+  pDynamic->vSumRest(false);
   if (pDynamic->m_bStageTimes) {
     if (pDynamic->m_nStageCalls == 0 && m_pOp && m_pOp->pStage())
       pDynamic->m_sStageName.vCopy(m_pOp->pStage()->szStageNm());
@@ -240,6 +241,7 @@ void Step::vDynamicExecute(void)
   else
     iResult = fRun();
 
+  pDynamic->vSumRest(true);
   STAGEHELP::vBusy(-1);
 
   // EOS marker handler done ?

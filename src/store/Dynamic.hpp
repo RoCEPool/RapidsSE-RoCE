@@ -29,6 +29,9 @@ namespace STORE
     i8   m_nStageMarkNs = 0;      // the time in the calls without rows (markers: the end of the stream)
     i8   m_nStageHelpers = 0;     // helper threads that came (StageHelp.cpp), and their time
     i8   m_nStageHelpNs = 0;
+    char* m_aSumRest = nullptr;    // this state's rests of DECIMAL sums between calls (MathMacros.h keeps them by thread)
+    static const i8 C_SUMREST_BYTES = 4096;
+    void vSumRest(bool bSave);
     void* m_pArrivals = nullptr;   // StageArrivals (StageHelp.hpp): buffers handed on to helpers
     i8   m_nArrivals = 0;         // buffers that have arrived
     s256 m_sStageName;

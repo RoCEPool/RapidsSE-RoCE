@@ -389,6 +389,8 @@ Dynamic::~Dynamic(void) noexcept(false)
   // (helpers still at work use the layout of the rows, which goes next)
   delete (StageArrivals*) m_pArrivals;
   m_pArrivals = nullptr;
+  free(m_aSumRest);
+  m_aSumRest = nullptr;
 
   StreamDef* pStreamDef = _pStreamDef(m_xDynamicT.m_aStreamDefOut);
   delete pStreamDef;
@@ -454,6 +456,24 @@ void Dynamic::vRepair(Object* pObject)
 /*----------------------------------------------------------------------------*/
 /*-- Member Functions --------------------------------------------------------*/
 /*----------------------------------------------------------------------------*/
+
+/*----------------------------------------------------------------------------*/
+/* the rests of the DECIMAL sums of this state, kept over the calls of its    */
+/* handlers: an operator may go on in another thread of the engine, whose     */
+/* table (MathMacros.h) has not got them, or has old ones                     */
+/*----------------------------------------------------------------------------*/
+void Dynamic::vSumRest(bool bSave)
+{
+  if (! m_xDynamicT.m_afSumRest)
+    return;
+  if (! m_aSumRest) {
+    if (! bSave)
+      return;
+    m_aSumRest = (char*) calloc(1, C_SUMREST_BYTES);
+    RASSERT(m_aSumRest);
+  }
+  ((void (*)(void*, i8, i8)) m_xDynamicT.m_afSumRest)(m_aSumRest, C_SUMREST_BYTES, bSave ? 1 : 0);
+}
 
 /*----------------------------------------------------------------------------*/
 /* get m_xDynamicT                                                             */

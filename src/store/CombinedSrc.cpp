@@ -3918,12 +3918,12 @@ bool CombinedSrc::bStageHelp(std::string& rsStage, const std::string& rsStageNm,
     size_t pFn = sNew.find(az + rsStageNm + "(");
     if (pFn == std::string::npos)
       continue;
-    if (pRun == std::string::npos) {
+    if (pRun == std::string::npos || ! sSet.empty()) {
       size_t pIn = sNew.find(sLocals, pFn);
       size_t pNextFn = sNew.find("\nint i", pFn + 1);
       if (pIn == std::string::npos || (pNextFn != std::string::npos && pIn > pNextFn))
         return false;
-      sNew.insert(pIn + sLocals.size(), "  aDynamicT->m_iStageHelp = 1;     // (StageHelp.cpp)\n" + sSet);
+      sNew.insert(pIn + sLocals.size(), (pRun == std::string::npos ? "  aDynamicT->m_iStageHelp = 1;     // (StageHelp.cpp)\n" : "") + sSet);
     }
     if (pFirst == std::string::npos || pFn < pFirst)
       pFirst = pFn;

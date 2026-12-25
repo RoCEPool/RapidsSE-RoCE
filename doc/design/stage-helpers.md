@@ -57,8 +57,11 @@ one row of an aggregate without GROUP BY is merged the same way.
 
 A DECIMAL sum past the mantissa keeps the digits that do not fit beside its
 cell, in a table by thread (MathMacros.h). A state that goes on in another
-thread takes that table along, and a merge adds the rests of the merged cells,
-so the sums stay exact.
+thread takes that table along, and a merge adds the rests of the merged cells.
+The partition's own state does the same (`Dynamic::vSumRest`): with helpers
+its operator waits for input more often and goes on in another engine thread,
+and 28 of 485 runs of a `sum_charge` on four partitions were one unit off in
+the last digit before this.
 
 ### Which stages
 
