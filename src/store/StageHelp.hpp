@@ -63,6 +63,9 @@ namespace STORE
     // the rests of its DECIMAL sums (MathMacros.h keeps them by thread; the
     // state may go on in another one)
     char aRest[4096] = {0};
+    // what it has run so far (StageArrivals::vHelp)
+    i8 nRows = 0;
+    i8 nNs = 0;
 
     HelperState(Dynamic_T* aOwner, LogicUnit* pLogicUnit);
    ~HelperState();
@@ -105,6 +108,11 @@ namespace STORE
     void vBusy(i8 iBy);          // a thread begins (1) or ends (-1) the code of a stage
     bool bMustLeave(void);       // more threads are at work than the machine has: a helper goes
     bool bRoom(void);            // fewer threads are at work than the machine has
+    // the label of a stage that takes no help: a helper found that merging its
+    // groups costs what helpers save. It holds for every partition of the node
+    // and for later runs of the same code on the same data.
+    bool bLabelled(Dynamic_T* aDynamicT);
+    bool bLabel(Dynamic_T* aDynamicT);      // true: it had none
     void vSetBuffer(Dynamic_T* aDynamicT, DataBuffer* pDataBuffer);   // the input of a handler
   }
 }

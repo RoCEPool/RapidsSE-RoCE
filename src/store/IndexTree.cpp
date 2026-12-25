@@ -3890,6 +3890,13 @@ static void* aGbyHashFindGen(void* aIndexInfo, void* pEntWrk, void* aKey, i8 nPa
   return pHash->pFindInsertGen((Ent*) pEntWrk, (Key*) aKey, nPayloadBytes, pbNew);
 }
 
+// the groups a state has now (0: none, or not in a hash table)
+extern "C" i8 iExtern_GbyGroups(void* aT)
+{
+  GbyHash* pHash = (GbyHash*) ((Dynamic_T*) aT)->m_xIndexInfoPL[0].m_aGbyHash;
+  return pHash && pHash != C_GBYHASH_OFF ? (i8) pHash->nUsed : 0;
+}
+
 // The groups a helper made of a stage's rows (StageHelp.cpp) go to those of the
 // stage. A group the stage does not have is taken as it is (its block and the
 // memory of the helper's blocks change hands); the payload of the others is

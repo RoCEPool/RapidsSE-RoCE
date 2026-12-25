@@ -16,6 +16,8 @@
 #include "LglPtnMap.hpp"
 
 extern "C" void vExtern_GbyMerge(void* aDstT, void* aSrcT, void* aRest);
+extern "C" i8 iExtern_GbyGroups(void* aT);
+namespace STORE { i8 iColCacheDataEpoch(void); }
 
 #include <thread>
 #include <vector>
@@ -29,6 +31,14 @@ extern "C" void vExtern_GbyMerge(void* aDstT, void* aSrcT, void* aRest);
 /* what is idle, it does not compete with the partitions.                     */
 /*----------------------------------------------------------------------------*/
 namespace {
+  // A helper's groups go into the partition's table one after the other: about
+  // 0.3 us each when the table is large. Helpers stop when their rows cost
+  // less than C_GROUP_NS for each group they make, and the keys already repeat
+  // (with one row for each group so far, later rows may still fall into the
+  // same groups). Few groups never matter.
+  const i8 C_GROUPS_MANY = 16384;
+  const i8 C_GROUP_NS = 1000;
+
   struct Pool
   {
     std::mutex oLock;                  // vpOpen, bStarted
@@ -142,6 +152,28 @@ bool STORE::STAGEHELP::bMustLeave(void)
 bool STORE::STAGEHELP::bRoom(void)
 {
   return gpPool->nBusy.load(std::memory_order_relaxed) < gpPool->nThreads;
+}
+
+// A label is the key of the stage's code and the epoch of the data, in the slot
+// of the key. Another stage may take the slot: it is found out again then.
+static const i8 C_LABELS = 4096;
+static std::atomic<i8> gaiLabel[C_LABELS];
+
+static i8 iLabelOf(Dynamic_T* aDynamicT)
+{
+  return aDynamicT->m_iHelpKey ^ (STORE::iColCacheDataEpoch() << 40);
+}
+
+bool STORE::STAGEHELP::bLabelled(Dynamic_T* aDynamicT)
+{
+  const i8 iKey = aDynamicT->m_iHelpKey;
+  return iKey != 0 && gaiLabel[iKey & (C_LABELS - 1)].load(std::memory_order_relaxed) == iLabelOf(aDynamicT);
+}
+
+bool STORE::STAGEHELP::bLabel(Dynamic_T* aDynamicT)
+{
+  const i8 iKey = aDynamicT->m_iHelpKey, iLabel = iLabelOf(aDynamicT);
+  return iKey != 0 && gaiLabel[iKey & (C_LABELS - 1)].exchange(iLabel, std::memory_order_relaxed) != iLabel;
 }
 
 // a helper is wanted for a stage that is open
@@ -361,11 +393,21 @@ void STORE::StageArrivals::vHelp(StageHelp* pHelp)
       Dynamic_T* aT = pState->aT;
       aT->m_iErrorCode = (i8) EC_NONE;
       STAGEHELP::vSetBuffer(aT, pBuffer);
+      const i8 nBufferRows = aT->m_nRows;
+      std::chrono::steady_clock::time_point xT0 = std::chrono::steady_clock::now();
       bool (*afFun)(void*) = pBuffer->eGetClassNo() == CN_CRWBUFFER ? pA->pLogicUnit->m_afCrwHandler
                                                                     : pA->pLogicUnit->m_afPdsHandler;
       if (! afFun(aT))
         iError = aT->m_iErrorCode != (i8) EC_NONE ? aT->m_iErrorCode : (i8) EC_INTERNAL_ERROR;
+      pState->nNs += (i8) std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - xT0).count();
+      pState->nRows += nBufferRows;
       AM::vDeleteOperand(pBuffer, nullptr);
+      const i8 nGroups = iExtern_GbyGroups(aT);
+      if (nGroups >= C_GROUPS_MANY && 2 * pState->nRows >= 3 * nGroups && pState->nNs < C_GROUP_NS * nGroups) {
+        // (what is in the queue is still run)
+        if (STAGEHELP::bLabel(aT))
+          vTrace("stage helpers: no more help, %lld groups of %lld rows\n"_Stz, nGroups, pState->nRows);
+      }
       std::vector<DataBuffer*> vTub;
       std::vector<std::pair<i8, DataBuffer*>> vPotOut;
       pState->vTakeOutput(false, vTub, vPotOut);
@@ -400,7 +442,7 @@ bool STORE::StageArrivals::bTake(DataBuffer* pDataBuffer)
   bool bMore;
   {
     std::lock_guard<std::mutex> oGuard(oLock);
-    if (iErrorCode != (i8) EC_NONE || (i8) xQueue.size() >= 2 * (1 + nIn) || (nIn == 0 && ! STAGEHELP::bRoom()))
+    if (iErrorCode != (i8) EC_NONE || STAGEHELP::bLabelled(aOwner) || (i8) xQueue.size() >= 2 * (1 + nIn) || (nIn == 0 && ! STAGEHELP::bRoom()))
       return false;
     xQueue.push_back(pDataBuffer);
     nPieces++;

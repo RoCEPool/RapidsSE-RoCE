@@ -216,6 +216,7 @@ struct Dynamic_T
   i8    m_iAggHelp;      // what is merged is the one row of an aggregate (m_xRowInfoAT[0]), not groups
   void* m_afGbyMerge;
   void* m_afSumRest;
+  i8    m_iHelpKey;      // names the stage's code: STAGEHELP::bLabelled (it takes no help)
 };
 
 /*============================================================================*/
