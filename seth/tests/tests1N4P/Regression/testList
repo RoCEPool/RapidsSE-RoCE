@@ -38,3 +38,4 @@ notLikeEarly.test
 keyMemo.test
 repartMerge.test
 replicatedJoinNoIndex.test
+topLate.test
