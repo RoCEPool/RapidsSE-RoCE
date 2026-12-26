@@ -613,6 +613,20 @@ extern "C" void* aExtern_ColCacheJoin(i8 iBuffer, i8 iItem, u8 uMask)
   return aaJoinSlow(uBuffer, iItem, uMask);
 }
 
+// The cells of the columns in uMask of row iItem of buffer uBuffer are read
+// soon: fetch them (nothing is made; no snapshot, nothing done).
+namespace STORE {
+void vColCachePrefetch(u8 uBuffer, u8 uItem, u8 uMask)
+{
+  Slot* pSlot = pSlotOf(uBuffer, false);
+  Snap* pSnap = pSlot ? pSlot->pSnap.load(std::memory_order_acquire) : nullptr;
+  if (! pSnap || (pSnap->uMask & uMask) != uMask)
+    return;
+  for (u8 u = uMask; u; u &= u - 1)
+    __builtin_prefetch(pSnap->aaCells[__builtin_ctzll(u)] + uItem);
+}
+}
+
 // The bytes of a join constraint for the rows of a CRW buffer (see JoinPred):
 // kept with the buffer's snapshot, made empty the first time a constraint
 // asks; *pnRows the rows. nullptr: no snapshot, or no slot left.

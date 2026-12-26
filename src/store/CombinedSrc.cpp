@@ -3779,7 +3779,29 @@ void CombinedSrc::vColCacheJoin(char* azStart, char* azEnd)
   char* azAt = azStart + pFirst;
   while (azAt > azStart && azAt[-1] != '\n')
     azAt--;
+  // (the cells of the next rows of the key are fetched before: vExtern_JoinPrefetch)
+  static const std::string sUpper = "aDynamicT->m_fp_vExtern_IndexTreePositionLE_int(&aDynamicT->m_xIndexInfoJ[";
+  bool bPrefetch = ! AM::JOB::bHasTag("<optimiser_off_join_prefetch>"_Stz) && ! AM::JOB::bHasTag("<optimiser_off_all>"_Stz);
+  // (not when a constraint of the join drops rows before their cells are read, nor for many
+  // columns: TPC-H Q19 fetched 8 rows of lineitem ahead that its constraint drops, +30%)
+  if (__builtin_popcountll(uMask) > 3 || sCode.find("i8** aaPre = ") != std::string::npos ||
+      sCode.find("aExtern_ColCacheJoinPred") != std::string::npos)
+    bPrefetch = false;
+  size_t pUpper = bPrefetch ? sCode.rfind(sUpper, pDeref) : std::string::npos;
+  std::string sPre;
+  if (pUpper != std::string::npos) {
+    size_t q = pUpper + sUpper.size();
+    std::string sInfo = "aDynamicT->m_xIndexInfoJ[" + sCode.substr(q, sCode.find(']', q) - q) + "]";
+    // (a key with one row is read at once: nothing to fetch ahead)
+    std::string sLeft = "(char*)" + sInfo + ".m_aEntUpper - (char*)" + sInfo + ".m_aEntInt > ";
+    std::string sCall = ") vExtern_JoinPrefetch(&" + sInfo + ", (u8)" + std::to_string((unsigned long long) uMask) + "ULL, ";
+    std::string sIf = "  { extern void vExtern_JoinPrefetch(void*, u8, i8); if (" + sInfo + ".m_aJoinHash && " + sLeft;
+    sPre = sIf + "8" + sCall;
+    sFast = sIf + "64" + sCall + "1); }\n" + sFast;
+  }
   vInsertText(azAt, sFast.c_str());
+  if (pUpper != std::string::npos)
+    vInsertText(azStart + sCode.find('\n', pUpper) + 1, (sPre + "0); }\n").c_str());
 }
 
 /*----------------------------------------------------------------------------*/

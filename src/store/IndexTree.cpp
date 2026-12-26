@@ -63,6 +63,7 @@ extern "C" void* aExtern_EntBufferNextEntry(void** ppEntBuffer, void* aPrevEntry
 extern "C" void vExtern_GbyHashFree(void* aIndexInfo);
 namespace STORE {
   const i8* aColCacheColumn(void* pCrwBuffer, i8 iCol, void** ppPin);
+  void vColCachePrefetch(u8 uBuffer, u8 uItem, u8 uMask);
   void vColCacheUnpin(void* pPin);
 }
 static void* aGbyHashFindGen(void* aIndexInfo, void* pEntWrk, void* aKey, i8 nPayloadBytes, bool* pbNew);
@@ -3369,6 +3370,27 @@ static void vJoinHashRange(IndexInfo* pIndexInfo)
     u = (u + 1) & pHash->uMask;
   }
   pIndexInfo->m_aEntBuffer = nullptr;
+}
+
+// The rows of the range just positioned (join hash) are scattered over the
+// joined table, and the generated code reads a cell of one after the other:
+// TPC-H Q7 waited for memory at one load of orders for a tenth of its
+// processor time. bNext false: the range starts, fetch the cells of its first
+// rows; true: a row is read, fetch those of the row C_JOIN_PREFETCH further.
+// Job tag /optimiser_off_join_prefetch: not called.
+static const i8 C_JOIN_PREFETCH = 8;
+
+extern "C" void vExtern_JoinPrefetch(void* aIndexInfo, u8 uMask, i8 bNext)
+{
+  IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
+  if (! pIndexInfo->m_aJoinHash || ! pIndexInfo->m_aEntInt)
+    return;
+  const char* aEnt = (const char*) pIndexInfo->m_aEntInt + (bNext ? C_JOIN_PREFETCH * 8 : 0);
+  const char* aEnd = (const char*) pIndexInfo->m_aEntUpper;
+  for (i8 k = 0; k < (bNext ? 1 : C_JOIN_PREFETCH) && aEnt < aEnd; k++, aEnt += 8) {
+    const Ent_int* p = (const Ent_int*) aEnt;
+    STORE::vColCachePrefetch(p->Rrf.m_uBuffer, p->Rrf.m_uItem, uMask);
+  }
 }
 
 /*----------------------------------------------------------------------------*/
