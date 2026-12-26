@@ -21,12 +21,17 @@ import run_rapidsse as se
 
 
 def run(tags, stmt):
-    n0 = os.path.getsize(se.ENGINE_LOG)
-    rc, text, dt = se.shell('/optimiser_trace %s\n%s;' % (tags, stmt), 300)
-    time.sleep(0.5)
+    # the file stays open: a log of 20 MB is renamed and a new one begun, and
+    # the plan of this statement may be in either
     with open(se.ENGINE_LOG, errors='replace') as f:
-        f.seek(n0)
-        log = re.sub(r'\[20\d\d-\d\d-\d\d \d\d:\d\d:\d\d\] ', '', f.read())
+        f.seek(0, os.SEEK_END)
+        rc, text, dt = se.shell('/optimiser_trace %s\n%s;' % (tags, stmt), 300)
+        time.sleep(0.5)
+        log = f.read()
+        if os.fstat(f.fileno()).st_ino != os.stat(se.ENGINE_LOG).st_ino:
+            with open(se.ENGINE_LOG, errors='replace') as f2:
+                log += f2.read()
+    log = re.sub(r'\[20\d\d-\d\d-\d\d \d\d:\d\d:\d\d\] ', '', log)
     try:
         rows = se.parse_rows(text)
     except Exception:

@@ -80,6 +80,8 @@ struct IndexInfo {
   // answer of each key met so far (IndexTree.cpp, KeyMemo)
   void* m_aKeyMemo;
   i8    m_bKeyMemoOff;
+  // a sort with a limit behind it: the best keys so far (IndexTree.cpp, SortKeep)
+  void* m_aSortKeep;
 };
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

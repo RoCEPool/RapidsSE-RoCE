@@ -124,6 +124,100 @@ namespace {
     return s;
   }
 
+  // a pipeline statement through the optimiser as written: its text and its code
+  template <class Fail> void vWeaveNested(const std::string& rsStmt, std::string& rsText, std::string& rsCode, Fail vFail)
+  {
+    if (AM::JOB::bHasTag(C_OPTIMISER_TRACE))
+      for (const std::string& x : vsChunks("Stages put into the statement:\n" + rsStmt))
+        vTrace("%s"_Stz, (Stz*) x.c_str());
+    TagSet* pJobTags = MY::pJob()->pJobTags();
+    std::vector<std::string> vsText, vsCode;
+    struct Nested { Nested() { STORE::rbPreStagesNested() = true; } ~Nested() { STORE::rbPreStagesNested() = false; } } oNested;
+    VertexSpec* pSpec = Dynamo::pToVertexSpec((Stz*) rsStmt.c_str(), pJobTags);
+    if (! pSpec)
+      vFail("not a pipeline");
+    Optimiser* pNested = new Optimiser(pJobTags);
+    pNested->vDissect(pSpec);
+    Error xError;
+    if (! pNested->bTransform(xError, nullptr)) {
+      delete pNested;
+      vFail((const char*) xError.aErrorMsg()->azChar());
+    }
+    pNested->szWeave();
+    vTextBlocks(pNested->pOptStmt(), vsText);
+    if (pNested->pCodeBlock())
+      vTextBlocks(pNested->pCodeBlock(), vsCode);
+    delete pNested;
+    for (const std::string& x : vsText) rsText += x;
+    for (const std::string& x : vsCode) rsCode += x;
+  }
+
+  // stages S01, S02 ... become R01, R02 ... (cName), in the text and in the
+  // names of their code
+  void vStagesNamed(char cName, std::string& rsStages, std::string& rsCode)
+  {
+    for (size_t p = rsStages.find("  stage S"); p != std::string::npos; p = rsStages.find("  stage S", p + 1))
+      rsStages[p + 8] = cName;
+    for (size_t p = rsCode.find("_S"); p != std::string::npos; p = rsCode.find("_S", p + 1))
+      if (p + 4 < rsCode.size() && isdigit((unsigned char) rsCode[p + 2]) && isdigit((unsigned char) rsCode[p + 3]) &&
+          (rsCode[p + 4] == '(' || rsCode[p + 4] == '_' ||
+           // (a function that is named, not called: the code of CombinedSrc::bStageHelp)
+           (p >= 9 && (rsCode.compare(p - 9, 9, "vGbyMerge") == 0 || rsCode.compare(p - 8, 8, "vSumRest") == 0 ||
+                       rsCode.compare(p - 7, 7, "Handler") == 0))))
+        rsCode[p + 1] = cName;
+  }
+
+  // new texts of the statement and of its code
+  void vPutTexts(Optimiser* pOptimiser, const std::string& rsMain, const std::string& rsCodeMore)
+  {
+    std::vector<std::string> vsMainCode;
+    vTextBlocks(pOptimiser->pCodeBlock(), vsMainCode);
+    std::string sMainCode;
+    for (const std::string& x : vsMainCode) sMainCode += x;
+    sMainCode += "\n" + rsCodeMore;
+    ExtendedText* pOld = pOptimiser->pOptStmt();
+    pOptimiser->vOptStmt(pTextOfBlocks(vsChunks(rsMain)));
+    delete pOld;
+    pOld = pOptimiser->pCodeBlock();
+    pOptimiser->vCodeBlock(pTextOfBlocks(vsChunks(sMainCode)));
+    delete pOld;
+  }
+
+  // the stages of the best N groups (Stencil::vTopLatePlan)
+  void vTopLateStages(Optimiser* pOptimiser)
+  {
+    STORE::TopLatePlan xPlan;
+    std::swap(xPlan, STORE::rTopLatePlan());
+    if (xPlan.sStmt.empty() || ! pOptimiser->pOptStmt())
+      return;
+    auto vFail = [](const char* szWhy) {
+      vTrace("the stages of the best N groups: %s\n"_Stz, (Stz*) szWhy);
+      RASSERT(! "the stages of the best N groups");
+    };
+    std::string sText, sCode;
+    vWeaveNested(xPlan.sStmt, sText, sCode, vFail);
+    s256 sLastStage;
+    sLastStage.vSprint("  stage S%02lld"_Stz, (long long) xPlan.nStages + 2);
+    static const std::string sHeader = "vFLAT_Header.h\"\n";
+    size_t a = sText.find("  stage S02");
+    size_t b = sText.find((const char*) sLastStage.azChar());
+    size_t c = sCode.find(sHeader);
+    if (a == std::string::npos || b == std::string::npos || b < a || c == std::string::npos)
+      vFail("their statement was not woven");
+    std::string sStages = sText.substr(a, b - a);
+    sCode = sCode.substr(c + sHeader.size());
+    vStagesNamed('T', sStages, sCode);
+    std::vector<std::string> vsMain;
+    vTextBlocks(pOptimiser->pOptStmt(), vsMain);
+    std::string sMain;
+    for (const std::string& x : vsMain) sMain += x;
+    size_t h = sMain.find("  stage " + xPlan.sBefore);
+    if (h == std::string::npos || ! pOptimiser->pCodeBlock())
+      vFail("their place is missing");
+    sMain.insert(h, sStages);
+    vPutTexts(pOptimiser, sMain, sCode);
+  }
+
   void vBloomStages(Optimiser* pOptimiser)
   {
     std::vector<STORE::BloomPlan>* pvPlan = STORE::pBloomPlans(false);
@@ -138,32 +232,9 @@ namespace {
     for (size_t i = 0; i < pvPlan->size(); i++)
       sStmt += sBloomStagesOf((i8) i, (*pvPlan)[i]);
     sStmt += "  stage S99 on origin :\n      output\n    | sink\n    | first\n\nend ;\n";
-    if (AM::JOB::bHasTag(C_OPTIMISER_TRACE))
-      vTrace("Join filter stages:\n%s\n"_Stz, (Stz*) sStmt.c_str());
 
-    TagSet* pJobTags = MY::pJob()->pJobTags();
-    std::vector<std::string> vsText, vsCode;
-    {
-      struct Nested { Nested() { STORE::rbPreStagesNested() = true; } ~Nested() { STORE::rbPreStagesNested() = false; } } oNested;
-      VertexSpec* pSpec = Dynamo::pToVertexSpec((Stz*) sStmt.c_str(), pJobTags);
-      if (! pSpec)
-        vFail("not a pipeline");
-      Optimiser* pNested = new Optimiser(pJobTags);
-      pNested->vDissect(pSpec);
-      Error xError;
-      if (! pNested->bTransform(xError, nullptr)) {
-        delete pNested;
-        vFail((const char*) xError.aErrorMsg()->azChar());
-      }
-      pNested->szWeave();
-      vTextBlocks(pNested->pOptStmt(), vsText);
-      if (pNested->pCodeBlock())
-        vTextBlocks(pNested->pCodeBlock(), vsCode);
-      delete pNested;
-    }
     std::string sText, sCode;
-    for (const std::string& x : vsText) sText += x;
-    for (const std::string& x : vsCode) sCode += x;
+    vWeaveNested(sStmt, sText, sCode, vFail);
     // (the weave numbers the stages: S01 to the one before the output stage.
     // Here they become R01 and so on, in the text and in the names of their code.)
     i8 nFillStages = 0;
@@ -179,15 +250,7 @@ namespace {
       vFail("their statement was not woven");
     std::string sStages = sText.substr(a, b - a);
     sCode = sCode.substr(c + sHeader.size());
-    for (size_t p = sStages.find("  stage S"); p != std::string::npos; p = sStages.find("  stage S", p + 1))
-      sStages[p + 8] = 'R';
-    for (size_t p = sCode.find("_S"); p != std::string::npos; p = sCode.find("_S", p + 1))
-      if (p + 4 < sCode.size() && isdigit((unsigned char) sCode[p + 2]) && isdigit((unsigned char) sCode[p + 3]) &&
-          (sCode[p + 4] == '(' || sCode[p + 4] == '_' ||
-           // (a function that is named, not called: the code of CombinedSrc::bStageHelp)
-           (p >= 9 && (sCode.compare(p - 9, 9, "vGbyMerge") == 0 || sCode.compare(p - 8, 8, "vSumRest") == 0 ||
-                       sCode.compare(p - 7, 7, "Handler") == 0))))
-        sCode[p + 1] = 'R';
+    vStagesNamed('R', sStages, sCode);
 
     std::vector<std::string> vsMain;
     vTextBlocks(pOptimiser->pOptStmt(), vsMain);
@@ -228,18 +291,7 @@ namespace {
     if (AM::JOB::bHasTag(C_OPTIMISER_TRACE))
       for (const std::string& x : vsChunks(sMain))
         vTrace("%s"_Stz, (Stz*) x.c_str());
-    std::vector<std::string> vsMainCode;
-    vTextBlocks(pOptimiser->pCodeBlock(), vsMainCode);
-    std::string sMainCode;
-    for (const std::string& x : vsMainCode) sMainCode += x;
-    sMainCode += "\n" + sCode;
-
-    ExtendedText* pOld = pOptimiser->pOptStmt();
-    pOptimiser->vOptStmt(pTextOfBlocks(vsChunks(sMain)));
-    delete pOld;
-    pOld = pOptimiser->pCodeBlock();
-    pOptimiser->vCodeBlock(pTextOfBlocks(vsChunks(sMainCode)));
-    delete pOld;
+    vPutTexts(pOptimiser, sMain, sCode);
     pvPlan->clear();
   }
 }
@@ -501,6 +553,8 @@ void Step::vOptimiserWeave(void)
   m_pJob->vCmdText((ExtendedText*)nullptr);
   delete pCmdText;
 
+  // the stages of the best N groups, between two stages
+  vTopLateStages(*m_pLogicUnit->m_xpOptimiser);
   // the stages that fill the join filters, in front of the first stage
   vBloomStages(*m_pLogicUnit->m_xpOptimiser);
 

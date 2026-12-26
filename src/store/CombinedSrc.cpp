@@ -885,6 +885,12 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
         vAppendCodeFragment(pOpSketch, "vIndexDefContinue"_Stz);
         vGenerateExprCode(pOpSketch->m_pExprStack, "  "_Stz);
         vAppendCodeFragment(pOpSketch, "vExprCheck"_Stz);
+        if (pOpSketch->m_nSortKeep > 0 && ! pOpSketch->m_sLabelLoop.bSame(""_Stz)) {
+          std::string sKeep = "  // rows behind the limit (IndexTree.cpp, SortKeep)\n"
+              "  if (! iExtern_SortKeep(&aDynamicT->m_xIndexInfoPL[" + std::to_string((long long) pOpSketch->m_iDupOpNo) + "], " +
+              std::to_string((long long) pOpSketch->m_nSortKeep) + " - aDynamicT->m_iLimitRows))\n    goto " + pOpSketch->m_sLabelLoop.azChar() + ";\n";
+          vAppendText(sKeep.c_str());
+        }
 
         // - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
         // create the pay load
