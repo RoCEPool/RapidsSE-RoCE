@@ -3437,9 +3437,12 @@ namespace {
   }
 }
 
+static void vKeysHereUnpin(IndexInfo* pIndexInfo);
+
 extern "C" void vExtern_HashJoinFree(void* aIndexInfo)
 {
   IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
+  vKeysHereUnpin(pIndexInfo);
   if (pIndexInfo->m_aKeyMemo)
     delete (KeyMemo*) pIndexInfo->m_aKeyMemo;
   pIndexInfo->m_aKeyMemo = nullptr;
@@ -4065,25 +4068,22 @@ namespace {
 namespace {
   struct KeysHere {
     i8 iEpoch = -1;
+    std::once_flag oMade;
     bool bUsable = false;
     std::vector<u8> au;
     u8 uMask = 0;
   };
   std::mutex goKeysHereLock;
-  std::map<IndexTree*, KeysHere*> gmKeysHere;
-  std::vector<KeysHere*> gapKeysHereRetired;   // a running stage may still read one: freed one replacement later
+  // Each stage that reads one holds it (m_aKeysHerePin). It was freed one
+  // replacement later instead, and two stages of a statement that joined the
+  // same index and met it first at the same time each made one: the second
+  // replaced the first while its stage read it, and the next partition's
+  // second freed it. A node died that way on the first run of TPC-H Q21 at
+  // SF5 with 12 threads.
+  std::map<IndexTree*, std::shared_ptr<KeysHere>> gmKeysHere;
 
-  KeysHere* pKeysHere(IndexTree* pTree)
+  void vKeysHereMake(KeysHere* p, IndexTree* pTree)
   {
-    i8 iEpoch = STORE::iColCacheDataEpoch();
-    {
-      std::lock_guard<std::mutex> oGuard(goKeysHereLock);
-      auto it = gmKeysHere.find(pTree);
-      if (it != gmKeysHere.end() && it->second->iEpoch == iEpoch)
-        return it->second;
-    }
-    KeysHere* p = new KeysHere;
-    p->iEpoch = iEpoch;
     Index* pIndex = pTree->pIndex();
     IndexDef* pIndexDef = pIndex ? pIndex->pIndexDef() : nullptr;
     Table* pTable = pIndex ? pIndex->pTable() : nullptr;
@@ -4105,16 +4105,33 @@ namespace {
       });
       p->bUsable = true;
     }
-    std::lock_guard<std::mutex> oGuard(goKeysHereLock);
-    auto it = gmKeysHere.find(pTree);
-    if (it != gmKeysHere.end()) {
-      for (KeysHere* q : gapKeysHereRetired)
-        delete q;
-      gapKeysHereRetired.assign(1, it->second);
+  }
+
+  // made once per index tree and epoch; a stage that comes meanwhile waits
+  std::shared_ptr<KeysHere> pKeysHere(IndexTree* pTree)
+  {
+    std::shared_ptr<KeysHere> p;
+    {
+      i8 iEpoch = STORE::iColCacheDataEpoch();
+      std::lock_guard<std::mutex> oGuard(goKeysHereLock);
+      std::shared_ptr<KeysHere>& rp = gmKeysHere[pTree];
+      if (! rp || rp->iEpoch != iEpoch) {
+        rp = std::make_shared<KeysHere>();
+        rp->iEpoch = iEpoch;
+      }
+      p = rp;
     }
-    gmKeysHere[pTree] = p;
+    std::call_once(p->oMade, [&] { vKeysHereMake(p.get(), pTree); });
     return p;
   }
+}
+
+static void vKeysHereUnpin(IndexInfo* pIndexInfo)
+{
+  delete (std::shared_ptr<KeysHere>*) pIndexInfo->m_aKeysHerePin;
+  pIndexInfo->m_aKeysHerePin = nullptr;
+  pIndexInfo->m_auKeysHere = nullptr;
+  pIndexInfo->m_iKeysHere = 0;
 }
 
 // the key of the arriving row (m_aEntKey): 1 it may be in this partition of
@@ -4126,11 +4143,14 @@ extern "C" i8 iExtern_IndexKeyHere(void* aIndexInfo)
     return 1;
   if (0 == pIndexInfo->m_iKeysHere) {
     IndexTree* pTree = (IndexTree*) pIndexInfo->m_aIndexTree;
-    KeysHere* p = pTree ? pKeysHere(pTree) : nullptr;
+    std::shared_ptr<KeysHere> p;
+    if (pTree)
+      p = pKeysHere(pTree);
     if (! p || ! p->bUsable) {
       pIndexInfo->m_iKeysHere = -1;
       return 1;
     }
+    pIndexInfo->m_aKeysHerePin = new std::shared_ptr<KeysHere>(p);
     pIndexInfo->m_auKeysHere = p->au.data();
     pIndexInfo->m_uKeysHereMask = p->uMask;
     pIndexInfo->m_iKeysHere = 1;

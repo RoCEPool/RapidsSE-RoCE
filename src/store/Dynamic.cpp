@@ -224,6 +224,7 @@ Dynamic::Dynamic(LogicUnit* pLogicUnit)
     m_xDynamicT.m_xIndexInfoT[iIndex].m_aIndexTree = nullptr;
     m_xDynamicT.m_xIndexInfoT[iIndex].m_aJoinHash = nullptr;
     m_xDynamicT.m_xIndexInfoT[iIndex].m_aJoinHashPin = nullptr;
+    m_xDynamicT.m_xIndexInfoT[iIndex].m_aKeysHerePin = nullptr;
     m_xDynamicT.m_xIndexInfoT[iIndex].m_aKeyMemo = nullptr;
     m_xDynamicT.m_xIndexInfoT[iIndex].m_bKeyMemoOff = 0;
     m_xDynamicT.m_xIndexInfoT[iIndex].m_bJoinHashSmall = 0;
@@ -267,6 +268,7 @@ Dynamic::Dynamic(LogicUnit* pLogicUnit)
     m_xDynamicT.m_xIndexInfoJ[iIndex].m_aHashJoin = nullptr;
     m_xDynamicT.m_xIndexInfoJ[iIndex].m_aJoinHash = nullptr;
     m_xDynamicT.m_xIndexInfoJ[iIndex].m_aJoinHashPin = nullptr;
+    m_xDynamicT.m_xIndexInfoJ[iIndex].m_aKeysHerePin = nullptr;
     m_xDynamicT.m_xIndexInfoJ[iIndex].m_aKeyMemo = nullptr;
     m_xDynamicT.m_xIndexInfoJ[iIndex].m_bKeyMemoOff = 0;
     m_xDynamicT.m_xIndexInfoJ[iIndex].m_bJoinHashSmall = 0;
@@ -304,6 +306,7 @@ Dynamic::Dynamic(LogicUnit* pLogicUnit)
     m_xDynamicT.m_xIndexInfoPL[iIndex].m_aGbyHash = nullptr;
     m_xDynamicT.m_xIndexInfoPL[iIndex].m_aJoinHash = nullptr;
     m_xDynamicT.m_xIndexInfoPL[iIndex].m_aJoinHashPin = nullptr;
+    m_xDynamicT.m_xIndexInfoPL[iIndex].m_aKeysHerePin = nullptr;
     m_xDynamicT.m_xIndexInfoPL[iIndex].m_aKeyMemo = nullptr;
     m_xDynamicT.m_xIndexInfoPL[iIndex].m_bKeyMemoOff = 0;
     m_xDynamicT.m_xIndexInfoPL[iIndex].m_bJoinHashSmall = 0;
