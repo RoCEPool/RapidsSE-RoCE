@@ -18,7 +18,7 @@ The rows of every configuration are compared with those of configuration 0. Writ
 <out>/tag_ab.json after every query, <out>/tag_ab.md and, with --matrix, the same text to that
 file as the run goes (the status loop of the AWS run fetches it).
 """
-import argparse, json, os, re, sys, time
+import argparse, json, os, re, subprocess, sys, time
 from decimal import Decimal
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -106,8 +106,51 @@ def pct(a, b):
     return '%+.0f%%' % ((b / a - 1) * 100) if a and b else ''
 
 
+def gone(text=''):
+    """Is a node gone? A node that failed stays a process for seconds while it writes its call stacks: a statement
+    that lost its connection says so before that."""
+    return not se.alive() or 'Socket unexpectedly closed' in text or 'Could not connect to SE node' in text
+
+
+IMAGE_BASE = 0x555555554000   # of ./rapidsse: the nodes run without address randomisation (setarch -R)
+
+
+def crash_frames(node_log, out, name):
+    """What the nodes wrote when they failed (Engine.cpp, vRawFrames), with the source lines of the frames; the
+    text also goes to crash_<name>.txt."""
+    text = []
+    time.sleep(10)        # (the other threads that fail write theirs)
+    for i in range(se.NODES):
+        log = node_log if i == 0 else node_log.replace('.log', '%d.log' % (i + 1))
+        x = se.on_node(i, "grep -a -A60 'RAW FRAMES signal' %s | tail -n 1500; echo '-- last lines'; tail -c 3000 %s; "
+                          "echo; echo '-- kernel'; (sudo -n dmesg || dmesg) 2>/dev/null | grep -i 'oom\\|segfault\\|killed process' | tail -5"
+                       % (log, log), capture_output=True)
+        got = x.stdout if isinstance(x.stdout, str) else (x.stdout or b'').decode(errors='replace')
+        text.append('===== node %d\n%s' % (i + 1, got))
+    text = '\n'.join(text)
+    adrs = []
+    for m in re.finditer(r'rapidsse\([^)]*\)\[0x([0-9a-f]+)\]', text):
+        a = int(m.group(1), 16) - IMAGE_BASE
+        if a > 0 and a not in adrs:
+            adrs.append(a)
+    if adrs:
+        exe = os.path.join(se.node_dir(0), 'bin', 'rapidsse')
+        try:
+            lines = subprocess.run(['addr2line', '-Cfpe', exe] + [hex(a - 1) for a in adrs[:400]], capture_output=True,
+                                   text=True, timeout=600).stdout.splitlines()
+            text += '\n===== lines\n' + '\n'.join('0x%x %s' % (a + IMAGE_BASE, l) for a, l in zip(adrs, lines)) + '\n'
+        except Exception as e:
+            text += '\nno source lines: %s\n' % e
+    with open(os.path.join(out, 'crash_%s.txt' % name), 'w') as f:
+        f.write(text)
+    k = text.find('RAW FRAMES signal')
+    return text[k:k + 6000] if k >= 0 else text[-3000:]
+
+
 def report(r, cfgs):
     lab = [l for l, _ in cfgs]
+    # (a query a node died in has fewer results than configurations)
+    r = dict(r, queries={q: dict(d, cfg=list(d['cfg']) + [{}] * (len(lab) - len(d['cfg']))) for q, d in r['queries'].items()})
     md = ['## Optimiser switches on one build: %s' % ', '.join(lab[1:]), '',
           '%s, scale factor %g, %s partitions per node. Configuration "all off" has every switch off; each next one '
           'turns one more on. "First" is the first run of each configuration (with the optimiser trace; the first '
@@ -116,6 +159,7 @@ def report(r, cfgs):
           % (se.NODES == 1 and 'One node' or '%d nodes' % se.NODES, c.SCALE, os.environ.get('TPCH_SE_PARTITIONS', '?'),
              se.TIMED_RUNS_AB), '',
           'Load %.1f s.' % r.get('load_seconds', 0), '',
+          'Nodes died: %s.' % ('; '.join(x['on'] for x in r['deaths']) if r.get('deaths') else 'never'), '',
           '| Query | plan differs | ' + ' | '.join('%s first, ms' % l for l in lab) + ' | ' +
           ' | '.join('%s best, ms' % l for l in lab) + ' | change of the last | rows as "all off" | rows as DuckDB |',
           '|---|---|' + '---:|' * (2 * len(lab)) + '---:|---|---|']
@@ -190,6 +234,8 @@ def report(r, cfgs):
                 for l in x.get('join_filter_lines') or []:
                     md += ['    - %s' % l]
         md += ['']
+    for x in r.get('deaths') or []:
+        md += ['### A node died: %s' % x['on'], '', '```', x['frames'], '```', '']
     for pr in r.get('probes') or []:
         md += [probe.report(pr)]
     return '\n'.join(md) + '\n'
@@ -267,6 +313,23 @@ def main():
     print('load %.1f s, first count(*) %s' % (r['load_seconds'], r['count_seconds']), flush=True)
     save()
 
+    node_log = os.path.join(a.out, 'tag_ab_node.log')
+
+    def died(where):
+        """A node is gone: keep what it wrote, start the nodes and load again (at most three times). False: no more."""
+        nonlocal node_log
+        n = len(r.setdefault('deaths', [])) + 1
+        print('a node died on %s' % where, flush=True)
+        r['deaths'].append({'on': where, 'frames': crash_frames(node_log, a.out, str(n))})
+        print(r['deaths'][-1]['frames'][:3000], flush=True)
+        save()
+        if n > 3:
+            r['died_on'] = where
+            return False
+        node_log = os.path.join(a.out, 'tag_ab_node_%d.log' % (n + 1))
+        se.start(a.data_dir, node_log)
+        return se.alive()
+
     # phase 1: plans, first runs, rows
     for q in qids:
         stmt = open(os.path.join(c.QUERIES, 'q%s.sql' % q)).read().strip().rstrip(';')
@@ -299,12 +362,23 @@ def main():
             print('Q%s %s: first %d ms%s%s%s' % (q, label, x['first_wall_ms'], '' if x['rows_equal'] else ' ROWS DIFFER',
                                              '' if x.get('duckdb', 'equal') == 'equal' else ' NOT AS DUCKDB (%s)' % x['duckdb'],
                                              ' ' + x.get('error', '') if not x['ok'] else ''), flush=True)
-            if not se.alive():
-                r['died_on'] = '%s %s' % (q, label)
-                print('a node died on Q%s %s' % (q, label), flush=True)
-                save()
-                se.stop()
-                return 1
+            if gone(text):
+                x['ok'] = False
+                x['died'] = True
+                if not died('Q%s %s, first run' % (q, label)):
+                    save()
+                    se.stop()
+                    return 1
+                # (once more on the new nodes: this configuration's result, if it runs)
+                rc, text, dt, plan = traced_run(stmt, tags, a.timeout)
+                rows = rows_of(text)
+                rows_first[-1] = rows
+                if i == 0:
+                    rows0 = rows
+                x.update(plan=plan, ok=rc == 0 and 'rror' not in text[:300], rows_equal=rows == rows0, first_wall_ms=int(dt * 1000))
+                if q in ref and isinstance(rows, list):
+                    ok, msg = c.compare([list(map(str, rr_)) for rr_ in rows], ref[q], ORDER_BY.get(q), Decimal('0.01'))
+                    x['duckdb'] = 'equal' if ok else msg
         d['rows_first'] = rows_first
         d['rows_first_kept'] = [r_[:30] if isinstance(r_, list) else r_ for r_ in rows_first]
         shapes = [plan_shape(x['plan']) for x in d['cfg']]
@@ -343,8 +417,7 @@ def main():
                 d['cfg'][i]['stages'] = stage_times(tags + stmt, a.timeout)
         print('Q%s best: %s' % (q, ', '.join('%s %s ms' % (cfgs[i][0], d['cfg'][i]['best_ms']) for i in range(len(cfgs)))), flush=True)
         save()
-        if not se.alive():
-            r['died_on'] = q
+        if gone(se.shell('select count(*) from region;', 60)[1]) and not died('Q%s, timed runs' % q):
             break
     # the probe (--probe)
     for q in [x.zfill(2) for x in a.probe.split(',') if x]:
@@ -385,7 +458,7 @@ def main():
     r['seconds'] = round(time.time() - t0)
     save()
     print('done in %d s' % r['seconds'], flush=True)
-    return 0
+    return 3 if r.get('deaths') else 0
 
 
 if __name__ == '__main__':

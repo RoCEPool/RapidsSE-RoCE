@@ -2,6 +2,10 @@
 /* Engine.cpp -- Rapids Storage Engine                                        */
 /*============================================================================*/
 
+#include <execinfo.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#include <signal.h>
 #include "BASE.h"
 
 #include <signal.h>
@@ -1758,6 +1762,22 @@ void Engine::vSignalHandler(int iSignal)
 }
 */
 
+// The frames of the thread that failed, before anything else: write() and
+// backtrace_symbols_fd() only. What follows in vSignalHandler asks addr2line
+// for each frame, which takes seconds, and the node may be gone by then.
+// (addr2line -Cfe bin/rapidsse <offset> gives the lines later)
+static void vRawFrames(int iSignal, siginfo_t* pInfo, void*)
+{
+  char ac[160];
+  int n = snprintf(ac, sizeof(ac), "\nRAW FRAMES signal %d address %p thread %ld\n", iSignal,
+                   pInfo ? pInfo->si_addr : nullptr, (long) syscall(SYS_gettid));
+  if (write(STDERR_FILENO, ac, (size_t) n)) {}
+  void* aaFrame[48];
+  int nFrames = backtrace(aaFrame, 48);
+  backtrace_symbols_fd(aaFrame, nFrames, STDERR_FILENO);
+  if (write(STDERR_FILENO, "END RAW FRAMES\n", 15)) {}
+  Engine::vSignalHandler(iSignal);
+}
 
 void Engine::vSignalHandler(int iSignal)
 {
@@ -1831,8 +1851,12 @@ void Engine::vRegisterSignalHandler() {
   memset(&sa, 0, sizeof(sa));
   sigemptyset(&sa.sa_mask);
 
-  sa.sa_handler = vSignalHandler;
-  sa.sa_flags = SA_RESETHAND;
+  // (the first call loads what backtrace needs, not in the handler)
+  void* aaWarm[2];
+  backtrace(aaWarm, 2);
+
+  sa.sa_sigaction = vRawFrames;
+  sa.sa_flags = SA_RESETHAND | SA_SIGINFO;
 
   sigaction(SIGSEGV, &sa, 0);
   sigaction(SIGFPE, &sa, 0);
