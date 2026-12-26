@@ -995,6 +995,15 @@ eEC Stencil::eSynthesise(StageDef *pStageDef)
 
 			// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 			pOpSketch = pSketchSort(pStageDef, pOpDef);
+			// a limit right behind the sort: rows that come after that many others
+			// need not be sorted (CombinedSrc, IndexTree.cpp SortKeep)
+			if (i_Op + 1 < pStageDef->nItems() && pStageDef->pGet(i_Op + 1)->szOpNm()->bSame("limit"_Stz) &&
+			    ! AM::JOB::bHasTag("<optimiser_off_sort_keep>"_Stz) && ! AM::JOB::bHasTag("<optimiser_off_all>"_Stz)) {
+				std::string sN((const char*) pStageDef->pGet(i_Op + 1)->pArgDef_expr()->szArgVal()->azChar());
+				size_t a = sN.find_first_not_of(" \t\n"), b = sN.find_last_not_of(" \t\n");
+				if (a != std::string::npos && b - a < 6 && sN.find_first_not_of("0123456789", a) > b)
+					pOpSketch->m_nSortKeep = atoll(sN.c_str() + a);
+			}
 			vAppend(pOpSketch);
 
 			m_ePreviousStencil = SR_PL;

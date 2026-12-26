@@ -3437,6 +3437,70 @@ namespace {
   }
 }
 
+// A sort with a limit of N behind it put every row into the sorted tree with
+// all its columns, and the limit took the first N at the end (TPC-H Q10 at
+// SF100: 3.9 M rows of 200 bytes for 20). SortKeep holds the N best keys so
+// far, the worst on top of a heap: a row whose key comes after that one has N
+// rows before it and is dropped before its columns are copied. A row with an
+// equal key is kept, so the rows that come out are the same as without it.
+// Job tag /optimiser_off_sort_keep: not.
+namespace {
+  struct SortKeep {
+    IndexDef* pIndexDef = nullptr;
+    bool bInt = false;
+    std::vector<i8> aiHeap;                    // KE_INT, ascending
+    std::vector<std::vector<i8>> axHeap;       // copies of Key
+  };
+  inline Key* pKeyOf(std::vector<i8>& rx) { return (Key*) rx.data(); }
+}
+
+// 0: the row whose key is in the entry comes after nLimit others
+extern "C" i8 iExtern_SortKeep(void* aIndexInfo, i8 nLimit)
+{
+  IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
+  SortKeep* pKeep = (SortKeep*) pIndexInfo->m_aSortKeep;
+  if (! pKeep) {
+    pIndexInfo->m_aSortKeep = pKeep = new SortKeep;
+    pKeep->pIndexDef = (IndexDef*) pIndexInfo->m_aIndexDef;
+    pKeep->bInt = pKeep->pIndexDef->eKeyKind() == KE_INT;
+  }
+  IndexDef* pIndexDef = pKeep->pIndexDef;
+  if (pKeep->bInt) {
+    if (pIndexDef->bHasDescending())
+      return 1;                                // (the tree of integer keys knows no descending order)
+    const i8 iKey = ((Ent*) pIndexInfo->m_aEntInt)->iIntElm0();
+    std::vector<i8>& ai = pKeep->aiHeap;
+    if ((i8) ai.size() >= nLimit) {
+      if (iKey > ai.front()) return 0;
+      if (iKey == ai.front()) return 1;
+      std::pop_heap(ai.begin(), ai.end());
+      ai.pop_back();
+    }
+    ai.push_back(iKey);
+    std::push_heap(ai.begin(), ai.end());
+    return 1;
+  }
+  Key* pKey = ((Ent*) pIndexInfo->m_aEntInt)->aKey();
+  std::vector<std::vector<i8>>& ax = pKeep->axHeap;
+  auto bBefore = [pIndexDef](std::vector<i8>& a, std::vector<i8>& b) {
+    return Key::eCompare(pIndexDef, pKeyOf(a), pKeyOf(b)) == KC_BEFORE; };
+  std::vector<i8> xCopy;
+  if ((i8) ax.size() >= nLimit) {
+    eKC eOrder = Key::eCompare(pIndexDef, pKey, pKeyOf(ax.front()));
+    if (eOrder == KC_AFTER) return 0;
+    if (eOrder != KC_BEFORE) return 1;
+    std::pop_heap(ax.begin(), ax.end(), bBefore);
+    xCopy.swap(ax.back());
+    ax.pop_back();
+  }
+  const i8 nBytes = (i8) sizeof(i8) + pKey->nElmSeqSize();
+  xCopy.assign((size_t) (nBytes + 15) / 8, 0);
+  memcpy(xCopy.data(), pKey, (size_t) nBytes);
+  ax.push_back(std::move(xCopy));
+  std::push_heap(ax.begin(), ax.end(), bBefore);
+  return 1;
+}
+
 extern "C" void vExtern_HashJoinFree(void* aIndexInfo)
 {
   IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
@@ -3688,6 +3752,8 @@ static void* const C_GBYHASH_OFF = (void*) 1;
 extern "C" void vExtern_GbyHashFree(void* aIndexInfo)
 {
   IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
+  delete (SortKeep*) pIndexInfo->m_aSortKeep;
+  pIndexInfo->m_aSortKeep = nullptr;
   if (pIndexInfo->m_aGbyHash && pIndexInfo->m_aGbyHash != C_GBYHASH_OFF)
     delete (GbyHash*) pIndexInfo->m_aGbyHash;
   pIndexInfo->m_aGbyHash = nullptr;
