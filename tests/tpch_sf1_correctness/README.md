@@ -174,8 +174,9 @@ key_memo (EXISTS whose condition reads the joined table only is answered once a 
 doc/design/final-merge.md, stage_helpers (idle threads take a share of the rows of a stage;
 doc/design/stage-helpers.md, `SE_STAGE_HELPERS` in the environment of the node: how many), join_bloom_chain (a join filter also
 from the filter of a small table joined to the joined table; doc/design/join-filter.md), sort_keep (a sort
-with a limit behind it keeps the best N rows only) and topn_late (the best N groups before the wide
-columns; both doc/design/top-n.md).
+with a limit behind it keeps the best N rows only), topn_late (the best N groups before the wide
+columns; both doc/design/top-n.md), and wire_pack (row buffers go packed between nodes;
+doc/design/wire-pack.md; `SE_WIRE_PACK=0` in the environment of a node: never).
 
 Between the nodes of a cluster every node opens `SE_DATA_SOCKETS` (environment of the node,
 default one a partition of a node, 0: none) data connections to every other node next to the first connection; see
