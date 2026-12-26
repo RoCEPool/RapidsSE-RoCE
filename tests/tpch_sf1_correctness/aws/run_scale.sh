@@ -121,10 +121,10 @@ git -C "$REPO_DIR" lfs install --local >/dev/null 2>&1
 git -C "$REPO_DIR" lfs pull --include="shell/**,thirdparty/**" || fail "git lfs pull"
 done_ "commit $(git -C "$REPO_DIR" rev-parse --short=10 HEAD)"
 
-phase build "RapidsSE, -O2, $NCPU jobs"
+phase build "RapidsSE, -O2 with line tables, $NCPU jobs"
 ( cd "$REPO_DIR/src" && make -j "$NCPU" \
     CMAKE_ARGS="-DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DANTLR_BUILD_CPP_TESTS=OFF" \
-    CPPFLAGS="-std=c++17 -w -O2 -D__LINUX__" CFLAGS="-w -O2" ) > "$WORK/build.log" 2>&1 \
+    CPPFLAGS="-std=c++17 -w -O2 -g1 -D__LINUX__" CFLAGS="-w -O2" ) > "$WORK/build.log" 2>&1 \
   || { grep -n -B3 -A3 -E '\*\*\*|error:|fatal error|No rule|command not found|CMake Error' "$WORK/build.log" | tail -40 >> "$STATUS"; fail "build (see build.log)"; }
 [ -x "$REPO_DIR/bin/rapidsse" ] || fail "bin/rapidsse missing after the build"
 done_
@@ -250,7 +250,7 @@ if [ -n "${BASE_REF:-}" ]; then
     done
     ( cd "$BASE_DIR/src" && make -j "$NCPU" \
         CMAKE_ARGS="-DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DANTLR_BUILD_CPP_TESTS=OFF" \
-        CPPFLAGS="-std=c++17 -w -O2 -D__LINUX__" CFLAGS="-w -O2" ) >> "$WORK/base_build.log" 2>&1 \
+        CPPFLAGS="-std=c++17 -w -O2 -g1 -D__LINUX__" CFLAGS="-w -O2" ) >> "$WORK/base_build.log" 2>&1 \
       || { grep -n -E '\*\*\*|error:|fatal error|No rule' "$WORK/base_build.log" | tail -20 >> "$STATUS"; fail "build of $BASE_REF (see base_build.log)"; }
   fi
   BASE2=; HEAD2=
