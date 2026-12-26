@@ -1106,7 +1106,9 @@ void Parcel::vSendParcelViaSocket(Op *pSendOp)
     }
 
   // row buffers go packed (Socket::bPdsSend), but not for a job with this tag
-  Socket::rbNoPack() = AM::JOB::bHasTag("<optimiser_off_wire_pack>"_Stz) || AM::JOB::bHasTag("<optimiser_off_all>"_Stz);
+  // (a thread that sends for no job has none to ask)
+  Socket::rbNoPack() = MY::pJob() &&
+                       (AM::JOB::bHasTag("<optimiser_off_wire_pack>"_Stz) || AM::JOB::bHasTag("<optimiser_off_all>"_Stz));
 
   pSocket->vGrabWrite();
 
