@@ -73,6 +73,7 @@ struct IndexInfo {
   // before the lookup. 0 not decided yet, 1 tested, -1 not tested.
   i8    m_iKeysHere;
   const u8* m_auKeysHere;
+  void* m_aKeysHerePin;   // holds it as long as this state may read it
   u8    m_uKeysHereMask;
   i8    m_nKhSeen;
   i8    m_nKhPass;
