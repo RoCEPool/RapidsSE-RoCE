@@ -3663,6 +3663,12 @@ namespace {
   }
 }
 
+STORE::TopLatePlan& STORE::rTopLatePlan(void)
+{
+  static thread_local TopLatePlan xPlan;
+  return xPlan;
+}
+
 std::vector<STORE::BloomPlan>* STORE::pBloomPlans(bool bMake)
 {
   i8 iJob = iBloomJob();

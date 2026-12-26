@@ -139,6 +139,8 @@ eEC Stencil::eSynthesise(PipelineDef *pPipelineDef) {
 
   // join filters: before the code of any stage is made (Stencil::vBloomPlans)
   vBloomPlans(pPipelineDef);
+  // the best N groups before the wide columns (Stencil::vTopLatePlan)
+  vTopLatePlan(pPipelineDef);
 
   // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
   // synthesise the code for each stage
@@ -599,6 +601,233 @@ void Stencil::vBloomPlans(PipelineDef* pPipelineDef)
     }
   }
 }
+
+// The best N groups before the wide columns (TPC-H Q10: the revenue of each
+// customer, then customer and nation joined for seven columns, those rows
+// grouped again, sorted by the revenue, 20 of them wanted; at SF100 3.9 M rows
+// of 200 bytes went through three stages). The shape:
+//
+//   A   GROUP BY one key k, its rows hash cast on k (so its groups are whole)
+//   J   one or more joins, of a partitioned table by k first, each by one key
+//   B   GROUP BY columns with k (or the column joined to it) among them
+//   S   sort by one column of B, a sum, min or max of a column y of A; limit N
+//
+// Stages between A and J then join only the keys, count the rows of each k and
+// take the best N by y. J, B and S do the rest for those. Right whatever the
+// tables hold: a row of A that finds no partner is dropped by the joins of the
+// keys too; a k with one row is one group of B, and its value is y; a k with
+// more (the joined column is not unique) may be several groups or a multiple
+// of y, so every such k goes on and does not count for the limit (limitMore).
+// Job tags: /optimiser_off_topn_late: not. /topn_late_any: tables of any size.
+void Stencil::vTopLatePlan(PipelineDef* pPipelineDef)
+{
+  _static_
+
+  if (STORE::rbPreStagesNested())
+    return;
+  STORE::TopLatePlan& rPlan = STORE::rTopLatePlan();
+  rPlan = STORE::TopLatePlan();
+  if (AM::JOB::bHasTag("<optimiser_off_topn_late>"_Stz) || AM::JOB::bHasTag("<optimiser_off_all>"_Stz))
+    return;
+
+  auto sNm = [](OpDef* pOp) {
+    std::string s((const char*) pOp->szOpNm()->azChar());
+    for (char& c : s) c = (char) tolower(c);
+    return s; };
+  auto sArg = [](OpDef* pOp) {
+    return std::string(pOp->pArgDef_expr() ? (const char*) pOp->pArgDef_expr()->szArgVal()->azChar() : ""); };
+  // the operators in order, without those that only move rows
+  struct OneOp { OpDef* p; std::string sNm; i8 iStage; };
+  std::vector<OneOp> vOps;
+  for (i8 i = 0; i < pPipelineDef->nItems(); i++)
+    for (i8 j = 0; j < pPipelineDef->pGet(i)->nItems(); j++) {
+      OpDef* p = pPipelineDef->pGet(i)->pGet(j);
+      std::string s = sNm(p);
+      if (s != "pdsrow" && s != "dynamic" && s != "inflate" && s != "combined" && s != "next")
+        vOps.push_back({p, s, i});
+    }
+
+  // the items of a list "type T as N expr , type ..." : the type and the expression
+  struct Item { std::string sType, sExpr; };
+  auto vItems = [](const std::string& s) {
+    std::vector<Item> v;
+    static const std::regex re("^\\s*,?\\s*type\\s+([A-Za-z]+(?:\\s*\\(\\s*\\d+(?:\\s+\\d+)?\\s*\\))?)\\s*(?:as\\s+\\S+\\s+)?([\\s\\S]*?)\\s*,?\\s*$");
+    size_t a = s.find("type ");
+    while (a != std::string::npos) {
+      size_t b = s.find("type ", a + 5);
+      std::string sOne = s.substr(a, b == std::string::npos ? b : b - a);
+      std::smatch m;
+      if (! std::regex_match(sOne, m, re))
+        return std::vector<Item>();
+      v.push_back({m[1].str(), m[2].str()});
+      a = b;
+    }
+    return v; };
+  auto bSplit = [](const std::string& s, std::string& rsKeys, std::string& rsAggs) {
+    size_t g = s.find("groupBy"), a = s.find("aggregates");
+    if (g == std::string::npos || a == std::string::npos || a < g)
+      return false;
+    rsKeys = s.substr(g + 7, a - g - 7);
+    rsAggs = s.substr(a + 10);
+    return true; };
+  // "$n" -> n, else 0
+  auto iCol = [](const std::string& s) -> i8 {
+    return s.size() > 1 && s[0] == '$' && s.find_first_not_of("0123456789", 1) == std::string::npos ? atoll(s.c_str() + 1) : 0; };
+  auto sPos = [](i8 n) { return "$" + std::to_string((long long) n); };
+
+  static const std::regex reJoin("^\\s*BOUND\\s+\\$I1\\s+\\$(\\d+)\\s+==\\s*$");
+  static const std::regex reAgg("^\\)\\s*\\$(\\d+)\\s+(sum|min|max)$");
+  static const std::regex reSort("^\\s*type\\s+([A-Za-z]+(?:\\s*\\(\\s*\\d+(?:\\s+\\d+)?\\s*\\))?)\\s+\\$(\\d+)\\s*(ASC|DESC)?\\s*$");
+
+  for (size_t a = 1; a + 4 < vOps.size(); a++) {
+    // A, behind a hash of its key
+    if (vOps[a].sNm != "gbyagg" || vOps[a - 1].sNm != "hash" || vOps[a - 1].iStage >= vOps[a].iStage)
+      continue;
+    std::string sKeys, sAggs;
+    if (! bSplit(sArg(vOps[a].p), sKeys, sAggs))
+      continue;
+    std::vector<Item> vKeyA = vItems(sKeys), vA = vItems(sAggs), vHash = vItems(sArg(vOps[a - 1].p));
+    if (vKeyA.size() != 1 || vHash.size() != 1 || iCol(vKeyA[0].sExpr) == 0 || vHash[0].sExpr != vKeyA[0].sExpr || vA.size() < 2)
+      continue;
+    const i8 nA = (i8) vA.size();
+    i8 iKeyPos = 0;
+    bool bOk = true;
+    for (i8 i = 0; i < nA; i++) {
+      if (vA[i].sExpr == "$K1" && iKeyPos == 0) iKeyPos = i + 1;
+      bOk = bOk && (vA[i].sType.compare(0, 7, "INTEGER") == 0 || vA[i].sType.compare(0, 7, "DECIMAL") == 0);
+    }
+    if (! bOk || iKeyPos == 0 || vA[iKeyPos - 1].sType.compare(0, 7, "INTEGER") != 0)
+      continue;
+    // J
+    struct Join { std::string sTable, sIndex; i8 iKey; };
+    std::vector<Join> vJoin;
+    i8 nCols = nA, iPartner = 0, nRowsFirst = 0;      // iPartner: the column of the first table joined to k
+    size_t j = a + 1;
+    i8 iPrevStage = vOps[a].iStage;
+    for (; j < vOps.size() && bOk && vOps[j].sNm == "indexjoin"; j++) {
+      OpDef* p = vOps[j].p;
+      std::string sBound = sArg(p);
+      std::smatch m;
+      bOk = vOps[j].iStage > iPrevStage && p->m_pIndex_indexJoin && p->m_pStreamDef_arriving &&
+            p->m_pStreamDef_arriving->nColumns() == nCols && std::regex_match(sBound, m, reJoin);
+      if (! bOk)
+        break;
+      iPrevStage = vOps[j].iStage;
+      Index* pIx = p->m_pIndex_indexJoin;
+      Table* pT = pIx->pTable();
+      i8 iKey = atoll(m[1].str().c_str());
+      bOk = iKey >= 1 && iKey <= nCols && pIx->pIndexDef()->nColumns() == 1 &&
+            p->m_pStreamDef_arriving->pGetColumn(iKey - 1)->eColumnType() == CT_INTEGER;
+      if (vJoin.empty()) {
+        // (the N keys are broadcast to it: each row of it is in one partition)
+        bOk = bOk && iKey == iKeyPos && ! pT->bIsReplicated();
+        nRowsFirst = nTableRows(pT);
+        std::string sIx = sColBase(pIx->pIndexDef()->pGetColumn(0)->szColNm());
+        iPartner = nCols + iColOf(pT->pStreamDef(), sIx) + 1;
+        bOk = bOk && iPartner > nCols;
+      }
+      vJoin.push_back({(const char*) pT->szTableNm()->azChar(), (const char*) pIx->pIndexDef()->szIndexNm()->azChar(), iKey});
+      nCols += pT->pStreamDef()->nColumns();
+    }
+    if (! bOk || vJoin.empty() || j + 2 >= vOps.size())
+      continue;
+    // B
+    std::string sKeysB, sAggsB;
+    if (vOps[j].sNm != "gbyagg" || vOps[j].iStage <= iPrevStage || ! bSplit(sArg(vOps[j].p), sKeysB, sAggsB) ||
+        ! vOps[j].p->m_pStreamDef_arriving || vOps[j].p->m_pStreamDef_arriving->nColumns() != nCols)
+      continue;
+    bool bHasKey = false;
+    for (const Item& x : vItems(sKeysB))
+      bHasKey = bHasKey || iCol(x.sExpr) == iKeyPos || iCol(x.sExpr) == iPartner;
+    std::vector<Item> vB = vItems(sAggsB);
+    // S
+    std::string sSort = sArg(vOps[j + 1].p), sLimit = sArg(vOps[j + 2].p);
+    std::smatch mS, mY;
+    if (! bHasKey || vOps[j + 1].sNm != "sort" || vOps[j + 2].sNm != "limit" || ! std::regex_match(sSort, mS, reSort))
+      continue;
+    i8 iSorted = atoll(mS[2].str().c_str()), nLimit = atoll(sLimit.c_str());
+    if (iSorted < 1 || iSorted > (i8) vB.size() || nLimit < 1 || nLimit > 1000 ||
+        ! std::regex_match(vB[iSorted - 1].sExpr, mY, reAgg))
+      continue;
+    const i8 iY = atoll(mY[1].str().c_str());
+    if (iY < 1 || iY > nA || iY == iKeyPos)
+      continue;
+    const std::string sDir = mS[3].str() == "DESC" ? "DESC" : "ASC";
+    if (nRowsFirst < 100000 && ! AM::JOB::bHasTag("<topn_late_any>"_Stz))
+      continue;
+
+    // the stages; the first gives the types of A only and is not used
+    const std::string sInt = "INTEGER ( 19 )", sEnd = "    | combined 0\n    | next\n\n";
+    std::string s = "pipeline toplate\nbegin\n\n  stage S00 on origin :\n      start\n    | pulse     once\n    | next\n\n";
+    s += "  stage S01 on all partitions :\n      scan " + vJoin[0].sTable + "\n    | project \"";
+    for (i8 i = 0; i < nA; i++)
+      s += (i ? " , type " : "type ") + vA[i].sType + " as TL_A" + std::to_string((long long) i + 1) +
+           (vA[i].sType[0] == 'I' ? " 1" : " 1.00");
+    s += "\"\n" + sEnd;
+    // the columns kept, by their position with all columns of the joined tables
+    std::vector<i8> vKept;
+    for (i8 i = 1; i <= nA; i++) vKept.push_back(i);
+    auto iAt = [&vKept](i8 iFull) -> i8 {
+      for (size_t i = 0; i < vKept.size(); i++) if (vKept[i] == iFull) return (i8) i + 1;
+      return 0; };
+    i8 nFull = nA, iStage = 2;
+    char azStage[80];
+    for (size_t t = 0; t < vJoin.size() && bOk; t++) {
+      Table* pT = vOps[a + 1 + t].p->m_pIndex_indexJoin->pTable();
+      bOk = iAt(vJoin[t].iKey) > 0;
+      snprintf(azStage, sizeof(azStage), "  stage S%02lld on all partitions :\n", (long long) iStage++);
+      s += azStage;
+      s += "      indexJoin " + vJoin[t].sTable + " " + vJoin[t].sIndex + " \" BOUND $I1 " + sPos(iAt(vJoin[t].iKey)) + " == \"\n    | project \"";
+      const i8 nArr = (i8) vKept.size();
+      std::vector<i8> vNext;
+      for (i8 i = 1; i <= nA; i++) vNext.push_back(i);
+      for (size_t u = t + 1; u < vJoin.size(); u++)
+        if (vJoin[u].iKey <= nFull + pT->pStreamDef()->nColumns() && std::find(vNext.begin(), vNext.end(), vJoin[u].iKey) == vNext.end())
+          vNext.push_back(vJoin[u].iKey);
+      for (size_t i = 0; i < vNext.size(); i++) {
+        i8 iFrom = vNext[i] > nFull ? nArr + vNext[i] - nFull : iAt(vNext[i]);
+        bOk = bOk && iFrom > 0;
+        s += (i ? " , type " : "type ") + ((i8) i < nA ? vA[i].sType : sInt) + " as TL_" + ((i8) i < nA ? "A" : "F") +
+             std::to_string((long long) i + 1) + " " + sPos(iFrom);
+      }
+      s += "\"\n" + sEnd;
+      vKept = vNext;
+      nFull += pT->pStreamDef()->nColumns();
+    }
+    if (! bOk)
+      continue;
+    // one row a key, and how many it was
+    snprintf(azStage, sizeof(azStage), "  stage S%02lld on all partitions :\n", (long long) iStage++);
+    s += azStage;
+    s += "      gbyAgg \" groupBy type " + vA[iKeyPos - 1].sType + " as TL_K " + sPos(iKeyPos) + " aggregates ";
+    std::string sPrj;
+    for (i8 i = 0; i < nA; i++) {
+      s += (i ? " , type " : "type ") + vA[i].sType + " as TL_A" + std::to_string((long long) i + 1) +
+           (i + 1 == iKeyPos ? std::string(" $K1") : " ) " + sPos(i + 1) + " max");
+      sPrj += (i ? " , type " : "type ") + vA[i].sType + " as TL_A" + std::to_string((long long) i + 1) + " " + sPos(i + 1);
+    }
+    s += " , type " + sInt + " as TL_N ) " + sPos(iKeyPos) + " count \"\n" + sEnd;
+    // the best N of each partition, then of all
+    const std::string sBest = "      filter \" type BOOLEAN " + sPos(nA + 1) + " 1 limitMore \"\n    | sort \" type " + sInt + " " + sPos(nA + 1) +
+        " DESC , type " + vA[iY - 1].sType + " " + sPos(iY) + " " + sDir + " \"\n    | limit " + std::to_string((long long) nLimit) + "\n";
+    snprintf(azStage, sizeof(azStage), "  stage S%02lld on all partitions :\n", (long long) iStage++);
+    s += azStage + sBest + sEnd;
+    snprintf(azStage, sizeof(azStage), "  stage S%02lld on origin :\n", (long long) iStage++);
+    s += azStage + sBest + sEnd;
+    snprintf(azStage, sizeof(azStage), "  stage S%02lld on origin :\n", (long long) iStage++);
+    s += azStage;
+    s += "      project \"" + sPrj + "\"\n    | combined 0\n    | next broadcast\n\n";
+    s += "  stage S99 on origin :\n      output\n    | sink\n    | first\n\nend ;\n";
+    rPlan.sStmt = s;
+    rPlan.nStages = iStage - 2;
+    rPlan.sBefore = (const char*) pPipelineDef->pGet(vOps[a + 1].iStage)->szStageNm()->azChar();
+    if (AM::JOB::bHasTag(C_OPTIMISER_TRACE))
+      vTrace("top late: the best %lld by column %lld of the groups, before stage %s joins %s\n"_Stz,
+             nLimit, iY, (Stz*) rPlan.sBefore.c_str(), (Stz*) vJoin[0].sTable.c_str());
+    return;
+  }
+}
+
 
 /*----------------------------------------------------------------------------*/
 /*-- Public ------------------------------------------------------------------*/
