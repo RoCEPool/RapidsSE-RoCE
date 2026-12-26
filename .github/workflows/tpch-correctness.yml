@@ -444,6 +444,11 @@ jobs:
       - name: Data connections between the nodes, broadcast by key to the node that can need the row
         if: always()
         run: cd tests/tpch_sf1_correctness/scripts && python3 cluster_data_conns_check.py 4 2
+      - name: Row buffers packed for the way between nodes
+        if: always()
+        run: |
+          g++ -O1 -g -fsanitize=address -Isrc/base -o /tmp/wire_pack_test tests/wire_pack/wire_pack_test.cpp src/base/WirePack.cpp
+          /tmp/wire_pack_test
       - name: Q11 with its sub-query as a first pass and the groups in the partitions
         if: always()
         run: cd tests/tpch_sf1_correctness/scripts && python3 cluster_having_two_pass_check.py

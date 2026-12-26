@@ -5,6 +5,7 @@
 #include "BASE.h"
 
 #include "Socket.hpp"
+#include "WirePack.hpp"
 #include "Resources.hpp"
 #include "Marker.hpp"
 #include "AM.hpp"
@@ -368,11 +369,8 @@ bool Socket::bSendObject(Object* pObject, SysCall& roSysCall, eSY eSendWhy)
     bResult = fpObjSendFn(this, pObject, roSysCall);
 
   } else if (CN_PDS == eClass && Pds::bLiveParts(pObject, &nPdsFront, &iPdsBack)) {
-    // a row buffer: its members and the rows, then the skip list blocks and
-    // the footer; the receiver reads the counters in the first part to know
-    // how much follows (bPdsRecv)
-    bResult = bBytesSend(pObject,nPdsFront,roSysCall) &&
-              bBytesSend(aAdd<void*>(pObject,iPdsBack),nBytes - iPdsBack,roSysCall);
+    // a row buffer: only the parts that hold something, packed (bPdsRecv)
+    bResult = bPdsSend(pObject,nPdsFront,iPdsBack,roSysCall);
   } else if (gxLiveParts.eClass == (int) eClass) {
     // a stream definition: its header, then which parts follow (3 pairs of
     // offset and length, the count first; 0: all of it), then the parts
@@ -561,10 +559,93 @@ void Socket::vJobRecv_lowmem(Job* pJob) {
 }
 
 /*----------------------------------------------------------------------------*/
-/* The rest of a row buffer whose header is in pPds (see bSendObject): its    */
+/* What this thread sends goes unpacked                                       */
+/*----------------------------------------------------------------------------*/
+bool& Socket::rbNoPack(void)
+{
+  static thread_local bool st_bNoPack = false;
+  return st_bNoPack;
+}
+
+namespace
+{
+  // the strings and the blocks of a row buffer as WirePack wants them; false: it
+  // does not pack this one
+  bool bShapeOfPds(Pds* pPds, i8 nFront, i8 iBack, WIREPACK::Shape& rShape)
+  {
+    i8 iArea = (i8) ((const char*) pPds->m_xWsp.m_yaByteArea - (const char*) pPds);
+    if (BT_DATA != pPds->eBufferType() || pPds->m_xWsp.m_nTailItems < 2 || pPds->m_xWsp.m_nTailSize <= 0 || nFront < iArea)
+      return false;
+    rShape.nFront  = (size_t) (nFront - iArea);
+    rShape.nBack   = (size_t) (gxaSizeHeap[CN_PDS].m_nClassSize - iBack);
+    rShape.iBack   = (size_t) iBack;
+    rShape.nStride = (size_t) pPds->m_xWsp.m_nTailSize;
+    rShape.nBlocks = (size_t) pPds->m_xWsp.m_nTailItems;
+    return WIREPACK::bUsable(rShape);
+  }
+
+  // room for a packed buffer, one a thread
+  struct WireRoom
+  {
+    unsigned char* p = nullptr;
+    size_t n = 0;
+    ~WireRoom() { free(p); }
+    unsigned char* pOf(size_t nWanted)
+    {
+      if (nWanted > n) {
+        free(p);
+        p = (unsigned char*) malloc(nWanted);
+        n = p ? nWanted : 0;
+      }
+      return p;
+    }
+  };
+  thread_local WireRoom st_xWireRoom;
+}
+
+/*----------------------------------------------------------------------------*/
+/* Send a row buffer: its members up to the area, then a word, then the       */
+/* strings and the blocks. The word is 0 (they follow as they are) or the     */
+/* bytes that follow, packed (WirePack.hpp, doc/design/wire-pack.md): between */
+/* two nodes a row took 120 bytes for 15 bytes of values. The environment     */
+/* SE_WIRE_PACK=0 sends them as they are; a receiver takes both.              */
+/*----------------------------------------------------------------------------*/
+bool Socket::bPdsSend(Object* pObject, i8 nFront, i8 iBack, SysCall& roSysCall)
+{
+  _precondition_(_MAGIC_,CN_SOCKET,_FOOTER_);
+
+  static const char* const st_azPack = getenv("SE_WIRE_PACK");
+  static const bool st_bPack = ! st_azPack || strcmp(st_azPack,"0") != 0;
+  const i8 C_WORTH = 2048;                  // fewer bytes go as they are
+
+  Pds* pPds = (Pds*) pObject;
+  i8 nBytes = gxaSizeHeap[CN_PDS].m_nClassSize;
+  i8 iArea = (i8) ((const char*) pPds->m_xWsp.m_yaByteArea - (const char*) pPds);
+  i8 nPlain = nFront - iArea + nBytes - iBack;
+  WIREPACK::Shape xShape;
+  if (st_bPack && ! rbNoPack() && nPlain >= C_WORTH && bShapeOfPds(pPds,nFront,iBack,xShape)) {
+    unsigned char* pOut = st_xWireRoom.pOf((size_t) iArea + sizeof(i8) + WIREPACK::nBound(xShape));
+    if (pOut) {
+      unsigned char* pWord = pOut + iArea;
+      i8 nPacked = (i8) WIREPACK::nPack(xShape, pPds->m_xWsp.m_yaByteArea, (const unsigned char*) pObject + iBack, pWord + sizeof(i8));
+      if (nPacked < nPlain) {
+        memcpy(pOut, (const void*) pObject, (size_t) iArea);
+        memcpy(pWord, &nPacked, sizeof(i8));
+        return bBytesSend(pOut, iArea + (i8) sizeof(i8) + nPacked, roSysCall);
+      }
+    }
+  }
+  i8 nNone = 0;
+  return bBytesSend(pObject, iArea, roSysCall) && bBytesSend(&nNone, sizeof(nNone), roSysCall) &&
+         (nFront == iArea || bBytesSend(aAdd<void*>(pObject,iArea), nFront - iArea, roSysCall)) &&
+         bBytesSend(aAdd<void*>(pObject,iBack), nBytes - iBack, roSysCall);
+}
+
+/*----------------------------------------------------------------------------*/
+/* The rest of a row buffer whose header is in pPds (see bPdsSend): its       */
 /* members up to the area, with the counters that say how much of the area    */
-/* was sent, the rows at the front, then the blocks at the back and the       */
-/* footer. A sender with SE_ENV_PDS_WHOLE sends all of it: set it on every    */
+/* was sent, the word, the strings at the front, the blocks at the back and   */
+/* the footer. A sender with SE_ENV_PDS_WHOLE sends all of it: set it on every    */
 /* node or on none.                                                           */
 /*----------------------------------------------------------------------------*/
 bool Socket::bPdsRecv(Object* pPds, SysCall& roSysCall)
@@ -578,6 +659,24 @@ bool Socket::bPdsRecv(Object* pPds, SysCall& roSysCall)
     return false;
   if (! Pds::bLiveParts(pPds, &nFront, &iBack))
     return bBytesRecv(aAdd<void*>(pPds,iArea), nSize - iArea, roSysCall);
+  i8 nPacked = 0;
+  if (! bBytesRecv(&nPacked, sizeof(nPacked), roSysCall))
+    return false;
+  if (nPacked) {
+    WIREPACK::Shape xShape;
+    if (! bShapeOfPds((Pds*) pPds, nFront, iBack, xShape) || nPacked < 0 || nPacked > (i8) WIREPACK::nBound(xShape)) {
+      vTrace("Socket::bPdsRecv : a packed row buffer that cannot be one\n"_Stz);
+      return false;
+    }
+    unsigned char* pIn = st_xWireRoom.pOf((size_t) nPacked);
+    if (! pIn || ! bBytesRecv(pIn, nPacked, roSysCall))
+      return false;
+    bool bResult = WIREPACK::bUnpack(xShape, pIn, (size_t) nPacked, (unsigned char*) ((Pds*) pPds)->m_xWsp.m_yaByteArea,
+                                     (unsigned char*) pPds + iBack);
+    if (! bResult)
+      vTrace("Socket::bPdsRecv : a packed row buffer that does not unpack\n"_Stz);
+    return bResult;
+  }
   if (nFront > iArea && ! bBytesRecv(aAdd<void*>(pPds,iArea), nFront - iArea, roSysCall))
     return false;
   return bBytesRecv(aAdd<void*>(pPds,iBack), nSize - iBack, roSysCall);
