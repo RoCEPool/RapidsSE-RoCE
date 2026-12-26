@@ -30,6 +30,7 @@ extern char* aExtern_HashJoinStr(void* aIndexInfo, const char* szStr) __attribut
 extern void* aExtern_HashJoinFirst(void* aIndexInfo, i8 iKey) __attribute__((weak_import));
 extern void vExtern_JoinHashAttach(void* aIndexInfo) __attribute__((weak_import));
 extern i8 iExtern_KeyMemo(void* aIndexInfo) __attribute__((weak_import));
+extern i8 iExtern_SortKeep(void* aIndexInfo, i8 nLimit) __attribute__((weak_import));
 extern void vExtern_KeyMemoSet(void* aIndexInfo, i8 iAnswer) __attribute__((weak_import));
 extern unsigned char* aExtern_ColCacheJoinPred(i8 iBuffer, u8 uPredId, i8* pnRows) __attribute__((weak_import));
 extern void vExtern_PotAllotRowPdsDir(void* aDynamicT, i8 iDir, byte* aMixIn, i8 iMixInLen, char** aazStrArea, i8* pnMaxStrAreaLen) __attribute__((weak_import));

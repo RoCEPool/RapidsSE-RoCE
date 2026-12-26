@@ -44,6 +44,30 @@ pushdown), so those rows are never made.
 - Expressions `bloomHas` and `bloomAdd` (`OpSketch.cpp`, `FunctionMacros.h`,
   `Symbol::bIs_Bol_Fn`).
 
+## The filter one table further on
+
+TPC-H Q07 at SF100 (two nodes, 48 partitions): lineitem is joined to the orders
+of French and German customers, 14.6 million rows go on to the join of
+supplier, and 1.2 million of them (8%) pass `n_name in ('FRANCE', 'GERMANY')`
+behind the join of nation. supplier has no filter of its own, so nothing was
+planned. When the statement has no filter on T itself, `vBloomPlans` now looks
+for a later join of a replicated table R by a column that T brought in, with a
+filter on R's columns only behind it, and only joins, filters and projections
+in between. The stages in front are then six: scan T for its key and that
+column, join R, filter, and on as above. Job tag
+`/optimiser_off_join_bloom_chain`: not.
+
+Local SF1, two nodes with two partitions each, Q07, same rows:
+
+| | without | with |
+|---|---|---|
+| rows to the join of supplier | 148,370 | 11,723 |
+| execute, ms | 97 to 100 | 72 to 74 |
+
+With two nodes of six partitions on the same two cores there was no gain (124
+to 132 ms without, 131 to 135 with). No other TPC-H query changes. Not
+measured at SF100 yet.
+
 ## Measured locally (SF1, two nodes, 4 partitions each)
 
 `select count(*), sum(l_extendedprice) from orders, lineitem, part where

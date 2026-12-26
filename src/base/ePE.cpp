@@ -40,6 +40,7 @@ Stz* aPE[PE_ENUMS]
   /*   */ "PE_XYR"_Stz,
   /*   */ "PE_BLH"_Stz,
   /*   */ "PE_BLA"_Stz,
+  /*   */ "PE_LMM"_Stz,
 //  /*   */ "PE_ENUMS"_Stz
 };
 
