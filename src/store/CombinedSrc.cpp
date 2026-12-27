@@ -1325,6 +1325,8 @@ void CombinedSrc::vJoinHashAttach(OpSketch* pOpSketch, char* azInit)
   if (! azComma || ! azEol || azComma > azEol)
     return;
   std::string sCall = "    vExtern_JoinHashAttach(" + std::string(azInfo, azComma - azInfo) + ");\n";
+  if (AM::JOB::bHasTag("<optimiser_off_join_near>"_Stz))
+    sCall += "    (" + std::string(azInfo, azComma - azInfo) + ")->m_nPartSeen = 1 << 30;    // (vJoinPartsRange)\n";
   vInsertText(azEol + 1, sCall.c_str());
 }
 

@@ -3266,6 +3266,8 @@ namespace {
 // Not used when the keys go down more often than once in 32 rows or a key is
 // looked for in more than 4 parts on average.
 namespace {
+  const i8 C_PARTS_SEEN = 256;
+
   std::shared_ptr<JoinHash> pJoinPartsBuild(IndexTree* pIndexTree)
   {
     std::shared_ptr<JoinHash> pHash = std::make_shared<JoinHash>();
@@ -3369,14 +3371,32 @@ namespace {
     // the last part that starts at or before the key
     i8 i = pIndexInfo->m_iJoinPart;
     if (i < nParts && aiLo[i] <= iKey) {
-      const i8 iStop = std::min(nParts - 1, i + 8);
-      while (i < iStop && aiLo[i + 1] <= iKey)
-        i++;
-      if (i == iStop && i + 1 < nParts && aiLo[i + 1] <= iKey)
-        i = std::upper_bound(aiLo.begin() + i + 1, aiLo.end(), iKey) - aiLo.begin() - 1;
+      i8 nStep = 1;
+      while (i + nStep < nParts && aiLo[i + nStep] <= iKey) {
+        i += nStep;
+        nStep *= 2;
+      }
+      i = std::upper_bound(aiLo.begin() + i, aiLo.begin() + std::min(nParts, i + nStep), iKey) - aiLo.begin() - 1;
     }
-    else
-      i = std::upper_bound(aiLo.begin(), aiLo.end(), iKey) - aiLo.begin() - 1;
+    else {
+      // (often only a few back)
+      const i8 iBack = std::max((i8) 0, i - 16);
+      if (i < nParts && aiLo[iBack] <= iKey)
+        i = std::upper_bound(aiLo.begin() + iBack, aiLo.begin() + i, iKey) - aiLo.begin() - 1;
+      else
+        i = std::upper_bound(aiLo.begin(), aiLo.end(), iKey) - aiLo.begin() - 1;
+    }
+    // Rows that arrive in the order of the key are joined as they arrive, and
+    // no more are stored for a hash join (vHashJoinPosition_int): each finds
+    // its part next to the one before. TPC-H Q09 at SF100 stored 33 million
+    // rows, made a hash table of them and scanned orders for them, 1.5 us a
+    // row; they come in the order of l_orderkey.
+    // Job tag /optimiser_off_join_near: they are stored.
+    if (pIndexInfo->m_nPartSeen < C_PARTS_SEEN) {
+      pIndexInfo->m_nPartNear += i >= pIndexInfo->m_iJoinPart - 16 && i <= pIndexInfo->m_iJoinPart + 64;
+      if (++pIndexInfo->m_nPartSeen == C_PARTS_SEEN && pIndexInfo->m_nPartNear * 8 >= C_PARTS_SEEN * 7)
+        pIndexInfo->m_bJoinHashSmall = 1;
+    }
     i8 n = 0;
     if (i >= 0) {
       pIndexInfo->m_iJoinPart = i;

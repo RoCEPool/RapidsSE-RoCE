@@ -228,6 +228,8 @@ Dynamic::Dynamic(LogicUnit* pLogicUnit)
     m_xDynamicT.m_xIndexInfoT[iIndex].m_auJoinRef = nullptr;
     m_xDynamicT.m_xIndexInfoT[iIndex].m_nJoinRef = 0;
     m_xDynamicT.m_xIndexInfoT[iIndex].m_iJoinPart = 0;
+    m_xDynamicT.m_xIndexInfoT[iIndex].m_nPartSeen = 0;
+    m_xDynamicT.m_xIndexInfoT[iIndex].m_nPartNear = 0;
     m_xDynamicT.m_xIndexInfoT[iIndex].m_aKeyMemo = nullptr;
     m_xDynamicT.m_xIndexInfoT[iIndex].m_aSortKeep = nullptr;
     m_xDynamicT.m_xIndexInfoT[iIndex].m_bKeyMemoOff = 0;
@@ -276,6 +278,8 @@ Dynamic::Dynamic(LogicUnit* pLogicUnit)
     m_xDynamicT.m_xIndexInfoJ[iIndex].m_auJoinRef = nullptr;
     m_xDynamicT.m_xIndexInfoJ[iIndex].m_nJoinRef = 0;
     m_xDynamicT.m_xIndexInfoJ[iIndex].m_iJoinPart = 0;
+    m_xDynamicT.m_xIndexInfoJ[iIndex].m_nPartSeen = 0;
+    m_xDynamicT.m_xIndexInfoJ[iIndex].m_nPartNear = 0;
     m_xDynamicT.m_xIndexInfoJ[iIndex].m_aKeyMemo = nullptr;
     m_xDynamicT.m_xIndexInfoJ[iIndex].m_aSortKeep = nullptr;
     m_xDynamicT.m_xIndexInfoJ[iIndex].m_bKeyMemoOff = 0;
@@ -318,6 +322,8 @@ Dynamic::Dynamic(LogicUnit* pLogicUnit)
     m_xDynamicT.m_xIndexInfoPL[iIndex].m_auJoinRef = nullptr;
     m_xDynamicT.m_xIndexInfoPL[iIndex].m_nJoinRef = 0;
     m_xDynamicT.m_xIndexInfoPL[iIndex].m_iJoinPart = 0;
+    m_xDynamicT.m_xIndexInfoPL[iIndex].m_nPartSeen = 0;
+    m_xDynamicT.m_xIndexInfoPL[iIndex].m_nPartNear = 0;
     m_xDynamicT.m_xIndexInfoPL[iIndex].m_aKeyMemo = nullptr;
     m_xDynamicT.m_xIndexInfoPL[iIndex].m_aSortKeep = nullptr;
     m_xDynamicT.m_xIndexInfoPL[iIndex].m_bKeyMemoOff = 0;

@@ -72,6 +72,8 @@ struct IndexInfo {
   u8*   m_auJoinRef;
   i8    m_nJoinRef;
   i8    m_iJoinPart;
+  i8    m_nPartSeen;     // keys asked for so far, and those near the one before
+  i8    m_nPartNear;
   i8    m_bJoinHashSmall; // it fits the cache: a hash join stores no rows, each is joined as it arrives
   // the keys of this partition of the joined index (IndexTree.cpp,
   // iExtern_IndexKeyHere): an arriving row whose key is not in it is dropped
