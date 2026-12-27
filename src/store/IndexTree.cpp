@@ -2720,7 +2720,7 @@ extern "C" i8 iExtern_HashJoinMode(void* aIndexInfo, i8 iFlags)
   // the Bloom filter: 16 bits per key, two bits per key (job tag
   // /optimiser_off_hash_join_bloom: none, every entry looks in the hash)
   if (iFlags & 4)
-    return 1;
+    return (iFlags & 64) ? 2 : 1;
   if (pRows == pHash)
     pHash->vBloom();
   pIndexInfo->m_auHjBloom = pRows->auBloom.data();
@@ -3443,10 +3443,14 @@ namespace {
     // its part next to the one before. TPC-H Q09 at SF100 stored 33 million
     // rows, made a hash table of them and scanned orders for them, 1.5 us a
     // row; they come in the order of l_orderkey.
+    // Not while threads of the node are idle: they can look stored rows up
+    // (JoinHelpers), and cannot help with rows joined as they arrive. TPC-H Q07
+    // at SF10 with 6 partitions on 12 threads: 370 ms against 249.
     // Job tag /optimiser_off_join_near: they are stored.
     if (pIndexInfo->m_nPartSeen < C_PARTS_SEEN) {
       pIndexInfo->m_nPartNear += i >= pIndexInfo->m_iJoinPart - 16 && i <= pIndexInfo->m_iJoinPart + 64;
-      if (++pIndexInfo->m_nPartSeen == C_PARTS_SEEN && pIndexInfo->m_nPartNear * 8 >= C_PARTS_SEEN * 7)
+      if (++pIndexInfo->m_nPartSeen == C_PARTS_SEEN && pIndexInfo->m_nPartNear * 8 >= C_PARTS_SEEN * 7 &&
+          ! STORE::STAGEHELP::bRoom())
         pIndexInfo->m_bJoinHashSmall = 1;
     }
     i8 n = 0;

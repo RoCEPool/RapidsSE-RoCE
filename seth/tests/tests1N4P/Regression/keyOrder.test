@@ -96,6 +96,59 @@ rows: (0, 405)
       (9, 139)
 
 /optimiser_off_join_hash
+/optimiser_off_hash_join_bloom
+select n, count(*) from (select id, count(ok) as n from ${testName2}_c left outer join ${testName2}_o on id = ck and s not like '%special%' group by id) t group by n having count(*) > 90;
+rows: (0, 405)
+      (2, 163)
+      (3, 275)
+      (4, 407)
+      (5, 434)
+      (6, 411)
+      (7, 290)
+      (8, 223)
+      (9, 139)
+
+/optimiser_off_join_hash
+/optimiser_off_hash_join_bloom
+/optimiser_off_hash_join_count
+select n, count(*) from (select id, count(ok) as n from ${testName2}_c left outer join ${testName2}_o on id = ck and s not like '%special%' group by id) t group by n having count(*) > 90;
+rows: (0, 405)
+      (2, 163)
+      (3, 275)
+      (4, 407)
+      (5, 434)
+      (6, 411)
+      (7, 290)
+      (8, 223)
+      (9, 139)
+
+/optimiser_off_join_hash
+/optimiser_off_hash_join_scan
+select n, count(*) from (select id, count(ok) as n from ${testName2}_c left outer join ${testName2}_o on id = ck and s not like '%special%' group by id) t group by n having count(*) > 90;
+rows: (0, 405)
+      (2, 163)
+      (3, 275)
+      (4, 407)
+      (5, 434)
+      (6, 411)
+      (7, 290)
+      (8, 223)
+      (9, 139)
+
+/optimiser_off_join_hash
+/optimiser_off_hash_join_scan_batch
+select n, count(*) from (select id, count(ok) as n from ${testName2}_c left outer join ${testName2}_o on id = ck and s not like '%special%' group by id) t group by n having count(*) > 90;
+rows: (0, 405)
+      (2, 163)
+      (3, 275)
+      (4, 407)
+      (5, 434)
+      (6, 411)
+      (7, 290)
+      (8, 223)
+      (9, 139)
+
+/optimiser_off_join_hash
 /hash_join_replay
 select n, count(*) from (select id, count(ok) as n from ${testName2}_c left outer join ${testName2}_o on id = ck and s not like '%special%' group by id) t group by n having count(*) > 90;
 rows: (0, 405)

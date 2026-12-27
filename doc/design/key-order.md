@@ -32,7 +32,8 @@ cached cells): less than a byte a row. A key is looked for in the parts that may
 part of the key before.
 
 - Rows that arrive in the order of the key too are joined as they come; none are stored for a hash
-  join. Job tag `/optimiser_off_join_near`: they are stored.
+  join. Not when threads of the node are idle at that moment: they can look stored rows up, and cannot
+  help with rows joined as they come. Job tag `/optimiser_off_join_near`: always stored.
 - `SE_JOIN_PARTS=0` in the environment of the node: never parts; `1`: for a table of any size.
   `SE_JOINHASH_MB`: the budget, for tests.
 
