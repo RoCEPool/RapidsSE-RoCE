@@ -2026,8 +2026,7 @@ namespace {
     // scan: the buffers of the joined table partition and the cached cells
     // of its key column, read in place of a walk of the index
     struct ScanBuf { i8 iBuffer; i8 nHeads; const i8* aiKeys; void* pPin; void* pCrw; std::vector<const i8*> vaiRange; std::vector<const i8*> vaiFilter; const i8* aiPair = nullptr;
-                     // the narrow copies of the key and the pair column, or null, and those of the ranges and filters
-                     const ColNarrow* pKeyN = nullptr; const ColNarrow* pPairN = nullptr;
+                     // the narrow copies of the columns of the ranges and filters, or null
                      std::vector<const ColNarrow*> vpRangeN; std::vector<const ColNarrow*> vpFilterN; };
     std::vector<ScanBuf> vScan;
     // scan: ranges [lo, hi] of columns of the joined table that a row must be
@@ -2067,6 +2066,10 @@ namespace {
     void vPieces(void)
     {
       std::call_once(oPieces, [this] {
+        // (noted as the rows were stored, aInsert; not when they are the node's)
+        if (vaPiece.size() == (size_t) ((nRows + C_REPLAY_PIECE - 1) / C_REPLAY_PIECE))
+          return;
+        vaPiece.clear();
         i8 i = 0;
         vaPiece.reserve(nRows / C_REPLAY_PIECE + 1);
         for (char* aRow = aAllFirst; aRow; aRow = *(char**) (aRow + 8), i++)
@@ -2136,6 +2139,8 @@ namespace {
       else
         aAllFirst = aRow;
       aAllLast = aRow;
+      if (nRows % C_REPLAY_PIECE == 0)
+        vaPiece.push_back(aRow);
       nRows++;
       bBuilt = false;
       return aRow + 24;
@@ -2363,8 +2368,6 @@ static bool bHashJoinScanPrepare(IndexInfo* pIndexInfo, HashJoin* pHash)
     if (! aiKeys)
       return false;
     pHash->vScan.push_back(HashJoin::ScanBuf{(i8) (uHead0 >> 20), nHeads, aiKeys, pPin, (void*) pCrwBuffer, {}, {}, nullptr});
-    if (pHash->bNarrow)
-      pHash->vScan.back().pKeyN = pColCacheNarrow(pPin);
     if (pHash->pStore()->iPairCell >= 0) {
       void* pPinPair = nullptr;
       const i8* aiPair = aColCacheColumn(pCrwBuffer, pHash->pStore()->iPairCol, &pPinPair);
@@ -2372,8 +2375,6 @@ static bool bHashJoinScanPrepare(IndexInfo* pIndexInfo, HashJoin* pHash)
         return false;
       pHash->vRangePin.push_back(pPinPair);
       pHash->vScan.back().aiPair = aiPair;
-      if (pHash->bNarrow)
-        pHash->vScan.back().pPairN = pColCacheNarrow(pPinPair);
     }
     nRows += nHeads;
     return true;
@@ -2413,18 +2414,14 @@ static const std::atomic<u8>* auJoinFilterWords(i8 iCode, u8* puMask);
 extern "C" i8 iExtern_BloomHas(i8 iKey, i8 iCode);
 
 namespace {
-  // no second column
-  struct NoCells { static const bool bHas = false; i8 operator[](i8) const { return 0; } };
-  template <class T> struct SomeCells : ColCells<T> { static const bool bHas = true; };
-
   // f with the cells of a column: of its narrow copy when it has one
   template <class F> i8 nWithCells(const ColNarrow* p, const i8* aiCells, F f)
   {
     if (p && p->nBytes == 4)
-      return f(SomeCells<unsigned int>{{(const unsigned int*) p->a, p->iBase, p->nShift}});
+      return f(ColCells<unsigned int>{(const unsigned int*) p->a, p->iBase, p->nShift});
     if (p && p->nBytes == 2)
-      return f(SomeCells<unsigned short>{{(const unsigned short*) p->a, p->iBase, p->nShift}});
-    return f(SomeCells<i8>{{aiCells, 0, 0}});
+      return f(ColCells<unsigned short>{(const unsigned short*) p->a, p->iBase, p->nShift});
+    return f(ColCells<i8>{aiCells, 0, 0});
   }
 }
 
@@ -2435,8 +2432,8 @@ namespace {
 // of the row eight ahead fetched meanwhile. Row by row each of these tests
 // was a jump the processor could not predict (job tag
 // /optimiser_off_hash_join_scan_batch: row by row).
-template <class K, class P>
-static i8 nHashJoinScanBatch(IndexInfo* pIndexInfo, HashJoin* pHash, const HashJoin::ScanBuf& rBuf, const K aiKeys, const P aiPair)
+template <bool bPair>
+static i8 nHashJoinScanBatch(IndexInfo* pIndexInfo, HashJoin* pHash, const HashJoin::ScanBuf& rBuf, const i8* const aiKeys, const i8* const aiPair)
 {
   const u8* auBloom = pIndexInfo->m_auHjBloom;
   const u8 uBloomMask = pIndexInfo->m_uHjBloomMask;
@@ -2447,11 +2444,11 @@ static i8 nHashJoinScanBatch(IndexInfo* pIndexInfo, HashJoin* pHash, const HashJ
   const i8 nRange = (i8) rBuf.vaiRange.size();
   i8* aiOut = pHash->aiScanHit.data();
   auto uHashAt = [aiPair, aiKeys](i8 k) {
-    return P::bHas ? HashJoin::uHash2(aiKeys[k], aiPair[k]) : HashJoin::uHash(aiKeys[k]);
+    return bPair ? HashJoin::uHash2(aiKeys[k], aiPair[k]) : HashJoin::uHash(aiKeys[k]);
   };
   // (the slot holds the key; its cell is that of its first row)
   auto bSlotOf = [aiPair, aiKeys, pSlots](const HashJoin::Slot& x, i8 k) {
-    return x.iKey == aiKeys[k] && (! P::bHas || pSlots->iPairOf(x.aFirst) == aiPair[k]);
+    return x.iKey == aiKeys[k] && (! bPair || pSlots->iPairOf(x.aFirst) == aiPair[k]);
   };
   i8 nHits = 0;
   i8 iPrevKey = 0;
@@ -2542,11 +2539,11 @@ static i8 nHashJoinScanBatch(IndexInfo* pIndexInfo, HashJoin* pHash, const HashJ
         __builtin_prefetch(&axSlot[uHashAt(bAll ? j + 8 : (i8) aiSel[j + 8]) & uMask]);
       // (a pair is compared with the stored row of the slot, and the row handler
       // reads that row next)
-      if (P::bHas && j + 4 < nSel)
+      if (bPair && j + 4 < nSel)
         __builtin_prefetch(axSlot[uHashAt(bAll ? j + 4 : (i8) aiSel[j + 4]) & uMask].aFirst + 24);
       i8 iKey = aiKeys[k];
       char* aFirst;
-      if (bPrev && iKey == iPrevKey && ! P::bHas)
+      if (bPrev && iKey == iPrevKey && ! bPair)
         aFirst = aPrev;
       else {
         aFirst = nullptr;
@@ -2639,13 +2636,10 @@ extern "C" i8 iExtern_HashJoinScanHits(void* aIndexInfo, i8 i, i8* piBuffer, voi
   const i8* const* aaiRange = rBufW.vaiRange.data();
   const i8 nRange = (i8) rBufW.vaiRange.size();
   if (pHash->bScanBatch && rBuf.nHeads > 0) {
-    nHits = nWithCells(rBuf.pKeyN, aiKeyCells, [&](auto xKey) -> i8 {
-      if (! aiPair)
-        return nHashJoinScanBatch(pIndexInfo, pHash, rBufW, xKey, NoCells());
-      return nWithCells(rBuf.pPairN, aiPair, [&](auto xPair) -> i8 {
-        return nHashJoinScanBatch(pIndexInfo, pHash, rBufW, xKey, xPair);
-      });
-    });
+    // (the keys are the cells: a narrow copy of them did not pay, what passes
+    // the Bloom filter reads the cells again)
+    nHits = aiPair ? nHashJoinScanBatch<true>(pIndexInfo, pHash, rBufW, aiKeyCells, aiPair)
+                   : nHashJoinScanBatch<false>(pIndexInfo, pHash, rBufW, aiKeyCells, nullptr);
   }
   else
   for (i8 k = 0; k < rBuf.nHeads; k++) {
@@ -2980,7 +2974,7 @@ extern "C" void vExtern_HashJoinRun(void* aDynamicT, void* afHandler, i8 bHelp)
   xJ.bNarrow = pHash->bNarrow;
   xJ.vScan.reserve(pHash->vScan.size());
   for (const HashJoin::ScanBuf& x : pHash->vScan)
-    xJ.vScan.push_back(HashJoin::ScanBuf{x.iBuffer, x.nHeads, x.aiKeys, nullptr, x.pCrw, {}, {}, x.aiPair, x.pKeyN, x.pPairN});
+    xJ.vScan.push_back(HashJoin::ScanBuf{x.iBuffer, x.nHeads, x.aiKeys, nullptr, x.pCrw, {}, {}, x.aiPair});
 
   STORE::StageHelp xHelp;
   xHelp.nPieces = nPieces;

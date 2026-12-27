@@ -113,7 +113,7 @@ bytes a row to drop most of them. The cells of one buffer of a column lie close
 together, so the first scan that tests a column makes a second copy of it: the
 least cell, a shift (the bits that are the same in all; a DECIMAL has its scale
 in the low 8) and an offset of 1, 2 or 4 bytes a row. l_shipdate and l_quantity
-take 2 bytes, l_discount 1, the keys 4. A buffer with a NULL in the column, a
+take 2 bytes, l_discount 1, l_suppkey 4. A buffer with a NULL in the column, a
 string column, or one whose cells are 2^32 or more steps apart has no such copy,
 and neither has one that does not fit the budget; the cells are read then.
 
@@ -121,8 +121,8 @@ and neither has one that does not fit the budget; the cells are read then.
   >, >=, BETWEEN; dates, integers, decimals) and < between two columns. A decimal
   literal is brought to the scale of the column; with more digits than it, the
   filter runs on the cells.
-- The scan of a hash join: the ranges, the join filters, the key and the second
-  key.
+- The scan of a hash join: the ranges and the join filters. (The keys too did not
+  pay: what passes the Bloom filter reads the cells again.)
 
 The loops are compiled for AVX2 as well and chosen when the node starts. What a
 row that passes hands on is still read from the 8-byte cells. Job tag
