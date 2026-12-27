@@ -1307,6 +1307,104 @@ void CombinedSrc::vHashJoinMark(char* azFrom)
   vAppendText(sCode.c_str());
 }
 
+// A left outer hash join and behind it a GROUP BY of arriving columns with one
+// COUNT of a column of the joined table (TPC-H Q13: the orders of each
+// customer): every joined row looked its group up, another place of a large
+// table each time, and helper threads made groups of their own that had to be
+// merged. Here the scan counts in the stored row; at the end each stored row
+// makes its group and gives it the count. The rows a scan did not join are
+// those with a count of 0, so no mark is needed.
+// Only when nothing but a projection is between the two.
+// Job tag /optimiser_off_hash_join_count: not.
+void CombinedSrc::vHashJoinCount(void)
+{
+  _precondition_(_ADDRESS_,_MAGIC_,CN_COMBINEDSRC,_FOOTER_);
+
+  if (AM::JOB::bHasTag("<optimiser_off_hash_join_count>"_Stz) || AM::JOB::bHasTag("<optimiser_off_all>"_Stz))
+    return;
+  char* azHandler = nullptr;
+  for (char* a = m_azCodeCrs - 16; a > m_caCode; a--)
+    if (strncmp(a, "int iPdsRowHandler_", 19) == 0 && a[-1] == '\n') {
+      azHandler = a;
+      break;
+    }
+  if (! azHandler || m_iHgBefore >= azHandler - m_caCode || m_iHgInside >= azHandler - m_caCode)
+    return;
+  std::string sCode(azHandler, m_azCodeCrs - azHandler);
+  auto pOnly = [&sCode](const std::string& s) {      // the one place of s, or npos
+    size_t p = sCode.find(s);
+    return p != std::string::npos && sCode.find(s, p + 1) == std::string::npos ? p : std::string::npos;
+  };
+  if (sCode.find("  L_HJNullFirst") == std::string::npos || sCode.find("  L_Filter_") != std::string::npos)
+    return;
+  // the mark (vHashJoinMark)
+  static const std::string sMark = "  if (aDynamicT->m_bHashProbe == 3 && ! (__atomic_load_n((u8*)(hjNode + 8), __ATOMIC_RELAXED) & 1))\n"
+                                   "    (void) __atomic_fetch_or((u8*)(hjNode + 8), 1, __ATOMIC_RELAXED);\n";
+  size_t pMark = pOnly(sMark);
+  // the count, alone
+  static const std::string sInc = "  _PSH_COL(aiAggPl[0])\n  _INC_IFNOTNULL(iAggErr)\n  _ASSIGN(aiAggPl[0])\n",
+                           sEnd = "  aDynamicT->m_iErrorCode = iAggErr;\n  }\n",
+                           sKeyAt = "  // populate the payload key\n",
+                           sSize = ", sizeof(struct SR_IT_0));\n    memcpy(";
+  size_t pInc = pOnly(sInc), pEnd = pOnly(sEnd), pKeyAt = pOnly(sKeyAt), pSize = pOnly(sSize);
+  if (pMark == std::string::npos || pInc == std::string::npos || pEnd == std::string::npos || pKeyAt == std::string::npos ||
+      pSize == std::string::npos || pEnd < pInc || pKeyAt > pInc || pMark > pKeyAt ||
+      sCode.find("aiAggPl[1]") != std::string::npos || sCode.find("_ASSIGN(aiAggPl[0])", pInc + sInc.size()) != std::string::npos)
+    return;
+  auto sPushBefore = [&sCode](size_t p) {            // the cell pushed in the line before p
+    size_t q = sCode.rfind('\n', p - 2);
+    std::string s = sCode.substr(q + 1, p - q - 2);
+    static const std::string sPsh = "  _PSH_COL(pSR_", sEnd1 = ".m_iAsI8)";
+    if (s.compare(0, sPsh.size(), sPsh) != 0 || s.size() < sPsh.size() + sEnd1.size() ||
+        s.compare(s.size() - sEnd1.size(), sEnd1.size(), sEnd1) != 0)
+      return std::string();
+    return s.substr(11, s.size() - 12);
+  };
+  std::string sCount = sPushBefore(pInc);
+  if (sCount.empty() || sCode.find("_PSH_", sCode.rfind("i8* aiAggPl", pInc)) != sCode.rfind("_PSH_COL(", pInc - 1))
+    return;
+  // each key cell comes from the arriving row, through the projection
+  auto sFrom = [&sCode](std::string sCell) {
+    for (int n = 0; n < 3 && sCell.compare(0, 9, "pSR_IT_0-") != 0; n++) {
+      size_t p = sCode.find("  " + sCell + " = pSR_");
+      if (p == std::string::npos)
+        return std::string();
+      p += sCell.size() + 5;
+      sCell = sCode.substr(p, sCode.find(';', p) - p);
+    }
+    return sCell;
+  };
+  static const std::string sKey = "_ASSIGN(*(i8*)aDynamicT->m_xIndexInfoPL[0].m_aEntKey)\n";
+  size_t pKey = pOnly("  " + sKey);
+  if (pKey == std::string::npos || pKey < pKeyAt || pKey > pInc)
+    return;
+  std::string sKeyCell = sFrom(sPushBefore(pKey));
+  if (sKeyCell.compare(0, 9, "pSR_IT_0-") != 0 || sFrom(sCount).compare(0, 9, "pSR_IT_0-") == 0)
+    return;
+  size_t pNext = sCode.find("    goto L_AdvanceNextRowJ_", pEnd);
+  if (pNext == std::string::npos)
+    return;
+  const std::string sNext = sCode.substr(pNext + 4, sCode.find('\n', pNext) - pNext - 4);
+
+  // (from the last to the first)
+  sCode.insert(pEnd + sEnd.size() - 4,
+               "  // the rows the scan counted (CombinedSrc::vHashJoinCount)\n"
+               "  if (aDynamicT->m_bHashProbe == 4 && *(i8*)(hjNode + 24 + sizeof(struct SR_IT_0)) != 0)\n"
+               "    aiAggPl[0] = (aiAggPl[0] == C_DATUM_NULL ? 0 : aiAggPl[0]) + *(i8*)(hjNode + 24 + sizeof(struct SR_IT_0));\n");
+  sCode.insert(pKeyAt,
+               "  // counted in the stored row (CombinedSrc::vHashJoinCount)\n"
+               "  if (aDynamicT->m_bHashProbe == 3) {\n"
+               "    if (" + sCount + " != C_DATUM_NULL)\n"
+               "      (void) __atomic_fetch_add((i8*)(hjNode + 24 + sizeof(struct SR_IT_0)), 1, __ATOMIC_RELAXED);\n"
+               "    " + sNext + "\n  }\n");
+  sCode.replace(pMark, sMark.size(), "");
+  sCode.replace(pSize, sSize.size(), ", sizeof(struct SR_IT_0) + 8);\n    *(i8*)(aHjRow + sizeof(struct SR_IT_0)) = 0;\n    memcpy(");
+
+  m_azCodeCrs = azHandler;
+  *m_azCodeCrs = '\0';
+  StrLib::vAppendString(&m_azCodeCrs, azCodeLastChar(), sCode.c_str());
+}
+
 // An index join on one integer key takes the ranges of its keys from the join
 // hash of the index (IndexTree.cpp, JoinHash) when the index has one: the
 // stage asks for it once, behind the lookup of the index in the join's
@@ -4485,6 +4583,9 @@ void CombinedSrc::vAppendFunctionFooter(OpSketch* pOpSketch, eHK eHandlerKind, b
   // equalities of the filter behind an inner index join, before the join
   if (eHandlerKind == HK_CRWBUFFER || eHandlerKind == HK_PDSROWBUFFER || eHandlerKind == HK_ROWBUFFER)
     vJoinEqPre();
+  // a left outer hash join whose joined rows are only counted
+  if (eHandlerKind == HK_PDSROWBUFFER || eHandlerKind == HK_ROWBUFFER)
+    vHashJoinCount();
   // the slots of the group keys of the next rows of a columnar scan, ahead
   if (eHandlerKind == HK_CRWBUFFER && ! bHasOrdAgg)
     vGbyPrefetch();
