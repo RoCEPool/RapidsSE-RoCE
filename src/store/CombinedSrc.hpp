@@ -35,6 +35,9 @@ namespace STORE {
     i8 m_iHavingGroupsHere = 0;   // 1: this stage's group by is the last one; 2: the one of the partitions before it, its groups final (Stencil.cpp)
     i8 m_iHgBefore = -1;    // having over the groups: where its first pass goes
     i8 m_iHgInside = -1;    // and where its test goes
+    i8 m_iHjKeyCol = -1;    // the hash join of the stage: the key's column of the joined table
+    i8 m_iHjPairCell = -1;  // and a cell of its arriving rows the filter wants equal to
+    i8 m_iHjPairCol = -1;   // this column of the joined table (vJoinEqPre)
 
     // must be last
     Footer m_xFooter;

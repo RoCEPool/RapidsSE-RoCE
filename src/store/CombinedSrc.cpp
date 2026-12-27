@@ -258,6 +258,7 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
         // end previous handler (by appending its footer)
 				pOpSketch->m_sLabelOrdAgg = sLabel_ordAgg;
         vJoinPruneFlush();
+        m_iHjPairCell = m_iHjPairCol = -1;
         vAppendFunctionFooter(pOpSketch, ePreviousHandler, bHasIndexInflate, bHasOrdAgg);
 
         // - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -276,6 +277,8 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
             const bool bOuter = std::find(vsHashJoinOuter.begin(), vsHashJoinOuter.end(), sStage) != vsHashJoinOuter.end();
             if (bOuter)
               iHjFlags |= 64;
+            else if (m_iHjPairCell >= 0 && ! AM::JOB::bHasTag("<optimiser_off_hash_join_pair>"_Stz))
+              iHjFlags |= (m_iHjPairCell + 1) << 16 | (m_iHjPairCol + 1) << 24;
             // (rows stored once for the node become this partition's: IndexTree.cpp, NodeJoin)
             std::string sProbe =
                 "  if (aDynamicT->m_xIndexInfoJ[0].m_aHjNode) {\n" + mHashJoinInit[sStage] + "  }\n"
@@ -1471,6 +1474,10 @@ void CombinedSrc::vAppendCodeHashJoin(OpSketch* pOpSketch, File* pOperatorFile)
 
   char* azStart = m_azCodeCrs;
   vAppendCodeFragment(pOpSketch, "vHashJoinPosition_int"_Stz, pOperatorFile);
+  {
+    Column* pKey = pOpSketch->m_pStreamDefRht ? pOpSketch->m_pStreamDefRht->pFindColumn(pOpSketch->m_pIndexDef->pGetColumn(0)->szColNm()) : nullptr;
+    m_iHjKeyCol = pKey ? pKey->iColumnNo() : -1;
+  }
 
   // the string cells of the arriving row, and the operator number of the labels
   std::string sVch = "{";
@@ -2451,6 +2458,7 @@ void CombinedSrc::vJoinEqPre(void)
     return;
   std::string sCode(azHandler, m_azCodeCrs - azHandler);
   bool bChanged = false;
+  m_iHjPairCell = m_iHjPairCol = -1;
 
   for (int n = 1; n < 16; n++) {
     std::string sN = std::to_string(n);
@@ -2648,6 +2656,20 @@ void CombinedSrc::vJoinEqPre(void)
     // the ranges also in the scan of a hash join: rows out of them are not
     // looked up in the stored rows (vExtern_HashJoinScanRange)
     size_t h = sCode.find("  L_HJScan" + sN + ":\n");
+    // an equality with a column that is not the key: HashJoin::iPairCell
+    if (h != std::string::npos && h < d)
+      for (const std::string& sT : vStack[0].vTest) {
+        static const std::string sCol0 = "aaPre[", sCol1 = "][iPreItem] != pSR_IT_0->C";
+        size_t e = sT.find(sCol1);
+        if (sT.compare(0, sCol0.size(), sCol0) != 0 || e == std::string::npos)
+          continue;
+        const i8 iCol = atoll(sT.c_str() + sCol0.size()), iCell = atoll(sT.c_str() + e + sCol1.size());
+        if (iCol != m_iHjKeyCol && iCol < 64 && iCell < 64) {
+          m_iHjPairCol = iCol;
+          m_iHjPairCell = iCell;
+          break;
+        }
+      }
     if (! sScanRange.empty() && h != std::string::npos && h < d) {
       h += 12 + sN.size();
       sCode.insert(h, "  vExtern_HashJoinScanRange(&aDynamicT->m_xIndexInfoJ[" + sIx + "], -1, 0, 0);\n" + sScanRange);
