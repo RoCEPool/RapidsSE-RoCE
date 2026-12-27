@@ -121,10 +121,10 @@ git -C "$REPO_DIR" lfs install --local >/dev/null 2>&1
 git -C "$REPO_DIR" lfs pull --include="shell/**,thirdparty/**" || fail "git lfs pull"
 done_ "commit $(git -C "$REPO_DIR" rev-parse --short=10 HEAD)"
 
-phase build "RapidsSE, -O2, $NCPU jobs"
+phase build "RapidsSE, -O2 with line tables, $NCPU jobs"
 ( cd "$REPO_DIR/src" && make -j "$NCPU" \
     CMAKE_ARGS="-DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DANTLR_BUILD_CPP_TESTS=OFF" \
-    CPPFLAGS="-std=c++17 -w -O2 -D__LINUX__" CFLAGS="-w -O2" ) > "$WORK/build.log" 2>&1 \
+    CPPFLAGS="-std=c++17 -w -O2 -g1 -D__LINUX__" CFLAGS="-w -O2" ) > "$WORK/build.log" 2>&1 \
   || { grep -n -B3 -A3 -E '\*\*\*|error:|fatal error|No rule|command not found|CMake Error' "$WORK/build.log" | tail -40 >> "$STATUS"; fail "build (see build.log)"; }
 [ -x "$REPO_DIR/bin/rapidsse" ] || fail "bin/rapidsse missing after the build"
 done_
@@ -184,9 +184,12 @@ run_tags() {
   # tags:<a>,<b>@<q>,<q>+<q>:<n>: and run query q n times more in each configuration (tag_ab.py --repeat)
   case "$SWITCHES" in *+*) TAG_REPEAT=${SWITCHES#*+}; SWITCHES=${SWITCHES%%+*};; esac
   case "$SWITCHES" in *@*) TAG_QUERIES=${SWITCHES#*@}; SWITCHES=${SWITCHES%%@*};; esac
+  # a group (a.b.c) in the switches: every query is timed, also those whose plan stays the same
+  TAG_TIME_ALL=
+  case "$SWITCHES" in *.*) TAG_TIME_ALL=--time-all;; esac
   phase tags "one load, the queries with $SWITCHES off and on, the changed plans timed"
   TPCH_SCALE=$SF TPCH_SE_PARTITIONS=$PARTS TPCH_SE_THREADS=$THREADS TPCH_SE_SIZE=$SE_SIZE TPCH_SE_LOAD_TIMEOUT=14400 \
-    python3 -u "$REPO_DIR/tests/tpch_sf1_correctness/aws/tag_ab.py" --switches "$SWITCHES" ${TAG_QUERIES:+--queries "$TAG_QUERIES"} ${TAG_REPEAT:+--repeat "$TAG_REPEAT"} ${TAG_PROBE:+--probe "$TAG_PROBE" --time-all} ${TAG_EXTRA:+--extra-tags "$TAG_EXTRA"} --data-dir "$DATA" \
+    python3 -u "$REPO_DIR/tests/tpch_sf1_correctness/aws/tag_ab.py" --switches "$SWITCHES" $TAG_TIME_ALL ${TAG_QUERIES:+--queries "$TAG_QUERIES"} ${TAG_REPEAT:+--repeat "$TAG_REPEAT"} ${TAG_PROBE:+--probe "$TAG_PROBE" --time-all} ${TAG_EXTRA:+--extra-tags "$TAG_EXTRA"} --data-dir "$DATA" \
       --out "$WORK/ab" --timeout "$QTIMEOUT" --matrix "$TAGS_MATRIX" 2>&1 \
     | while IFS= read -r l; do echo "$l" >> "$WORK/ab.log"; status "$l"; done
   RC=${PIPESTATUS[0]}
@@ -247,7 +250,7 @@ if [ -n "${BASE_REF:-}" ]; then
     done
     ( cd "$BASE_DIR/src" && make -j "$NCPU" \
         CMAKE_ARGS="-DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ -DANTLR_BUILD_CPP_TESTS=OFF" \
-        CPPFLAGS="-std=c++17 -w -O2 -D__LINUX__" CFLAGS="-w -O2" ) >> "$WORK/base_build.log" 2>&1 \
+        CPPFLAGS="-std=c++17 -w -O2 -g1 -D__LINUX__" CFLAGS="-w -O2" ) >> "$WORK/base_build.log" 2>&1 \
       || { grep -n -E '\*\*\*|error:|fatal error|No rule' "$WORK/base_build.log" | tail -20 >> "$STATUS"; fail "build of $BASE_REF (see base_build.log)"; }
   fi
   BASE2=; HEAD2=

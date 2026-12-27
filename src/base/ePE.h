@@ -39,6 +39,7 @@ enum ePE // predicate expression
   /*   */ PE_XYR, // extract year
   /*   */ PE_BLH, // key in a join filter (bloomHas)
   /*   */ PE_BLA, // key into a join filter (bloomAdd)
+  /*   */ PE_LMM, // one more row for the limit of the stage (limitMore)
   /*   */ PE_ENUMS
 };
 

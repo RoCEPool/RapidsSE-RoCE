@@ -56,6 +56,7 @@ namespace STORE
     s4K m_sExprString;
 
     s4K m_sLimitExpr;
+    i8       m_nSortKeep = 0;       // SK_SORT: the limit behind it (0: none, or not a number)
     i8  m_iTopCount;
     i8  m_iTopColumn;
 

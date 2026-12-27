@@ -1294,14 +1294,15 @@ eXK Card_Deck::eAddStageCast_toPrev_cast(CardIter*        pCI,
 
   // A cross join (a join without an index on its column, read in full) pairs
   // every arriving row with every row of the table: each arriving row must
-  // reach every partition, unless the table is replicated. It had no stage
+  // reach every partition, unless the table is replicated, or every partition
+  // has all the arriving rows (they come from replicated tables). It had no stage
   // cast, so each partition paired only its own rows (rows were lost when the
   // join order put such a join after the first table).
   if (CK_o_CROSSJOIN == p_OP_curr->eCard()) {
     Card_TablePtn* p_tablePtn_cross = p_OP_curr->pSub_tablePtn();
     bool bReplicated = p_tablePtn_cross &&
                        Card_COLUMN::bIsReplicated(p_tablePtn_cross->pSymbol());
-    if (bReplicated || AM::PTNMAP::nPtnsInGrid() <= 1 || ! p_cast_prev) {
+    if (bReplicated || AM::PTNMAP::nPtnsInGrid() <= 1 || ! p_cast_prev || Card_Cast::bAllReplicated(p_streamPtn)) {
       if (p_tablePtn_cross)
         pCI->vAppendNewChild(p_streamPtn, CK_p_STREAMKEY, p_tablePtn_cross->pSymbol());
       return XK_UNICAST;

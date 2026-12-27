@@ -850,6 +850,11 @@ void OpSketch::vGenerateExprStacks(Stz* sExpr, bool bConstraint)
       vPushFunc(pExprStack, pExprType, PE_BLA);
       continue;
     }
+    // <count> <n> limitMore: true, and a count above n is one more row for the limit
+    if (pTkn->bSame("limitMore"_Stz)) {
+      vPushFunc(pExprStack, pExprType, PE_LMM);
+      continue;
+    }
 
     // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
     // get the like expression
@@ -2643,6 +2648,14 @@ void OpSketch::vPushFunc(TypedStack* pExprStack, IntStack* pTypeStack, ePE ePreE
       sOperation.vConcat("(aDynamicT->m_iErrorCode)"_Stz);
       pExprStack->vPushStz(sOperation);
       pTypeStack->vPush(DM_INT);
+      break;
+
+    case PE_LMM:
+      eExpr1 = (eDM)pTypeStack->iPop();
+      eExpr2 = (eDM)pTypeStack->iPop();
+      sOperation = "_LIMIT_MORE(aDynamicT->m_iLimitRows)"_Stz;
+      pExprStack->vPushStz(sOperation);
+      pTypeStack->vPush(DM_BOL);
       break;
 
     case PE_BLH:

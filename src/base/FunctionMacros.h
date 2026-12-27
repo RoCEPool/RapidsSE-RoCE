@@ -1244,6 +1244,22 @@
   }
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+// _LIMIT_MORE
+// <count> <n> limitMore: always true. A row whose count is above n does not
+// count for the limit of its stage: it hands on one row more. Such rows are to
+// be sorted in front (Stencil::vTopLatePlan).
+// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
+
+#define _LIMIT_MORE(iLimitRows)                                             \
+  {                                                                         \
+    iArg1  = (i8)*(--paW);                                                  \
+    iArg2  = (i8)*(--paW);                                                  \
+    if (iArg2 > iArg1)                                                      \
+      iLimitRows--;                                                         \
+    *(paW++) = 1;                                                           \
+  }
+
+// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
 // _MATCH_TRAILING
 // matches given string with trailing characters (following %) of the pattern
 // e.g pattern is : %ABC ; matches last 3 characters with ABC

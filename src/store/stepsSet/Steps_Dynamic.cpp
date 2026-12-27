@@ -208,7 +208,11 @@ void Step::vDynamicExecute(void)
       if (aDynamicT->m_iErrorCode != (i8) EC_NONE)
         return 0;
     }
-    return afFun(aDynamicT);
+    i8 iOk = afFun(aDynamicT);
+    if (iOk && pDataBuffer && aDynamicT->m_iGbyKeyCol && pDataBuffer->eGetClassNo() == CN_CRWBUFFER &&
+        ! bGbyEarly(aDynamicT, pDataBuffer, m_pLogicUnit->m_afEosHandler))
+      iOk = 0;
+    return iOk;
   };
 
   // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

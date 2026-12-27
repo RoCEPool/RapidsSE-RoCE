@@ -42,6 +42,23 @@ Card_Cast::~Card_Cast(void) noexcept(false)
 }
 
 /*----------------------------------------------------------------------------*/
+/* Is the stream made of replicated tables alone? Every partition then has    */
+/* every row, and a broadcast would give each match once per partition        */
+/* (nation, then supplier by s_nationkey without an index on it).             */
+/*----------------------------------------------------------------------------*/
+bool Card_Cast::bAllReplicated(Card_StreamPtn* p_streamPtn)
+{
+  _static_
+
+  for (i8 i = 0; i < p_streamPtn->nChildCards(); i++) {
+    Card* p_key = p_streamPtn->pGetChild(i);
+    if (CK_p_STREAMKEY != p_key->eCard() || ! Card_COLUMN::bIsReplicated(p_key->pSymbol()))
+      return false;
+  }
+  return p_streamPtn->nChildCards() > 0;
+}
+
+/*----------------------------------------------------------------------------*/
 /* determine the stage cast from prev to curr (assuming cmpPred ==)           */
 /*----------------------------------------------------------------------------*/
 eXK Card_Cast::eStageCast(CardIter* pCI,
@@ -83,7 +100,7 @@ eXK Card_Cast::eStageCast(CardIter* pCI,
   if (! p_Y_tblCol_prior)
     // + no prior column (probably cross join)
     //     stream requires a broadcast mapping to table partitions
-    eCast = XK_BROADCAST;
+    eCast = bAllReplicated(p_streamPtn) ? XK_UNICAST : XK_BROADCAST;
 
   // -- -- -- -- -- -- -- -- -- --
   // ? stream joining to table partition

@@ -397,7 +397,10 @@ void STORE::StageArrivals::vHelp(StageHelp* pHelp)
       std::chrono::steady_clock::time_point xT0 = std::chrono::steady_clock::now();
       bool (*afFun)(void*) = pBuffer->eGetClassNo() == CN_CRWBUFFER ? pA->pLogicUnit->m_afCrwHandler
                                                                     : pA->pLogicUnit->m_afPdsHandler;
-      if (! afFun(aT))
+      bool bOk = afFun(aT);
+      if (bOk && pBuffer->eGetClassNo() == CN_CRWBUFFER)
+        bOk = bGbyEarly(aT, pBuffer, pA->pLogicUnit->m_afEosHandler);
+      if (! bOk)
         iError = aT->m_iErrorCode != (i8) EC_NONE ? aT->m_iErrorCode : (i8) EC_INTERNAL_ERROR;
       pState->nNs += (i8) std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - xT0).count();
       pState->nRows += nBufferRows;
@@ -489,6 +492,8 @@ void STORE::StageArrivals::vFinish(void)
     STAGEHELP::vSetBuffer(aOwner, pBuffer);
     bool (*afFun)(void*) = pBuffer->eGetClassNo() == CN_CRWBUFFER ? pLogicUnit->m_afCrwHandler : pLogicUnit->m_afPdsHandler;
     bool bOk = afFun(aOwner);
+    if (bOk && pBuffer->eGetClassNo() == CN_CRWBUFFER)
+      bOk = bGbyEarly(aOwner, pBuffer, pLogicUnit->m_afEosHandler);
     AM::vDeleteOperand(pBuffer, nullptr);
     if (! bOk) {
       std::lock_guard<std::mutex> oGuard(oLock);

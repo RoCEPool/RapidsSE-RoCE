@@ -1,0 +1,137 @@
+/*----------------------------------------------------------------------------*/
+/* topLate.test -- the best N groups before the wide columns                  */
+/*----------------------------------------------------------------------------*/
+
+// The sum of each customer, then customer and nation joined for more columns and grouped again,
+// sorted by the sum, N rows wanted (TPC-H Q10). Stages in between join the keys only and take the
+// best N first (Stencil::vTopLatePlan). DATA/TopLate/cust.tbl has customers twice with the same
+// columns (their sum counts double) and twice with other names (two groups), four with a nation
+// that is not there, and orders of customers that are not there. A sort with a limit also keeps
+// only the best N rows (/optimiser_off_sort_keep: all). /repart_gbyagg_any and /topn_late_any
+// plan it at any size, for this test. Expected rows from SQLite; no ties among the rows or behind.
+
+create table ${testName2}_cust (id integer not null, name varchar(10), nat integer not null);
+success
+create index ${testName2}_cust_Ix on ${testName2}_cust (id);
+affected: 0
+create index ${testName2}_cust_Ix2 on ${testName2}_cust (nat);
+affected: 0
+create table ${testName2}_nat (nk integer not null, nname varchar(10)) replicated tablesize 1;
+success
+create index ${testName2}_nat_Ix on ${testName2}_nat (nk);
+affected: 0
+create table ${testName2}_ord (ok integer not null, cid integer not null, q integer not null);
+success
+create index ${testName2}_ord_Ix on ${testName2}_ord (ok);
+affected: 0
+create index ${testName2}_ord_Ix2 on ${testName2}_ord (cid);
+affected: 0
+create table ${testName2}_li (ok integer not null, v integer not null, f varchar(1));
+success
+create index ${testName2}_li_Ix on ${testName2}_li (ok);
+affected: 0
+load ${testName2}_cust "../DATA/TopLate/cust.tbl" <field_delimiter> = "|";
+success
+loadReplicated ${testName2}_nat "../DATA/TopLate/nat.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_ord "../DATA/TopLate/ord.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_li "../DATA/TopLate/li.tbl" <field_delimiter> = "|";
+success
+
+/repart_gbyagg_any
+/topn_late_any
+select id, name, sum(v), nname from ${testName2}_cust, ${testName2}_ord o, ${testName2}_li l, ${testName2}_nat where id = cid and l.ok = o.ok and q >= 2 and nat = nk group by id, name, nname order by 3 desc limit 12;
+rows: (64, 'c064', 2636, 'n0')
+      (62, 'c062', 2634, 'n2')
+      (66, 'c066', 2222, 'n2')
+      (65, 'c065', 2126, 'n1')
+      (21, 'c021', 1595, 'n1')
+      (47, 'c047', 1589, 'n3')
+      (61, 'c061', 1562, 'n1')
+      (24, 'c024', 1389, 'n0')
+      (54, 'c054', 1354, 'n2')
+      (39, 'c039', 1337, 'n3')
+      (44, 'c044', 1295, 'n0')
+      (9, 'c009', 1282, 'n1')
+
+/repart_gbyagg_any
+/optimiser_off_topn_late
+select id, name, sum(v), nname from ${testName2}_cust, ${testName2}_ord o, ${testName2}_li l, ${testName2}_nat where id = cid and l.ok = o.ok and q >= 2 and nat = nk group by id, name, nname order by 3 desc limit 12;
+rows: (64, 'c064', 2636, 'n0')
+      (62, 'c062', 2634, 'n2')
+      (66, 'c066', 2222, 'n2')
+      (65, 'c065', 2126, 'n1')
+      (21, 'c021', 1595, 'n1')
+      (47, 'c047', 1589, 'n3')
+      (61, 'c061', 1562, 'n1')
+      (24, 'c024', 1389, 'n0')
+      (54, 'c054', 1354, 'n2')
+      (39, 'c039', 1337, 'n3')
+      (44, 'c044', 1295, 'n0')
+      (9, 'c009', 1282, 'n1')
+
+/optimiser_off_sort_keep
+/optimiser_off_topn_late
+select id, name, sum(v), nname from ${testName2}_cust, ${testName2}_ord o, ${testName2}_li l, ${testName2}_nat where id = cid and l.ok = o.ok and q >= 2 and nat = nk group by id, name, nname order by 3 desc limit 12;
+rows: (64, 'c064', 2636, 'n0')
+      (62, 'c062', 2634, 'n2')
+      (66, 'c066', 2222, 'n2')
+      (65, 'c065', 2126, 'n1')
+      (21, 'c021', 1595, 'n1')
+      (47, 'c047', 1589, 'n3')
+      (61, 'c061', 1562, 'n1')
+      (24, 'c024', 1389, 'n0')
+      (54, 'c054', 1354, 'n2')
+      (39, 'c039', 1337, 'n3')
+      (44, 'c044', 1295, 'n0')
+      (9, 'c009', 1282, 'n1')
+
+/repart_gbyagg_any
+/topn_late_any
+select id, name, sum(v), nname from ${testName2}_cust, ${testName2}_ord o, ${testName2}_li l, ${testName2}_nat where id = cid and l.ok = o.ok and q >= 3 and nat = nk group by id, name, nname order by 3 asc limit 3;
+rows: (45, 'c045', 140, 'n1')
+      (41, 'c041', 196, 'n1')
+      (34, 'c034', 247, 'n2')
+
+/repart_gbyagg_any
+/optimiser_off_topn_late
+select id, name, sum(v), nname from ${testName2}_cust, ${testName2}_ord o, ${testName2}_li l, ${testName2}_nat where id = cid and l.ok = o.ok and q >= 3 and nat = nk group by id, name, nname order by 3 asc limit 3;
+rows: (45, 'c045', 140, 'n1')
+      (41, 'c041', 196, 'n1')
+      (34, 'c034', 247, 'n2')
+
+/optimiser_off_sort_keep
+/optimiser_off_topn_late
+select id, name, sum(v), nname from ${testName2}_cust, ${testName2}_ord o, ${testName2}_li l, ${testName2}_nat where id = cid and l.ok = o.ok and q >= 3 and nat = nk group by id, name, nname order by 3 asc limit 3;
+rows: (45, 'c045', 140, 'n1')
+      (41, 'c041', 196, 'n1')
+      (34, 'c034', 247, 'n2')
+
+select id, name, nat from ${testName2}_cust where id <= 60 order by name desc, nat limit 4;
+rows: (60, 'c060', 0)
+      (59, 'c059', 3)
+      (58, 'c058', 2)
+      (57, 'c057', 1)
+
+/optimiser_off_sort_keep
+select id, name, nat from ${testName2}_cust where id <= 60 order by name desc, nat limit 4;
+rows: (60, 'c060', 0)
+      (59, 'c059', 3)
+      (58, 'c058', 2)
+      (57, 'c057', 1)
+
+CLEANUP {
+  drop table ${testName2}_li;
+  mute
+  drop table ${testName2}_ord;
+  mute
+  drop table ${testName2}_nat;
+  mute
+  drop table ${testName2}_cust;
+  mute
+}
+
+/*----------------------------------------------------------------------------*/
+/* end                                                                        */
+/*----------------------------------------------------------------------------*/

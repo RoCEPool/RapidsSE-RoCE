@@ -52,6 +52,8 @@ namespace BASE
     Object* pRecvObject(void);
     Object* pRecvWLMsg(eEC& eErrorCode, String* psErrStr);
 
+    // what this thread sends is not packed (WirePack): the job says so
+    static bool& rbNoPack(void);
     bool bSendObject(Object* pObject, SysCall& SysCall, eSY eSendWhy);//=SY_NONE);
     bool bSendStr(String* pStr, SysCall& roSysCall, bool bIncNullTerminator);
     bool bSendWLMsg(WLP::PayloadObj* pPayloadObj, SysCall& SysCall, eSY eSendWhy);//=SY_NONE);
@@ -64,6 +66,7 @@ namespace BASE
     bool    bWLHeaderRecv(void);
     Object* pObjectRecv(eCN eClass);
     bool bPdsRecv(Object* pPds, SysCall& roSysCall);
+    bool bPdsSend(Object* pPds, i8 nFront, i8 iBack, SysCall& roSysCall);
     bool bLivePartsRecv(Object* pObject, eCN eClass, SysCall& roSysCall);
     Object* pObjectRecv_lowmem(eCN eClass);
     Object* pWLMsgRecv();

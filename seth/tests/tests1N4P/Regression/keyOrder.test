@@ -1,0 +1,366 @@
+/*----------------------------------------------------------------------------*/
+/* keyOrder.test -- tables stored in the order of a key, and outer hash joins */
+/*----------------------------------------------------------------------------*/
+
+// l is loaded in the order of ok. A GROUP BY ok lets a group leave after the
+// table buffer that has all its rows (IndexTree.cpp, bGbyEarly; job tag
+// /optimiser_off_gby_early: at the end). Then keys that are there already are
+// loaded again: they are in two buffers and have to wait.
+// A left outer join by a hash table of the arriving rows
+// (/optimiser_off_join_hash: the index has no join hash, so the rows are
+// stored and o is scanned; /optimiser_off_hash_join_outer: an index join): a
+// row without a match comes out with NULLs. When the joined rows are only
+// counted, they are counted in the stored rows
+// (/optimiser_off_hash_join_count: not).
+// A join of two equalities, one through the index and one in the filter: the
+// stored rows are hashed by both (/optimiser_off_hash_join_pair: by one).
+// Expected rows from SQLite.
+
+create table ${testName2}_c (id integer not null, nat integer);
+success
+create index ${testName2}_c_Ix0 on ${testName2}_c (id);
+affected: 0
+create table ${testName2}_o (ok integer not null, ck integer not null, v integer, s varchar(20)) partition by (ck);
+success
+create index ${testName2}_o_Ix0 on ${testName2}_o (ok);
+affected: 0
+create index ${testName2}_o_Ix1 on ${testName2}_o (ck);
+affected: 0
+create table ${testName2}_l (ok integer not null, su integer not null, q integer not null);
+success
+create index ${testName2}_l_Ix0 on ${testName2}_l (ok);
+affected: 0
+create table ${testName2}_p (k integer not null, su integer not null, w integer not null);
+success
+create index ${testName2}_p_Ix0 on ${testName2}_p (k);
+affected: 0
+load ${testName2}_c "../DATA/KeyOrder/c.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_o "../DATA/KeyOrder/o.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_l "../DATA/KeyOrder/l.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_p "../DATA/KeyOrder/p.tbl" <field_delimiter> = "|";
+success
+
+// each key in one buffer
+select ok, sum(q), count(*) from ${testName2}_l group by ok having sum(q) > 262 order by ok;
+ordered rows:
+  (5869, 285, 6)
+
+/optimiser_off_gby_early
+select ok, sum(q), count(*) from ${testName2}_l group by ok having sum(q) > 262 order by ok;
+ordered rows:
+  (5869, 285, 6)
+
+/optimiser_off_stage_helpers
+select ok, sum(q), count(*) from ${testName2}_l group by ok having sum(q) > 262 order by ok;
+ordered rows:
+  (5869, 285, 6)
+
+select count(*), sum(n), max(ok), sum(s) from (select ok, count(*) as n, sum(q) as s from ${testName2}_l where su < 9 group by ok) t;
+rows: (8826, 28135, 9000, 716673)
+
+/optimiser_off_gby_early
+select count(*), sum(n), max(ok), sum(s) from (select ok, count(*) as n, sum(q) as s from ${testName2}_l where su < 9 group by ok) t;
+rows: (8826, 28135, 9000, 716673)
+
+/optimiser_off_stage_helpers
+select count(*), sum(n), max(ok), sum(s) from (select ok, count(*) as n, sum(q) as s from ${testName2}_l where su < 9 group by ok) t;
+rows: (8826, 28135, 9000, 716673)
+
+// counted: 400 rows of c have no match, others none that passes the condition
+/optimiser_off_join_hash
+select n, count(*) from (select id, count(ok) as n from ${testName2}_c left outer join ${testName2}_o on id = ck and s not like '%special%' group by id) t group by n having count(*) > 90;
+rows: (0, 405)
+      (2, 163)
+      (3, 275)
+      (4, 407)
+      (5, 434)
+      (6, 411)
+      (7, 290)
+      (8, 223)
+      (9, 139)
+
+/optimiser_off_join_hash
+/optimiser_off_hash_join_count
+select n, count(*) from (select id, count(ok) as n from ${testName2}_c left outer join ${testName2}_o on id = ck and s not like '%special%' group by id) t group by n having count(*) > 90;
+rows: (0, 405)
+      (2, 163)
+      (3, 275)
+      (4, 407)
+      (5, 434)
+      (6, 411)
+      (7, 290)
+      (8, 223)
+      (9, 139)
+
+/optimiser_off_join_hash
+/optimiser_off_hash_join_bloom
+select n, count(*) from (select id, count(ok) as n from ${testName2}_c left outer join ${testName2}_o on id = ck and s not like '%special%' group by id) t group by n having count(*) > 90;
+rows: (0, 405)
+      (2, 163)
+      (3, 275)
+      (4, 407)
+      (5, 434)
+      (6, 411)
+      (7, 290)
+      (8, 223)
+      (9, 139)
+
+/optimiser_off_join_hash
+/optimiser_off_hash_join_bloom
+/optimiser_off_hash_join_count
+select n, count(*) from (select id, count(ok) as n from ${testName2}_c left outer join ${testName2}_o on id = ck and s not like '%special%' group by id) t group by n having count(*) > 90;
+rows: (0, 405)
+      (2, 163)
+      (3, 275)
+      (4, 407)
+      (5, 434)
+      (6, 411)
+      (7, 290)
+      (8, 223)
+      (9, 139)
+
+/optimiser_off_join_hash
+/optimiser_off_hash_join_scan
+select n, count(*) from (select id, count(ok) as n from ${testName2}_c left outer join ${testName2}_o on id = ck and s not like '%special%' group by id) t group by n having count(*) > 90;
+rows: (0, 405)
+      (2, 163)
+      (3, 275)
+      (4, 407)
+      (5, 434)
+      (6, 411)
+      (7, 290)
+      (8, 223)
+      (9, 139)
+
+/optimiser_off_join_hash
+/optimiser_off_hash_join_scan_batch
+select n, count(*) from (select id, count(ok) as n from ${testName2}_c left outer join ${testName2}_o on id = ck and s not like '%special%' group by id) t group by n having count(*) > 90;
+rows: (0, 405)
+      (2, 163)
+      (3, 275)
+      (4, 407)
+      (5, 434)
+      (6, 411)
+      (7, 290)
+      (8, 223)
+      (9, 139)
+
+/optimiser_off_join_hash
+/hash_join_replay
+select n, count(*) from (select id, count(ok) as n from ${testName2}_c left outer join ${testName2}_o on id = ck and s not like '%special%' group by id) t group by n having count(*) > 90;
+rows: (0, 405)
+      (2, 163)
+      (3, 275)
+      (4, 407)
+      (5, 434)
+      (6, 411)
+      (7, 290)
+      (8, 223)
+      (9, 139)
+
+/optimiser_off_join_hash
+/optimiser_off_stage_helpers
+select n, count(*) from (select id, count(ok) as n from ${testName2}_c left outer join ${testName2}_o on id = ck and s not like '%special%' group by id) t group by n having count(*) > 90;
+rows: (0, 405)
+      (2, 163)
+      (3, 275)
+      (4, 407)
+      (5, 434)
+      (6, 411)
+      (7, 290)
+      (8, 223)
+      (9, 139)
+
+/optimiser_off_hash_join_outer
+select n, count(*) from (select id, count(ok) as n from ${testName2}_c left outer join ${testName2}_o on id = ck and s not like '%special%' group by id) t group by n having count(*) > 90;
+rows: (0, 405)
+      (2, 163)
+      (3, 275)
+      (4, 407)
+      (5, 434)
+      (6, 411)
+      (7, 290)
+      (8, 223)
+      (9, 139)
+
+select n, count(*) from (select id, count(ok) as n from ${testName2}_c left outer join ${testName2}_o on id = ck and s not like '%special%' group by id) t group by n having count(*) > 90;
+rows: (0, 405)
+      (2, 163)
+      (3, 275)
+      (4, 407)
+      (5, 434)
+      (6, 411)
+      (7, 290)
+      (8, 223)
+      (9, 139)
+
+// a counted column with NULLs
+/optimiser_off_join_hash
+select count(*), sum(n) from (select id, count(v) as n from ${testName2}_c left outer join ${testName2}_o on id = ck group by id) t;
+rows: (3000, 21602)
+
+/optimiser_off_join_hash
+/optimiser_off_hash_join_count
+select count(*), sum(n) from (select id, count(v) as n from ${testName2}_c left outer join ${testName2}_o on id = ck group by id) t;
+rows: (3000, 21602)
+
+/optimiser_off_join_hash
+/hash_join_replay
+select count(*), sum(n) from (select id, count(v) as n from ${testName2}_c left outer join ${testName2}_o on id = ck group by id) t;
+rows: (3000, 21602)
+
+/optimiser_off_join_hash
+/optimiser_off_stage_helpers
+select count(*), sum(n) from (select id, count(v) as n from ${testName2}_c left outer join ${testName2}_o on id = ck group by id) t;
+rows: (3000, 21602)
+
+/optimiser_off_hash_join_outer
+select count(*), sum(n) from (select id, count(v) as n from ${testName2}_c left outer join ${testName2}_o on id = ck group by id) t;
+rows: (3000, 21602)
+
+select count(*), sum(n) from (select id, count(v) as n from ${testName2}_c left outer join ${testName2}_o on id = ck group by id) t;
+rows: (3000, 21602)
+
+// two aggregates; the key is not that of the join
+/optimiser_off_join_hash
+select nat, count(*), count(ok), sum(v) from ${testName2}_c left outer join ${testName2}_o on id = ck and v > 500 group by nat;
+rows: (0, 1525, 1453, 1088203)
+      (1, 1669, 1600, 1194627)
+      (2, 1676, 1604, 1202500)
+      (3, 1673, 1601, 1198657)
+      (4, 1609, 1537, 1152971)
+      (5, 1617, 1548, 1163506)
+      (6, 1629, 1554, 1152037)
+
+/optimiser_off_join_hash
+/optimiser_off_hash_join_count
+select nat, count(*), count(ok), sum(v) from ${testName2}_c left outer join ${testName2}_o on id = ck and v > 500 group by nat;
+rows: (0, 1525, 1453, 1088203)
+      (1, 1669, 1600, 1194627)
+      (2, 1676, 1604, 1202500)
+      (3, 1673, 1601, 1198657)
+      (4, 1609, 1537, 1152971)
+      (5, 1617, 1548, 1163506)
+      (6, 1629, 1554, 1152037)
+
+/optimiser_off_join_hash
+/hash_join_replay
+select nat, count(*), count(ok), sum(v) from ${testName2}_c left outer join ${testName2}_o on id = ck and v > 500 group by nat;
+rows: (0, 1525, 1453, 1088203)
+      (1, 1669, 1600, 1194627)
+      (2, 1676, 1604, 1202500)
+      (3, 1673, 1601, 1198657)
+      (4, 1609, 1537, 1152971)
+      (5, 1617, 1548, 1163506)
+      (6, 1629, 1554, 1152037)
+
+/optimiser_off_join_hash
+/optimiser_off_stage_helpers
+select nat, count(*), count(ok), sum(v) from ${testName2}_c left outer join ${testName2}_o on id = ck and v > 500 group by nat;
+rows: (0, 1525, 1453, 1088203)
+      (1, 1669, 1600, 1194627)
+      (2, 1676, 1604, 1202500)
+      (3, 1673, 1601, 1198657)
+      (4, 1609, 1537, 1152971)
+      (5, 1617, 1548, 1163506)
+      (6, 1629, 1554, 1152037)
+
+/optimiser_off_hash_join_outer
+select nat, count(*), count(ok), sum(v) from ${testName2}_c left outer join ${testName2}_o on id = ck and v > 500 group by nat;
+rows: (0, 1525, 1453, 1088203)
+      (1, 1669, 1600, 1194627)
+      (2, 1676, 1604, 1202500)
+      (3, 1673, 1601, 1198657)
+      (4, 1609, 1537, 1152971)
+      (5, 1617, 1548, 1163506)
+      (6, 1629, 1554, 1152037)
+
+select nat, count(*), count(ok), sum(v) from ${testName2}_c left outer join ${testName2}_o on id = ck and v > 500 group by nat;
+rows: (0, 1525, 1453, 1088203)
+      (1, 1669, 1600, 1194627)
+      (2, 1676, 1604, 1202500)
+      (3, 1673, 1601, 1198657)
+      (4, 1609, 1537, 1152971)
+      (5, 1617, 1548, 1163506)
+      (6, 1629, 1554, 1152037)
+
+// the rows without a match
+/optimiser_off_join_hash
+select count(*), sum(id) from ${testName2}_c left outer join ${testName2}_o on id = ck and s = 'x' where ok is null;
+rows: (795, 1642748)
+
+/optimiser_off_join_hash
+/optimiser_off_hash_join_count
+select count(*), sum(id) from ${testName2}_c left outer join ${testName2}_o on id = ck and s = 'x' where ok is null;
+rows: (795, 1642748)
+
+/optimiser_off_join_hash
+/hash_join_replay
+select count(*), sum(id) from ${testName2}_c left outer join ${testName2}_o on id = ck and s = 'x' where ok is null;
+rows: (795, 1642748)
+
+/optimiser_off_join_hash
+/optimiser_off_stage_helpers
+select count(*), sum(id) from ${testName2}_c left outer join ${testName2}_o on id = ck and s = 'x' where ok is null;
+rows: (795, 1642748)
+
+/optimiser_off_hash_join_outer
+select count(*), sum(id) from ${testName2}_c left outer join ${testName2}_o on id = ck and s = 'x' where ok is null;
+rows: (795, 1642748)
+
+select count(*), sum(id) from ${testName2}_c left outer join ${testName2}_o on id = ck and s = 'x' where ok is null;
+rows: (795, 1642748)
+
+// two equalities
+/optimiser_off_join_hash
+select count(*), sum(q * w), sum(l.ok) from ${testName2}_p p, ${testName2}_l l where k = l.ok and p.su = l.su;
+rows: (5924, 7522262, 27067043)
+
+/optimiser_off_join_hash
+/optimiser_off_hash_join_pair
+select count(*), sum(q * w), sum(l.ok) from ${testName2}_p p, ${testName2}_l l where k = l.ok and p.su = l.su;
+rows: (5924, 7522262, 27067043)
+
+/optimiser_off_join_hash
+/hash_join_node_any
+select count(*), sum(q * w), sum(l.ok) from ${testName2}_p p, ${testName2}_l l where k = l.ok and p.su = l.su;
+rows: (5924, 7522262, 27067043)
+
+select count(*), sum(q * w), sum(l.ok) from ${testName2}_p p, ${testName2}_l l where k = l.ok and p.su = l.su;
+rows: (5924, 7522262, 27067043)
+
+load ${testName2}_l "../DATA/KeyOrder/l2.tbl" <field_delimiter> = "|";
+success
+
+// keys in two buffers
+select ok, sum(q), count(*) from ${testName2}_l group by ok having sum(q) > 262 order by ok;
+ordered rows:
+  (2, 322, 7)
+  (5869, 285, 6)
+
+/optimiser_off_gby_early
+select ok, sum(q), count(*) from ${testName2}_l group by ok having sum(q) > 262 order by ok;
+ordered rows:
+  (2, 322, 7)
+  (5869, 285, 6)
+
+/optimiser_off_stage_helpers
+select ok, sum(q), count(*) from ${testName2}_l group by ok having sum(q) > 262 order by ok;
+ordered rows:
+  (2, 322, 7)
+  (5869, 285, 6)
+
+select count(*), sum(n), max(ok), sum(s) from (select ok, count(*) as n, sum(q) as s from ${testName2}_l where su < 9 group by ok) t;
+rows: (8827, 28149, 9500, 718073)
+
+/optimiser_off_gby_early
+select count(*), sum(n), max(ok), sum(s) from (select ok, count(*) as n, sum(q) as s from ${testName2}_l where su < 9 group by ok) t;
+rows: (8827, 28149, 9500, 718073)
+
+/optimiser_off_stage_helpers
+select count(*), sum(n), max(ok), sum(s) from (select ok, count(*) as n, sum(q) as s from ${testName2}_l where su < 9 group by ok) t;
+rows: (8827, 28149, 9500, 718073)
+
