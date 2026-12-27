@@ -4595,10 +4595,11 @@ bool STORE::bGbyEarly(void* aDynamicT, void* pBuffer, bool (*afEos)(void*))
   bool bOk = true;
   if (! xOut.empty()) {
     void* aEntInt = rPL.m_aEntInt;
-    pHash->xArrive.swap(xOut);
-    pHash->bSorted = false;
+    // (as the list a traversal has made: one in key order would make its own
+    // from the slots, where those that wait are too)
+    pHash->xSorted.swap(xOut);
+    pHash->bSorted = true;
     bOk = afEos(aT) && aT->m_iErrorCode == (i8) EC_NONE;
-    pHash->xArrive.swap(xOut);
     rPL.m_aEntInt = (Ent_int*) aEntInt;
   }
   pHash->bSorted = false;

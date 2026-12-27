@@ -39,3 +39,4 @@ keyMemo.test
 repartMerge.test
 replicatedJoinNoIndex.test
 topLate.test
+keyOrder.test
