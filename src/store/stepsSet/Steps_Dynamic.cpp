@@ -212,6 +212,8 @@ void Step::vDynamicExecute(void)
     if (iOk && pDataBuffer && aDynamicT->m_iGbyKeyCol && pDataBuffer->eGetClassNo() == CN_CRWBUFFER &&
         ! bGbyEarly(aDynamicT, pDataBuffer, m_pLogicUnit->m_afEosHandler))
       iOk = 0;
+    if (iOk && pDataBuffer && aDynamicT->m_iGbyDistinct && ! bGbyNew(aDynamicT, m_pLogicUnit->m_afEosHandler))
+      iOk = 0;
     return iOk;
   };
 

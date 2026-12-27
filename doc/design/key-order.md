@@ -12,8 +12,7 @@ million groups a partition: a table of 500 MB, 86 ns a row, and no idle thread c
 groups would have had to be merged one by one.
 
 For each key column a list is kept of the keys that are in more than one buffer of the table
-partition (once per data epoch; the runs are cut into parts of 64 rows, sorted, and only overlapping
-parts of two buffers compared). Any other group is complete when its buffer has been read: it goes
+partition (once per data epoch, by a radix sort of the keys). Any other group is complete when its buffer has been read: it goes
 through the end-of-rows code of the stage at once, and its memory is used for the next buffer. The
 table stays in the cache and helpers have next to nothing to merge.
 
@@ -54,3 +53,14 @@ tree in its place takes several times the memory and the time.
   lineitem). A sample of 2048 cells of its key column tells: when one row in 50 has a match, the column
   is scanned, instead of looking each stored row up and reading what it finds at random places. Job tag
   `/optimiser_off_hash_join_sample`: only the number of stored rows counts.
+- Stored rows that came in the order of the key, as the joined table is stored, are looked up one after
+  the other, each next to the one before; no hash table is made and nothing is scanned (Q09's join to
+  orders on two nodes). The table gets a list of parts for it if it has none. Job tag
+  `/optimiser_off_hash_join_near`: the hash table and the scan.
+- The Bloom filter of the stored rows has the three bits of a key in one word: one cache miss.
+
+# DISTINCT
+
+A GROUP BY without aggregates, whose groups may leave in any order, hands each new group on behind the
+buffer that made it (Q16), so the stage behind it need not wait for the last row. Job tag
+`/optimiser_off_gby_distinct`: at the end.
