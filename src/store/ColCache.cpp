@@ -45,11 +45,13 @@
 #include "BufferPool.hpp"
 #include "PoolBuffer.hpp"
 #include "FileMap.hpp"
+#include "ColNarrow.hpp"
 
 #include <vector>
 #include <atomic>
 #include <cstdlib>
 #include <memory>
+#include <mutex>
 #include <unistd.h>
 
 using namespace BASE;
@@ -60,9 +62,16 @@ namespace {
   // the cells of one column; a string column also holds its strings, and its
   // cells point into them, as the CRW inflater's cells point into the string
   // area of the row (SI_STRAREA_ADR)
+  std::atomic<i8> g_nColCacheBytes(0);
+
   struct ColData {
     std::vector<i8>   vCells;
     std::vector<char> vStrings;
+    // the narrow copy (ColNarrow.hpp), made when a scan first asks for it
+    std::once_flag    oNarrow;
+    std::vector<char> vNarrow;
+    ColNarrow         xNarrow;
+    ~ColData() { g_nColCacheBytes.fetch_sub((i8) vNarrow.size()); }
     i8 nBytes(void) { return (i8)(vCells.size() * sizeof(i8) + vStrings.size()); }
   };
 
@@ -104,7 +113,6 @@ namespace {
   std::atomic<Slot*> g_aapTab[(i8)1 << (32 - C_PAGE_BITS)];
 
   std::atomic<i8> g_iColCacheEpoch(0);
-  std::atomic<i8> g_nColCacheBytes(0);
   std::atomic<i8> g_nReaders(0);
   std::atomic<Snap*> g_pRetired(nullptr);
 
@@ -204,6 +212,54 @@ namespace {
       }
     }
     return nBudget;
+  }
+
+  // the narrow copy of a column of a buffer, if its cells lie close enough
+  void vNarrow(ColData* p)
+  {
+    const i8 n = (i8) p->vCells.size();
+    if (n == 0 || ! p->vStrings.empty())
+      return;
+    const i8* ai = p->vCells.data();
+    i8 iMin = ai[0], iMax = ai[0];
+    for (i8 k = 0; k < n; k++) {
+      iMin = ai[k] < iMin ? ai[k] : iMin;
+      iMax = ai[k] > iMax ? ai[k] : iMax;
+    }
+    if (iMin == C_DATUM_NULL || iMax == C_DATUM_NULL)
+      return;
+    // (a DECIMAL has its scale in the low 8 bits: they are the same in all)
+    u8 uBits = 0;
+    for (i8 k = 0; k < n; k++)
+      uBits |= (u8) ai[k] - (u8) iMin;
+    const int nShift = uBits ? __builtin_ctzll(uBits) : 0;
+    const u8 uMax = ((u8) iMax - (u8) iMin) >> nShift;
+    const int nBytes = uMax < (1ull << 8) ? 1 : uMax < (1ull << 16) ? 2 : uMax < (1ull << 32) ? 4 : 8;
+    if (nBytes == 8 || g_nColCacheBytes.load() + n * nBytes > nColCacheBudget())
+      return;
+    p->vNarrow.resize(n * nBytes);
+    char* a = p->vNarrow.data();
+    for (i8 k = 0; k < n; k++) {
+      const u8 u = ((u8) ai[k] - (u8) iMin) >> nShift;
+      if (nBytes == 1)
+        ((unsigned char*) a)[k] = (unsigned char) u;
+      else if (nBytes == 2)
+        ((unsigned short*) a)[k] = (unsigned short) u;
+      else
+        ((unsigned int*) a)[k] = (unsigned int) u;
+    }
+    g_nColCacheBytes.fetch_add((i8) p->vNarrow.size());
+    p->xNarrow.a = a;
+    p->xNarrow.iBase = iMin;
+    p->xNarrow.nShift = nShift;
+    p->xNarrow.nBytes = nBytes;
+    p->xNarrow.bScale = uBits == 0 || nShift >= 8;
+  }
+
+  const ColNarrow* pNarrowOf(ColData* p)
+  {
+    std::call_once(p->oNarrow, [p] { vNarrow(p); });
+    return p->xNarrow.a ? &p->xNarrow : nullptr;
   }
 
   bool bFixedWidth(eCT eType)
@@ -489,6 +545,11 @@ namespace STORE {
     return aiCells;
   }
 
+  const ColNarrow* pColCacheNarrow(void* pPin)
+  {
+    return pPin ? pNarrowOf(((std::shared_ptr<ColData>*) pPin)->get()) : nullptr;
+  }
+
   void vColCacheUnpin(void* pPin)
   {
     delete (std::shared_ptr<ColData>*) pPin;
@@ -529,7 +590,179 @@ extern "C" i8 iExtern_ColCache(void* aDynamic, u8 uColMask)
   for (i8 i_Col = 0; i_Col < 64; i_Col++)
     if (uColMask & ((u8)1 << i_Col))
       aDynamicT->m_aaColCache[i_Col] = pSnap->aaCells[i_Col];
+  aDynamicT->m_aColCacheSnap = pSnap;
   return 1;
+}
+
+/*----------------------------------------------------------------------------*/
+/* tests of a scan on cached columns, a buffer at a time                      */
+/*----------------------------------------------------------------------------*/
+// The loops are compiled for AVX2 too and taken where the processor has it:
+// the compiler makes vector compares of them.
+namespace {
+#define KERNEL(name, params, args, body)                                                                      \
+  template <class T> static inline __attribute__((always_inline)) void name##_body params body                \
+  template <class T> __attribute__((target("avx2"), optimize("O3"), noinline)) void name##_avx2 params { name##_body<T> args; } \
+  template <class T> __attribute__((optimize("O3"), noinline)) void name##_any params { name##_body<T> args; } \
+  template <class T> void name params { if (g_bAvx2) name##_avx2<T> args; else name##_any<T> args; }
+
+  const bool g_bAvx2 = __builtin_cpu_supports("avx2");
+
+  // in [uLo, uLo + uSpan]
+  KERNEL(vRangeOf, (const T* __restrict a, i8 n, T uLo, T uSpan, bool bFirst, unsigned char* __restrict ab), (a, n, uLo, uSpan, bFirst, ab), {
+    if (bFirst)
+      for (i8 k = 0; k < n; k++)
+        ab[k] = (unsigned char) ((T) (a[k] - uLo) <= uSpan);
+    else
+      for (i8 k = 0; k < n; k++)
+        ab[k] &= (unsigned char) ((T) (a[k] - uLo) <= uSpan);
+  })
+
+  // cells of 8 bytes: in [iLo, iHi] and not NULL
+  KERNEL(vRangeCells, (const T* __restrict a, i8 n, i8 iLo, i8 iHi, bool bFirst, unsigned char* __restrict ab), (a, n, iLo, iHi, bFirst, ab), {
+    if (bFirst)
+      for (i8 k = 0; k < n; k++)
+        ab[k] = (unsigned char) ((a[k] != C_DATUM_NULL) & (a[k] >= iLo) & (a[k] <= iHi));
+    else
+      for (i8 k = 0; k < n; k++)
+        ab[k] &= (unsigned char) ((a[k] != C_DATUM_NULL) & (a[k] >= iLo) & (a[k] <= iHi));
+  })
+
+  // a[k] + iAdd < b[k] (offsets of one or two bytes from two bases)
+  KERNEL(vLessOf, (const T* __restrict a, const T* __restrict b, i8 n, int iAdd, bool bFirst, unsigned char* __restrict ab), (a, b, n, iAdd, bFirst, ab), {
+    if (bFirst)
+      for (i8 k = 0; k < n; k++)
+        ab[k] = (unsigned char) ((int) a[k] + iAdd < (int) b[k]);
+    else
+      for (i8 k = 0; k < n; k++)
+        ab[k] &= (unsigned char) ((int) a[k] + iAdd < (int) b[k]);
+  })
+
+  KERNEL(vLessCells, (const T* __restrict a, const T* __restrict b, i8 n, bool bEqual, bool bFirst, unsigned char* __restrict ab), (a, b, n, bEqual, bFirst, ab), {
+    for (i8 k = 0; k < n; k++) {
+      const unsigned char x = (unsigned char) ((a[k] != C_DATUM_NULL) & (b[k] != C_DATUM_NULL) & ((a[k] < b[k]) | (bEqual & (a[k] == b[k]))));
+      ab[k] = bFirst ? x : ab[k] & x;
+    }
+  })
+#undef KERNEL
+
+  template <class T> void vRangeNarrow(const ColNarrow& x, i8 n, u8 uLo, u8 uHi, bool bFirst, unsigned char* ab)
+  {
+    vRangeOf<T>((const T*) x.a, n, (T) uLo, (T) (uHi - uLo), bFirst, ab);
+  }
+}
+
+// The literals of a range of a DECIMAL as cells of scale iScale (mantissa and
+// scale are the upper 56 and the lower 8 bits), so that a cell is in the range
+// when it lies between them as an integer. False: a literal has more digits.
+static bool bDecimalRange(i8 iScale, bool bAbove, bool bBelow, i8& riLo, i8& riHi)
+{
+  auto bCell = [iScale](i8& ri, i8 iAdd) {
+    __int128 i = ri >> 8;
+    i8 n = iScale - (ri & 0xFF);
+    if (n < 0 || n > 17)
+      return false;
+    for (; n > 0; n--)
+      i *= 10;
+    i += iAdd;
+    if (i > ((__int128) 1 << 54) || i < -((__int128) 1 << 54))
+      return false;
+    ri = (i8) ((u8) (i8) i << 8 | (u8) iScale);
+    return true;
+  };
+  return (riLo == C_DATUM_NULL + 1 || bCell(riLo, bAbove ? 1 : 0)) &&
+         (riHi == 0x7FFFFFFFFFFFFFFFll || bCell(riHi, bBelow ? -1 : 0));
+}
+
+namespace STORE {
+  void vMaskRange(const ColNarrow* pNarrow, const i8* aiCells, i8 nRows, i8 iLo, i8 iHi, bool bFirst, unsigned char* abMask)
+  {
+    if (! pNarrow) {
+      vRangeCells<i8>(aiCells, nRows, iLo, iHi, bFirst, abMask);
+      return;
+    }
+    // the range as offsets: the least one at or above iLo, the greatest at or
+    // below iHi
+    const ColNarrow& x = *pNarrow;
+    const u8 uMax = x.nBytes == 4 ? 0xFFFFFFFFull : (1ull << (8 * x.nBytes)) - 1;
+    const __int128 iFrom = (__int128) iLo - x.iBase, iTo = (__int128) iHi - x.iBase;
+    const __int128 iUnit = (__int128) 1 << x.nShift;
+    __int128 uLo = iFrom <= 0 ? 0 : (iFrom + iUnit - 1) >> x.nShift;
+    __int128 uHi = iTo < 0 ? -1 : iTo >> x.nShift;
+    if (uHi > (__int128) uMax)
+      uHi = uMax;
+    if (uLo > uHi) {
+      memset(abMask, 0, nRows);
+      return;
+    }
+    if (x.nBytes == 1)
+      vRangeNarrow<unsigned char>(x, nRows, (u8) uLo, (u8) uHi, bFirst, abMask);
+    else if (x.nBytes == 2)
+      vRangeNarrow<unsigned short>(x, nRows, (u8) uLo, (u8) uHi, bFirst, abMask);
+    else
+      vRangeNarrow<unsigned int>(x, nRows, (u8) uLo, (u8) uHi, bFirst, abMask);
+  }
+}
+
+// The rows of the buffer being scanned that pass nTests tests on cached
+// columns, to aiSel (at most 65536 rows a buffer); their number. A test is
+// five numbers: kind (0: column iA is in [iLo, iHi], 1: iA < iB, 2: iA <= iB),
+// iA, iB, iLo, iHi; none passes a NULL; kind 3: iA is a DECIMAL column, iLo and
+// iHi are literals with scales of their own, iB & 1: above iLo, & 2: below iHi;
+// -1 when its cells do not all have one scale). Called by the filter of a scan
+// (CombinedSrc::vVecFilter) after iExtern_ColCache has found the columns.
+extern "C" i8 nExtern_VecSelect(void* aDynamic, i8 nRows, unsigned short* aiSel, i8 nTests, const i8* aiTest)
+{
+  static thread_local unsigned char abMask[65536 + 8];
+  Dynamic_T* aDynamicT = (Dynamic_T*) aDynamic;
+  Snap* pSnap = (Snap*) aDynamicT->m_aColCacheSnap;
+  for (i8 t = 0; t < nTests; t++, aiTest += 5) {
+    const i8 iA = aiTest[1], iB = aiTest[2];
+    const ColNarrow* pA = pNarrowOf(pSnap->vCols[iA].get());
+    if (aiTest[0] == 3) {
+      i8 iLo = aiTest[3], iHi = aiTest[4];
+      if (! pA || ! pA->bScale || ! bDecimalRange(pA->iBase & 0xFF, (iB & 1) != 0, (iB & 2) != 0, iLo, iHi))
+        return -1;
+      vMaskRange(pA, pSnap->aaCells[iA], nRows, iLo, iHi, t == 0, abMask);
+      continue;
+    }
+    if (aiTest[0] == 0) {
+      vMaskRange(pA, pSnap->aaCells[iA], nRows, aiTest[3], aiTest[4], t == 0, abMask);
+      continue;
+    }
+    const ColNarrow* pB = pNarrowOf(pSnap->vCols[iB].get());
+    const bool bEqual = aiTest[0] == 2;
+    if (pA && pB && pA->nBytes == pB->nBytes && pA->nBytes <= 2 && pA->nShift == 0 && pB->nShift == 0) {
+      // a + base of a < b + base of b, both offsets below 65536
+      __int128 iAdd = (__int128) pA->iBase - pB->iBase - (bEqual ? 1 : 0);
+      iAdd = iAdd > 100000 ? 100000 : iAdd < -100000 ? -100000 : iAdd;
+      if (pA->nBytes == 1)
+        vLessOf<unsigned char>((const unsigned char*) pA->a, (const unsigned char*) pB->a, nRows, (int) iAdd, t == 0, abMask);
+      else
+        vLessOf<unsigned short>((const unsigned short*) pA->a, (const unsigned short*) pB->a, nRows, (int) iAdd, t == 0, abMask);
+    }
+    else
+      vLessCells<i8>(pSnap->aaCells[iA], pSnap->aaCells[iB], nRows, bEqual, t == 0, abMask);
+  }
+  memset(abMask + nRows, 0, 8);
+  i8 nIn = 0;
+  for (i8 k = 0; k < nRows; k++)
+    nIn += abMask[k];
+  i8 nSel = 0;
+  if (4 * nIn < nRows)
+    // few: eight rows at a time, most of them nothing
+    for (i8 k = 0; k < nRows; k += 8) {
+      u8 u;
+      memcpy(&u, abMask + k, 8);
+      for (; u; u &= u - 1)
+        aiSel[nSel++] = (unsigned short) (k + (__builtin_ctzll(u) >> 3));
+    }
+  else
+    for (i8 k = 0; k < nRows; k++) {
+      aiSel[nSel] = (unsigned short) k;
+      nSel += abMask[k];
+    }
+  return nSel;
 }
 
 /*============================================================================*/

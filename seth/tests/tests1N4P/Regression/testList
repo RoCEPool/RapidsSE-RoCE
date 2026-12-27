@@ -40,3 +40,4 @@ repartMerge.test
 replicatedJoinNoIndex.test
 topLate.test
 keyOrder.test
+narrowCells.test

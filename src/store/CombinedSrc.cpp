@@ -275,7 +275,8 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
                           (AM::JOB::bHasTag("<optimiser_off_hash_join_scan>"_Stz) ? 16 : 0) |
                           (AM::JOB::bHasTag("<optimiser_off_hash_join_scan_batch>"_Stz) ? 32 : 0) |
                           (AM::JOB::bHasTag("<optimiser_off_hash_join_sample>"_Stz) ? 128 : 0) |
-                          (AM::JOB::bHasTag("<optimiser_off_hash_join_near>"_Stz) ? 256 : 0);
+                          (AM::JOB::bHasTag("<optimiser_off_hash_join_near>"_Stz) ? 256 : 0) |
+                          (AM::JOB::bHasTag("<optimiser_off_narrow_cells>"_Stz) ? 512 : 0);
             const bool bOuter = std::find(vsHashJoinOuter.begin(), vsHashJoinOuter.end(), sStage) != vsHashJoinOuter.end();
             if (bOuter)
               iHjFlags |= 64;
@@ -3782,14 +3783,104 @@ void CombinedSrc::vVecFilter(void)
     }
     return true;
   };
+  // A test nExtern_VecSelect knows (ColCache.cpp), on the narrow copies of the
+  // columns: "kind, column, column, from, to", or "". A cell against literals
+  // (dates, integers, decimals; also BETWEEN and =), or two date cells.
+  // Job tag /optimiser_off_narrow_cells: none.
+  const bool bNarrow = ! AM::JOB::bHasTag("<optimiser_off_narrow_cells>"_Stz);
+  auto sTest = [&vNode, bNarrow](int i) -> std::string {
+    const Node& x = vNode[i];
+    if (! bNarrow || x.sMacro.size() < 10)
+      return "";
+    const std::string sTypes = x.sMacro.substr(x.sMacro.size() - 6), sOp = x.sMacro.substr(0, x.sMacro.size() - 6);
+    const bool bBcd = sTypes == "BCDBCD";
+    if (! bBcd && sTypes != "DTEDTE" && sTypes != "INTINT")
+      return "";
+    auto iCellOf = [&vNode](int k) -> i8 {          // its column, or -1
+      const Node& y = vNode[k];
+      const size_t p = y.sArg.find("[i_VecRow]");
+      if (y.sMacro != "_PSH_COL" || y.sArg.compare(0, 7, "aVecCol") != 0 || p == std::string::npos || p == 7 ||
+          p + 10 != y.sArg.size() || y.sArg.find_first_not_of("0123456789", 7) != p)
+        return -1;
+      return atoll(y.sArg.c_str() + 7);
+    };
+    auto bLitOf = [&vNode, bBcd](int k, i8& riLit) -> bool {
+      const Node& y = vNode[k];
+      if (bBcd ? y.sMacro != "_PSH_BCD" : y.sMacro != "_PSH_DTE" && y.sMacro != "_PSH_INT")
+        return false;
+      const size_t f = ! y.sArg.empty() && y.sArg[0] == '-' ? 1 : 0;
+      if (y.sArg.size() <= f || y.sArg.size() >= 19 || y.sArg.find_first_not_of("0123456789", f) != std::string::npos)
+        return false;
+      riLit = atoll(y.sArg.c_str());
+      return true;
+    };
+    const i8 iNoLo = C_DATUM_NULL + 1, iNoHi = 0x7FFFFFFFFFFFFFFFll;
+    i8 iCol = -1, iLo = iNoLo, iHi = iNoHi, iLit = 0, iFlags = 0;       // (flags of a decimal: 1 above iLo, 2 below iHi)
+    if (sOp == "_BET_") {
+      iCol = iCellOf(x.viKid[2]);
+      if (iCol < 0 || ! bLitOf(x.viKid[0], iLo) || ! bLitOf(x.viKid[1], iHi))
+        return "";
+    }
+    else if (x.viKid.size() == 2) {
+      int iOp = sOp == "_LT_" ? 0 : sOp == "_LE_" ? 1 : sOp == "_GT_" ? 2 : sOp == "_GE_" ? 3 : sOp == "_EQ_" ? 4 : -1;
+      if (iOp < 0)
+        return "";
+      const i8 iA = iCellOf(x.viKid[0]), iB = iCellOf(x.viKid[1]);
+      if (iA >= 0 && iB >= 0) {
+        if (bBcd || iOp == 4)
+          return "";
+        const bool bSwap = iOp >= 2;
+        return std::to_string((long long) (1 + iOp % 2)) + ", " + std::to_string((long long) (bSwap ? iB : iA)) + ", " +
+               std::to_string((long long) (bSwap ? iA : iB)) + ", 0, 0";
+      }
+      if (iA >= 0 && bLitOf(x.viKid[1], iLit))
+        iCol = iA;
+      else if (iB >= 0 && bLitOf(x.viKid[0], iLit)) {
+        iCol = iB;
+        iOp = iOp == 4 ? 4 : iOp ^ 2;                                    // (the literal on the left)
+      }
+      else
+        return "";
+      if (iOp == 4)
+        iLo = iHi = iLit;
+      else if (iOp >= 2) {
+        iLo = iLit;
+        if (iOp == 2) {
+          iFlags |= 1;
+          iLo += bBcd ? 0 : 1;
+        }
+      }
+      else {
+        iHi = iLit;
+        if (iOp == 0) {
+          iFlags |= 2;
+          iHi -= bBcd ? 0 : 1;
+        }
+      }
+    }
+    else
+      return "";
+    if (iCol >= 64)
+      return "";
+    return std::string(bBcd ? "3, " : "0, ") + std::to_string((long long) iCol) + ", " + std::to_string((long long) iFlags) +
+           ", " + std::to_string((long long) iLo) + "LL, " + std::to_string((long long) iHi) + "LL";
+  };
   std::string sMask, sRest;
+  std::string sTests, sTestRest;        // the same with nExtern_VecSelect
+  i8 nTests = 0;
   bool bAll = true;                     // every conjunct is evaluated here
   for (int i : viConj)
     if (sFast(i).empty() && ! bPure(i))
       bAll = false;
   for (int i : viConj) {
     std::string sOne = sFast(i);
+    const std::string sT = sTest(i);
+    if (! sT.empty()) {
+      sTests += (nTests++ ? ",\n    " : "    ") + sT;
+    }
     if (! sOne.empty()) {
+      if (sT.empty())
+        nTests = -1000;                 // (not one it knows: all of them as before)
       sMask += (sMask.empty() ? "" : " & ") + sOne;
       continue;
     }
@@ -3800,6 +3891,13 @@ void CombinedSrc::vVecFilter(void)
       sRest += "    " + vsLine[l] + "\n";
     if (! bFirst)
       sRest += "      _AND_BOLBOL(iVecError)\n";
+    if (sT.empty()) {
+      bFirst = sTestRest.empty();
+      for (size_t l = vNode[i].iFirst; l <= (size_t) i; l++)
+        sTestRest += "    " + vsLine[l] + "\n";
+      if (! bFirst)
+        sTestRest += "      _AND_BOLBOL(iVecError)\n";
+    }
   }
   if (sMask.empty() && ! bAll)
     return;
@@ -3823,6 +3921,22 @@ void CombinedSrc::vVecFilter(void)
       bSeen = bSeen || vCols[j].second == vCols[i].second;
     if (vbUsed[i] && ! bSeen)
       sFun += "  const i8* __restrict aVecCol" + vCols[i].second + " = aDynamicT->m_aaColCache[" + vCols[i].second + "];\n";
+  }
+  auto sLoopRest = [](const std::string& rsRest) {
+    return "  i8 nVecIn = nVecSel;\n  i8 i_VecSel;\n  nVecSel = 0;\n"
+           "  for (i_VecSel = 0; i_VecSel < nVecIn; i_VecSel++) {\n"
+           "    i_VecRow = aiVecSel[i_VecSel];\n    paW = aVecW;\n" + rsRest +
+           "    bFilterResult = *(--paW);\n"
+           "    aiVecSel[nVecSel] = (unsigned short)i_VecRow;\n"
+           "    nVecSel += (bFilterResult && bFilterResult != C_DATUM_NULL) ? 1 : 0;\n  }\n"; };
+  if (nTests > 0) {
+    // (-1: a decimal column it cannot compare as integers)
+    sFun += "  static const i8 aiVecTest[] = {\n" + sTests + "};\n";
+    sFun += "  nVecSel = nExtern_VecSelect(aDynamicT, nVecRows, aiVecSel, " + std::to_string((long long) nTests) + ", aiVecTest);\n";
+    sFun += "  if (nVecSel >= 0) {\n";
+    if (! sTestRest.empty())
+      sFun += sLoopRest(sTestRest);
+    sFun += "    if (iVecError != (i8)EC_NONE)\n      aDynamicT->m_iErrorCode = iVecError;\n    return nVecSel;\n  }\n  nVecSel = 0;\n";
   }
   if (! sMask.empty()) {
     sFun += "  unsigned char* __restrict abVecMask = abVecMask_" + sStage + ";\n";

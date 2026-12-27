@@ -1,0 +1,204 @@
+// Scan filters on the narrow copies of cached columns (ColNarrow.hpp,
+// nExtern_VecSelect): negative values, NULLs, integers too far apart for a
+// narrow copy, decimals against literals of other scales, limits at and past
+// the least and the greatest cell, two columns. The first statement caches the
+// columns, each is run with the narrow copies and with the cells
+// (/optimiser_off_narrow_cells), and as the scan of a hash join.
+// Expected rows from SQLite.
+
+create table ${testName2}_t (id integer not null, a integer not null, b integer, c integer not null, q decimal(15,2) not null, x decimal(15,2) not null, d1 date not null, d2 date not null) partition by (id);
+success
+create index ${testName2}_t_Ix0 on ${testName2}_t (id);
+affected: 0
+load ${testName2}_t "../DATA/NarrowCells/t.tbl" <field_delimiter> = "|";
+success
+
+select count(*), sum(id), sum(x) from ${testName2}_t where a >= -300 and a < 0;
+rows: (9967, 99862387, -4309.06)
+
+/optimiser_off_narrow_cells
+select count(*), sum(id), sum(x) from ${testName2}_t where a >= -300 and a < 0;
+rows: (9967, 99862387, -4309.06)
+
+select count(*), sum(id), sum(x) from ${testName2}_t where a = 300;
+rows: (32, 320332, 236.16)
+
+/optimiser_off_narrow_cells
+select count(*), sum(id), sum(x) from ${testName2}_t where a = 300;
+rows: (32, 320332, 236.16)
+
+select count(*), sum(id), sum(x) from ${testName2}_t where a > 300;
+rows: (0, null, null)
+
+/optimiser_off_narrow_cells
+select count(*), sum(id), sum(x) from ${testName2}_t where a > 300;
+rows: (0, null, null)
+
+select count(*), sum(id), sum(x) from ${testName2}_t where a between -5 and 5 and b < 60000;
+rows: (339, 3210289, -429.97)
+
+/optimiser_off_narrow_cells
+select count(*), sum(id), sum(x) from ${testName2}_t where a between -5 and 5 and b < 60000;
+rows: (339, 3210289, -429.97)
+
+select count(*), sum(id), sum(x) from ${testName2}_t where b >= 0;
+rows: (19929, 199247756, -3467.14)
+
+/optimiser_off_narrow_cells
+select count(*), sum(id), sum(x) from ${testName2}_t where b >= 0;
+rows: (19929, 199247756, -3467.14)
+
+select count(*), sum(id), sum(x) from ${testName2}_t where b < 0;
+rows: (33, 365205, 18.38)
+
+/optimiser_off_narrow_cells
+select count(*), sum(id), sum(x) from ${testName2}_t where b < 0;
+rows: (33, 365205, 18.38)
+
+select count(*), sum(id), sum(x) from ${testName2}_t where b > 60000;
+rows: (43, 439798, -163.78)
+
+/optimiser_off_narrow_cells
+select count(*), sum(id), sum(x) from ${testName2}_t where b > 60000;
+rows: (43, 439798, -163.78)
+
+select count(*), sum(id), sum(x) from ${testName2}_t where c >= 1099511627776 and c < 1099511627826;
+rows: (2520, 25591815, -754.22)
+
+/optimiser_off_narrow_cells
+select count(*), sum(id), sum(x) from ${testName2}_t where c >= 1099511627776 and c < 1099511627826;
+rows: (2520, 25591815, -754.22)
+
+select count(*), sum(id), sum(x) from ${testName2}_t where c < 100 and a > 0;
+rows: (2488, 25328524, 386.39)
+
+/optimiser_off_narrow_cells
+select count(*), sum(id), sum(x) from ${testName2}_t where c < 100 and a > 0;
+rows: (2488, 25328524, 386.39)
+
+select count(*), sum(id), sum(x) from ${testName2}_t where 5 > a and 0 <= a;
+rows: (136, 1311832, -93.16)
+
+/optimiser_off_narrow_cells
+select count(*), sum(id), sum(x) from ${testName2}_t where 5 > a and 0 <= a;
+rows: (136, 1311832, -93.16)
+
+select count(*), sum(id), sum(x) from ${testName2}_t where a < b and b < 100;
+rows: (71, 746483, 421.38)
+
+/optimiser_off_narrow_cells
+select count(*), sum(id), sum(x) from ${testName2}_t where a < b and b < 100;
+rows: (71, 746483, 421.38)
+
+select count(*), sum(id), sum(x) from ${testName2}_t where a <= b and b <= a;
+rows: (1, 15926, -38.58)
+
+/optimiser_off_narrow_cells
+select count(*), sum(id), sum(x) from ${testName2}_t where a <= b and b <= a;
+rows: (1, 15926, -38.58)
+
+select count(*), sum(id), sum(x) from ${testName2}_t where q < 24;
+rows: (9277, 93636828, -1611.00)
+
+/optimiser_off_narrow_cells
+select count(*), sum(id), sum(x) from ${testName2}_t where q < 24;
+rows: (9277, 93636828, -1611.00)
+
+select count(*), sum(id), sum(x) from ${testName2}_t where q <= 24.00 and q > 10.5;
+rows: (5640, 56491970, -3813.17)
+
+/optimiser_off_narrow_cells
+select count(*), sum(id), sum(x) from ${testName2}_t where q <= 24.00 and q > 10.5;
+rows: (5640, 56491970, -3813.17)
+
+select count(*), sum(id), sum(x) from ${testName2}_t where x between -0.01 and 0.01;
+rows: (5, 32082, 0.00)
+
+/optimiser_off_narrow_cells
+select count(*), sum(id), sum(x) from ${testName2}_t where x between -0.01 and 0.01;
+rows: (5, 32082, 0.00)
+
+select count(*), sum(id), sum(x) from ${testName2}_t where x > -50 and x < -49.98;
+rows: (0, null, null)
+
+/optimiser_off_narrow_cells
+select count(*), sum(id), sum(x) from ${testName2}_t where x > -50 and x < -49.98;
+rows: (0, null, null)
+
+select count(*), sum(id), sum(x) from ${testName2}_t where x >= 49.999;
+rows: (1, 17832, 50.00)
+
+/optimiser_off_narrow_cells
+select count(*), sum(id), sum(x) from ${testName2}_t where x >= 49.999;
+rows: (1, 17832, 50.00)
+
+select count(*), sum(id), sum(x) from ${testName2}_t where x = 12.5;
+rows: (0, null, null)
+
+/optimiser_off_narrow_cells
+select count(*), sum(id), sum(x) from ${testName2}_t where x = 12.5;
+rows: (0, null, null)
+
+select count(*), sum(id), sum(x) from ${testName2}_t where d1 < d2 and d1 >= date '1994-01-01' and d1 < date '1995-01-01';
+rows: (1897, 18923425, -434.72)
+
+/optimiser_off_narrow_cells
+select count(*), sum(id), sum(x) from ${testName2}_t where d1 < d2 and d1 >= date '1994-01-01' and d1 < date '1995-01-01';
+rows: (1897, 18923425, -434.72)
+
+select count(*), sum(id), sum(x) from ${testName2}_t where d1 >= d2 and q < 10;
+rows: (1259, 12733276, 302.99)
+
+/optimiser_off_narrow_cells
+select count(*), sum(id), sum(x) from ${testName2}_t where d1 >= d2 and q < 10;
+rows: (1259, 12733276, 302.99)
+
+select count(*), sum(id), sum(x) from ${testName2}_t where d2 <= date '1991-12-20';
+rows: (15, 148121, 112.29)
+
+/optimiser_off_narrow_cells
+select count(*), sum(id), sum(x) from ${testName2}_t where d2 <= date '1991-12-20';
+rows: (15, 148121, 112.29)
+
+select count(*), sum(id), sum(x) from ${testName2}_t where d1 between date '1998-01-01' and date '1999-12-31' and x > 0 and b < 100;
+rows: (14, 170957, 383.85)
+
+/optimiser_off_narrow_cells
+select count(*), sum(id), sum(x) from ${testName2}_t where d1 between date '1998-01-01' and date '1999-12-31' and x > 0 and b < 100;
+rows: (14, 170957, 383.85)
+
+/optimiser_off_join_hash
+select count(*), sum(t.a) from ${testName2}_t u, ${testName2}_t t where u.q < 10 and t.id = u.id and t.a >= 0 and t.a < 100;
+rows: (659, 33276)
+
+/optimiser_off_join_hash
+/optimiser_off_hash_join_near
+select count(*), sum(t.a) from ${testName2}_t u, ${testName2}_t t where u.q < 10 and t.id = u.id and t.a >= 0 and t.a < 100;
+rows: (659, 33276)
+
+/optimiser_off_join_hash
+/optimiser_off_hash_join_near
+/optimiser_off_narrow_cells
+select count(*), sum(t.a) from ${testName2}_t u, ${testName2}_t t where u.q < 10 and t.id = u.id and t.a >= 0 and t.a < 100;
+rows: (659, 33276)
+
+select count(*), sum(t.a) from ${testName2}_t u, ${testName2}_t t where u.q < 10 and t.id = u.id and t.a >= 0 and t.a < 100;
+rows: (659, 33276)
+
+/optimiser_off_join_hash
+select count(*), sum(t.a) from ${testName2}_t u, ${testName2}_t t where u.q < 10 and t.id = u.id and t.d1 >= date '1996-01-01' and t.d1 <= date '1996-12-31';
+rows: (539, -3085)
+
+/optimiser_off_join_hash
+/optimiser_off_hash_join_near
+select count(*), sum(t.a) from ${testName2}_t u, ${testName2}_t t where u.q < 10 and t.id = u.id and t.d1 >= date '1996-01-01' and t.d1 <= date '1996-12-31';
+rows: (539, -3085)
+
+/optimiser_off_join_hash
+/optimiser_off_hash_join_near
+/optimiser_off_narrow_cells
+select count(*), sum(t.a) from ${testName2}_t u, ${testName2}_t t where u.q < 10 and t.id = u.id and t.d1 >= date '1996-01-01' and t.d1 <= date '1996-12-31';
+rows: (539, -3085)
+
+select count(*), sum(t.a) from ${testName2}_t u, ${testName2}_t t where u.q < 10 and t.id = u.id and t.d1 >= date '1996-01-01' and t.d1 <= date '1996-12-31';
+rows: (539, -3085)
