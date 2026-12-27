@@ -2646,7 +2646,12 @@ extern "C" i8 iExtern_HashJoinMode(void* aIndexInfo, i8 iFlags)
     return 0;
   IndexTree* pIndexTree = (IndexTree*) pIndexInfo->m_aIndexTree;
   i8 nEntries = pIndexTree->nEntriesNow();
-  bool bWalk = (iFlags & 1) ||
+  // (no join hash and a tree that is not filled: only the scan reads neither)
+  const bool bNoTree = pIndexTree->bDeferred() && ! pIndexInfo->m_aJoinHash;
+  // (64: a left outer join, scanned or looked up row by row, never walked)
+  if (iFlags & 64)
+    iFlags &= ~(i8) (1 | 16);
+  bool bWalk = (iFlags & 1) || (bNoTree && ! (iFlags & 2)) ||
                (! (iFlags & 2) &&
                 (pRows->nRows + pIndexInfo->m_iHjSeen) * HJ_ENTRIES_PER_ROW >= nEntries);
   if (iFlags & 8)
@@ -2678,6 +2683,8 @@ extern "C" i8 iExtern_HashJoinMode(void* aIndexInfo, i8 iFlags)
     pHash->bTrace = (iFlags & 8) != 0;
     return 3;
   }
+  if (iFlags & 64)
+    return 2;
   return 1;
 }
 
@@ -2859,6 +2866,9 @@ extern "C" i8 iExtern_HashJoinEntries(void* aIndexInfo)
   IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
   IndexTree* pIndexTree = (IndexTree*) pIndexInfo->m_aIndexTree;
   i8 n = pIndexTree ? pIndexTree->nEntriesNow() : 0;
+  // (the first rows are not looked up in a tree that is not filled)
+  if (pIndexTree && pIndexTree->bDeferred() && ! pIndexInfo->m_aJoinHash)
+    return -1;
   return n > 0 ? n : 1;
 }
 
@@ -2878,6 +2888,17 @@ extern "C" void* aExtern_HashJoinAll(void* aIndexInfo)
     return nullptr;
   pHash->nPieceLeft = HashJoin::C_REPLAY_PIECE - 1;
   return raPiece[i];
+}
+
+// left outer join, after the scan: the first stored row behind aRow (null: of
+// all) that no row was joined to (CombinedSrc::vHashJoinMark)
+extern "C" void* aExtern_HashJoinUnmarked(void* aIndexInfo, void* aRow)
+{
+  HashJoin* pHash = (HashJoin*) ((IndexInfo*) aIndexInfo)->m_aHashJoin;
+  char* a = aRow ? (char*) (*(u8*) ((char*) aRow + 8) & ~(u8) 1) : pHash ? pHash->pStore()->aAllFirst : nullptr;
+  while (a && (*(u8*) (a + 8) & 1))
+    a = (char*) (*(u8*) (a + 8) & ~(u8) 1);
+  return a;
 }
 
 // the stored row after aRow
@@ -3464,7 +3485,14 @@ extern "C" void vExtern_JoinHashAttach(void* aIndexInfo)
       ;
     else if (pIndexTree->bDeferred()) {
       pHash = pJoinHashBuildScan(pIndexTree, nBudget);
-      if (! pHash->bUse) {        // not from the column: an ordinary index from now on
+      // Over the budget: no join hash, and the tree is not filled for it. What
+      // looks a key up fills it (vReady), a hash join scans the key column
+      // (iExtern_HashJoinMode) and never needs it. At SF100 the first run of
+      // TPC-H Q08, Q21 and Q03 filled the trees of lineitem and orders for
+      // one to three minutes each, 100 GB, and most joins then scanned.
+      if (! pHash->bUse && (size_t) pIndexTree->nEntriesNow() * 24 > nBudget)
+        ;
+      else if (! pHash->bUse) {        // not from the column: an ordinary index from now on
         pIndexTree->vReady("join hash");
         pHash = pJoinHashBuild(pIndexTree, nBudget);
       }

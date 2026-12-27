@@ -114,6 +114,7 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
     m_iHgInside = -1;
   }
   std::vector<std::string> vsHashJoinStages;   // stages whose first operator is a hash join
+  std::vector<std::string> vsHashJoinOuter;    // of them those whose join is a left outer one
   std::map<std::string, i8> mHashJoinColumns;  // the cells of their arriving rows
   std::map<std::string, std::string> mHashJoinInit;   // the initialisation of their join (vAppendCodeHashJoin)
   const bool bJoinPrune = ! AM::JOB::bHasTag("<optimiser_off_join_prune>"_Stz) &&
@@ -272,6 +273,9 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
                           (AM::JOB::bHasTag("<hash_join_trace>"_Stz) ? 8 : 0) |
                           (AM::JOB::bHasTag("<optimiser_off_hash_join_scan>"_Stz) ? 16 : 0) |
                           (AM::JOB::bHasTag("<optimiser_off_hash_join_scan_batch>"_Stz) ? 32 : 0);
+            const bool bOuter = std::find(vsHashJoinOuter.begin(), vsHashJoinOuter.end(), sStage) != vsHashJoinOuter.end();
+            if (bOuter)
+              iHjFlags |= 64;
             // (rows stored once for the node become this partition's: IndexTree.cpp, NodeJoin)
             std::string sProbe =
                 "  if (aDynamicT->m_xIndexInfoJ[0].m_aHjNode) {\n" + mHashJoinInit[sStage] + "  }\n"
@@ -280,7 +284,12 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
                 "  if (aDynamicT->m_xIndexInfoJ[0].m_aHashJoin &&\n"
                 "      (aDynamicT->m_bHashProbe = iExtern_HashJoinMode(&aDynamicT->m_xIndexInfoJ[0], " +
                 std::to_string((long long)iHjFlags) + ")) != 0) {\n"
-                "    vExtern_HashJoinRun(aDynamicT, (void*) iPdsRowHandler_" + sStage + ", 0);\n"
+                "    vExtern_HashJoinRun(aDynamicT, (void*) iPdsRowHandler_" + sStage + ", 0);\n" +
+                (bOuter ? "    // the stored rows no row was joined to\n"
+                          "    if (aDynamicT->m_bHashProbe == 3 && aDynamicT->m_iErrorCode == (i8)EC_NONE) {\n"
+                          "      aDynamicT->m_bHashProbe = 4;\n"
+                          "      (void) iPdsRowHandler_" + sStage + "(aDynamicT);\n"
+                          "    }\n" : std::string()) +
                 "    aDynamicT->m_bHashProbe = 0;\n"
                 "    if (aDynamicT->m_iErrorCode != (i8)EC_NONE)\n"
                 "      return 0;\n"
@@ -653,7 +662,16 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
 					// generate expressions for populating the key
 					vAppendCodeFragment(pOpSketch, "vExprStack"_Stz);
 
-					if (pOpSketch->m_pIndexDef->eKeyKind() == KE_INT)
+					char* azOuterHash = nullptr;
+					if (bHashJoinEligible(pStencil, iOpSketch, eCurrentHandler)) {
+						azOuterHash = m_azCodeCrs;
+						vAppendCodeHashJoin(pOpSketch, pOperatorFile);
+						vsHashJoinStages.push_back(pStencil->szStageNm()->azChar());
+						mHashJoinColumns[pStencil->szStageNm()->azChar()] = pOpSketch->m_pStreamDefLft->nColumns();
+						mHashJoinInit[pStencil->szStageNm()->azChar()] = st_sHashJoinInit;
+						vsHashJoinOuter.push_back(pStencil->szStageNm()->azChar());
+					}
+					else if (pOpSketch->m_pIndexDef->eKeyKind() == KE_INT)
 						vAppendCodeFragment(pOpSketch, "vIndexLeftOuterJoinPosition_int"_Stz, pOperatorFile);
 					else
 						vAppendCodeFragment(pOpSketch, "vIndexLeftOuterJoinPosition_gen"_Stz, pOperatorFile);
@@ -675,6 +693,8 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
           else {
             vAppendCodeFragment(pOpSketch, "vIndexJoinReturn"_Stz, pOperatorFile);
           }
+					if (azOuterHash)
+						vHashJoinMark(azOuterHash);
 
 					vAppendCodeFragment(pOpSketch, "vIndexJoinContinueLO1"_Stz, pOperatorFile);
 					vAppendCodePpgCols(pOpSketch, "vCopyVchCol"_Stz);
@@ -1236,8 +1256,18 @@ bool CombinedSrc::bHashJoinEligible(Stencil* pStencil, i8 iOpSketch, eHK eHandle
       AM::JOB::bHasTag("<optimiser_off_all>"_Stz))
     return false;
   OpSketch* pOpSketch = pStencil->pGet(iOpSketch);
-  if (pOpSketch->m_bCrossJoin || pOpSketch->m_bLeftOuter || pOpSketch->m_iDupOpNo != 0 ||
+  if (pOpSketch->m_bCrossJoin || pOpSketch->m_iDupOpNo != 0 ||
       pOpSketch->m_pIndexDef->eKeyKind() != KE_INT)
+    return false;
+  // A left outer join: the scan marks the stored rows it has joined, and those
+  // left without a mark come out with NULLs at the end. TPC-H Q13 at SF100
+  // looked the 150 million orders of 15 million customers up one by one, each
+  // in another place of the table: 107 CPU seconds, the largest stage of the
+  // query. Here orders is read once, in storage order.
+  // Job tag /optimiser_off_hash_join_outer: an index join.
+  if (pOpSketch->m_bLeftOuter &&
+      (AM::JOB::bHasTag("<optimiser_off_hash_join_outer>"_Stz) || pOpSketch->m_eLowerIP != IP_GE ||
+       pOpSketch->m_pIndexDef->nColumns() != 1))
     return false;
   if (eHandler != HK_PDSROWBUFFER && eHandler != HK_PDSROWBUFFER_FULL)
     return false;
@@ -1253,6 +1283,25 @@ bool CombinedSrc::bHashJoinEligible(Stencil* pStencil, i8 iOpSketch, eHK eHandle
       return false;
   }
   return true;
+}
+
+// a left outer hash join: a stored row that has been joined is marked (the low
+// bit of its link to the next stored row, which the scan does not read;
+// several threads may do it, aExtern_HashJoinUnmarked)
+void CombinedSrc::vHashJoinMark(char* azFrom)
+{
+  _precondition_(_ADDRESS_,_MAGIC_,CN_COMBINEDSRC,_FOOTER_);
+
+  std::string sCode(azFrom, m_azCodeCrs - azFrom);
+  static const std::string sJoined = "aDynamicT->m_iJoinedRows++;\n";
+  size_t p = sCode.find(sJoined);
+  RASSERT(p != std::string::npos && sCode.find(sJoined, p + 1) == std::string::npos);
+  sCode.insert(p + sJoined.size(),
+               "  if (aDynamicT->m_bHashProbe == 3 && ! (__atomic_load_n((u8*)(hjNode + 8), __ATOMIC_RELAXED) & 1))\n"
+               "    (void) __atomic_fetch_or((u8*)(hjNode + 8), 1, __ATOMIC_RELAXED);\n");
+  m_azCodeCrs = azFrom;
+  *m_azCodeCrs = '\0';
+  vAppendText(sCode.c_str());
 }
 
 // An index join on one integer key takes the ranges of its keys from the join
@@ -1433,6 +1482,42 @@ void CombinedSrc::vAppendCodeHashJoin(OpSketch* pOpSketch, File* pOperatorFile)
     sCode.replace(p, 10, sVch);
   for (size_t p; (p = sCode.find("__HJ_N__")) != std::string::npos; )
     sCode.replace(p, 8, sNo);
+  // a left outer join: a row without a match goes on with NULLs, and so do the
+  // stored rows without a mark once the scan is done (m_bHashProbe 4)
+  if (pOpSketch->m_bLeftOuter) {
+    const std::string sNulls = "goto " + ("L_JoinNulls_" + sNo) + ";",
+                      sLoopGo = "goto " + std::string(pOpSketch->m_sLabelOuterLoop.azChar()) + ";";
+    auto vRep = [&](const std::string& sFrom, const std::string& sTo) {
+      size_t p = sCode.find(sFrom);
+      RASSERT(p != std::string::npos && sCode.find(sFrom, p + 1) == std::string::npos);
+      sCode.replace(p, sFrom.size(), sTo);
+    };
+    for (size_t p = 0; (p = sCode.find("if (1 && ", p)) != std::string::npos; )
+      sCode.replace(p, 9, "if (0 && ");                 // (every row that arrives is needed)
+    vRep("  if (aDynamicT->m_bHashProbe == 2)\n", "  if (aDynamicT->m_bHashProbe == 4)\n    goto L_HJNullFirst" + sNo +
+         ";\n  if (aDynamicT->m_bHashProbe == 2)\n");
+    size_t pPos = sCode.find("L_HJPosition" + sNo + ":\n");
+    RASSERT(pPos != std::string::npos);
+    size_t pGo = sCode.find(sLoopGo, pPos);
+    RASSERT(pGo != std::string::npos);
+    sCode.replace(pGo, sLoopGo.size(), sNulls);
+    sCode.insert(sCode.find('\n', pPos) + 1, "  aDynamicT->m_iJoinedRows = 0;\n");
+    size_t pEmpty = sCode.rfind(sLoopGo);
+    RASSERT(pEmpty != std::string::npos && pEmpty > pGo);
+    sCode.insert(sCode.rfind("\n", sCode.rfind("m_bProcessRow = false;", pEmpty)) + 1,
+                 "\t\tif (aDynamicT->m_bHashProbe != 3 && aDynamicT->m_iJoinedRows == 0)\n\t\t\t" + sNulls + "\n");
+    size_t pNext = sCode.find("  L_HJReplayNext" + sNo + ":\n");
+    RASSERT(pNext != std::string::npos);
+    size_t pUse = sCode.find("L_HJReplayRow" + sNo + ":\n");
+    size_t pUse0 = sCode.find("  p", sCode.find("goto L_Return;", pUse)), pUse1 = sCode.find("  *(i8*)", pUse0);
+    RASSERT(pUse0 != std::string::npos && pUse1 != std::string::npos && pUse1 < pPos);
+    const std::string sUse = sCode.substr(pUse0, pUse1 - pUse0);
+    sCode.insert(pNext, "  L_HJNullFirst" + sNo + ":\n  hjNode = 0;\n"
+                        "  L_HJNullNext" + sNo + ":\n"
+                        "  hjNode = (char*)aExtern_HashJoinUnmarked(&aDynamicT->m_xIndexInfoJ[0], hjNode);\n"
+                        "  if ( ! hjNode)\n    goto L_Return;\n" + sUse +
+                        "  aDynamicT->m_iJoinedRows = 0;\n  " + sNulls + "\n\n");
+  }
   m_azCodeCrs = azStart;
   *m_azCodeCrs = '\0';
   vAppendText(sCode.c_str());
@@ -1481,6 +1566,8 @@ void CombinedSrc::vAppendCodeHashJoin(OpSketch* pOpSketch, File* pOperatorFile)
   std::string sNext = "  if (aDynamicT->m_bHashProbe == 1)\n    goto L_HJNext" + sNo + ";\n"
                       "  if (aDynamicT->m_bHashProbe == 2)\n    goto L_HJReplayNext" + sNo + ";\n"
                       "  if (aDynamicT->m_bHashProbe == 3)\n    goto L_HJScanNext" + sNo + ";\n";
+  if (pOpSketch->m_bLeftOuter)
+    sNext += "  if (aDynamicT->m_bHashProbe == 4)\n    goto L_HJNullNext" + sNo + ";\n";
   vInsertText(azLoop + sLoop.size(), sNext.c_str());
 }
 

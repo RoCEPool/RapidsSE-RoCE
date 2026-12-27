@@ -90,6 +90,7 @@ namespace STORE {
     void vInsertText(char* azAt, const char* szText);
     bool bHashJoinEligible(Stencil* pStencil, i8 iOpSketch, eHK eHandler);
     void vAppendText(const char* szText);
+    void vHashJoinMark(char* azFrom);
     void vAppendCodeHashJoin(OpSketch* pOpSketch, File* pOperatorFile);
     void vAppendCodeInflateCols(OpSketch* pOpSketch, Stz* szReturnPrefix, File* pCodeFile = nullptr);
     void vAppendCodeInflateInjCols(OpSketch* pOpSketch, Stz* szReturnPrefix, File* pCodeFile = nullptr);
