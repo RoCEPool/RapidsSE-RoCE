@@ -104,6 +104,7 @@ namespace STORE
   // the groups that are complete after the rows of one table buffer leave
   // (IndexTree.cpp)
   bool bGbyEarly(void* aDynamicT, void* pBuffer, bool (*afEos)(void*));
+  bool bGbyNew(void* aDynamicT, bool (*afEos)(void*));
 
   namespace STAGEHELP
   {

@@ -53,7 +53,7 @@ struct IndexInfo {
   // null for an index join
   void* m_aHashJoin;
   u8*   m_auHjBloom;     // hash join walk: Bloom filter of the stored keys
-  u8    m_uHjBloomMask;  // its bits - 1
+  u8    m_uHjBloomMask;  // its words - 1
   i8    m_iHjEntries;    // entries of the joined index (0: not looked up yet)
   i8    m_iHjSeen;       // rows joined straight through the index so far
   // node join (IndexTree.cpp, NodeJoin): the rows of a broadcast to this
@@ -227,6 +227,7 @@ struct Dynamic_T
   void* m_afGbyMerge;
   void* m_afSumRest;
   i8    m_iGbyKeyCol;    // the groups are by one integer column of the table scanned: its number + 1 (iExtern_GbyEarly)
+  i8    m_iGbyDistinct;  // the groups have no aggregates and may leave in any order: each leaves behind the buffer that made it (iExtern_GbyNew)
   i8    m_iHelpKey;      // names the stage's code: STAGEHELP::bLabelled (it takes no help)
 };
 

@@ -362,10 +362,8 @@ void vHashJoinPosition_int(Dynamic_T* aDynamicT) {
     uHjKey ^= uHjKey >> 29;
     u8 uHjMask = __INDEX_INFO__[CURRENT_DUP_OP].m_uHjBloomMask;
     u8* auHjBloom = __INDEX_INFO__[CURRENT_DUP_OP].m_auHjBloom;
-    u8 vHjKey = uHjKey >> 32;
-    if (auHjBloom &&
-        ( ! (auHjBloom[(uHjKey & uHjMask) >> 6] & (1ull << (uHjKey & 63))) ||
-          ! (auHjBloom[(vHjKey & uHjMask) >> 6] & (1ull << (vHjKey & 63))) )) {
+    u8 uHjBits = (1ull << (uHjKey & 63)) | (1ull << ((uHjKey >> 6) & 63)) | (1ull << ((uHjKey >> 12) & 63));
+    if (auHjBloom && (~auHjBloom[(uHjKey >> 18) & uHjMask] & uHjBits)) {
       hjEnt = hjNextEnt;
       hjBuf = hjNextBuf;
       goto L_HJEntry__HJ_N__;

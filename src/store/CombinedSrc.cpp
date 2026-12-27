@@ -274,7 +274,8 @@ void CombinedSrc::vSynthesizeCode(Stencil* pStencil, bool bFirstStage, bool bLas
                           (AM::JOB::bHasTag("<hash_join_trace>"_Stz) ? 8 : 0) |
                           (AM::JOB::bHasTag("<optimiser_off_hash_join_scan>"_Stz) ? 16 : 0) |
                           (AM::JOB::bHasTag("<optimiser_off_hash_join_scan_batch>"_Stz) ? 32 : 0) |
-                          (AM::JOB::bHasTag("<optimiser_off_hash_join_sample>"_Stz) ? 128 : 0);
+                          (AM::JOB::bHasTag("<optimiser_off_hash_join_sample>"_Stz) ? 128 : 0) |
+                          (AM::JOB::bHasTag("<optimiser_off_hash_join_near>"_Stz) ? 256 : 0);
             const bool bOuter = std::find(vsHashJoinOuter.begin(), vsHashJoinOuter.end(), sStage) != vsHashJoinOuter.end();
             if (bOuter)
               iHjFlags |= 64;
@@ -4155,7 +4156,8 @@ bool CombinedSrc::bStageHelp(std::string& rsStage, const std::string& rsStageNm,
   // a hash join stores the rows that arrive: its probe at the end of them is
   // what threads share. Any other stage: its rows, in the row handler.
   std::string sNew = rsStage;
-  const std::string sKey = std::to_string((long long) (std::hash<std::string>()(rsStage) >> 2) + 1);
+  // (sSet too: groups that leave early may be helped with where the others were not)
+  const std::string sKey = std::to_string((long long) (std::hash<std::string>()(rsStage + sSet) >> 2) + 1);
   size_t pFirst = std::string::npos;
   // (the first line of either handler; that of a table buffer goes from the
   // include after it straight into the loop over its rows)

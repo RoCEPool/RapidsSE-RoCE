@@ -1837,6 +1837,7 @@ namespace
     // nKept of xArrive, their blocks in chunks of their own; the memory of the
     // others is used again for the next buffer
     size_t             nKept = 0;
+    size_t             nGone = 0;     // the first of xArrive that have left already (bGbyNew)
     i8                 nLeft = 0;     // groups that have left early
     std::vector<char*> xKeptChunks;
     char*              pKeptFree = nullptr;
@@ -2071,6 +2072,12 @@ namespace {
 
     static u8 uHash(i8 iKey) { u8 u = (u8) iKey * 0x9E3779B97F4A7C15ull; return u ^ (u >> 29); }
 
+    // The Bloom filter: 16 bits a key or more, three bits a key, all in one
+    // word, so that a key costs one cache miss (two bits in two words cost two;
+    // TPC-H Q09 at SF100: a filter of 16 MB, asked 600 million times).
+    static u8 uBloomBits(u8 u) { return (1ull << (u & 63)) | (1ull << ((u >> 6) & 63)) | (1ull << ((u >> 12) & 63)); }
+    static u8 uBloomWord(u8 u, u8 uWordMask) { return (u >> 18) & uWordMask; }
+
     // pair: the filter behind the join has another equality of a cell of the
     // stored row with a column of the joined table (CombinedSrc::vJoinEqPre):
     // both make the hash, and a slot is of one key and one cell. TPC-H Q09
@@ -2253,14 +2260,12 @@ namespace {
         for (u8 i = (u8) iRange << nShift; i < uEnd; i++)
           if (ax[i].aFirst) {
             u8 u = uHashOf(ax[i].aFirst);
-            __atomic_fetch_or(&au[(u & (nBits - 1)) >> 6], 1ull << (u & 63), __ATOMIC_RELAXED);
-            u8 v = u >> 32;
-            __atomic_fetch_or(&au[(v & (nBits - 1)) >> 6], 1ull << (v & 63), __ATOMIC_RELAXED);
+            __atomic_fetch_or(&au[uBloomWord(u, nBits / 64 - 1)], uBloomBits(u), __ATOMIC_RELAXED);
           }
       });
     }
 
-    // the Bloom filter of the keys: 16 bits per key, two bits per key
+    // the Bloom filter of the keys (uBloomBits)
     void vBloom(void)
     {
       u8 nBits = 64;
@@ -2270,9 +2275,7 @@ namespace {
       for (const Slot& x : axSlot)
         if (x.aFirst) {
           u8 u = uHashOf(x.aFirst);
-          auBloom[(u & (nBits - 1)) >> 6] |= 1ull << (u & 63);
-          u8 v = u >> 32;
-          auBloom[(v & (nBits - 1)) >> 6] |= 1ull << (v & 63);
+          auBloom[uBloomWord(u, nBits / 64 - 1)] |= uBloomBits(u);
         }
     }
 
@@ -2534,18 +2537,16 @@ extern "C" i8 iExtern_HashJoinScanHits(void* aIndexInfo, i8 i, i8* piBuffer, voi
       i8 nIn = 0;
       if (bAll)
         for (i8 k = 0; k < nHeads; k++) {
-          u8 u = uHashAt(k);
-          u8 v = u >> 32;
+          const u8 u = uHashAt(k), uBits = HashJoin::uBloomBits(u);
           aiSel[nIn] = (unsigned int) k;
-          nIn += (i8) ((auBloom[(u & uBloomMask) >> 6] >> (u & 63)) & (auBloom[(v & uBloomMask) >> 6] >> (v & 63)) & 1);
+          nIn += (i8) ((auBloom[HashJoin::uBloomWord(u, uBloomMask)] & uBits) == uBits);
         }
       else
         for (i8 j = 0; j < nSel; j++) {
           unsigned int k = aiSel[j];
-          u8 u = uHashAt(k);
-          u8 v = u >> 32;
+          const u8 u = uHashAt(k), uBits = HashJoin::uBloomBits(u);
           aiSel[nIn] = k;
-          nIn += (i8) ((auBloom[(u & uBloomMask) >> 6] >> (u & 63)) & (auBloom[(v & uBloomMask) >> 6] >> (v & 63)) & 1);
+          nIn += (i8) ((auBloom[HashJoin::uBloomWord(u, uBloomMask)] & uBits) == uBits);
         }
       nSel = nIn;
       bAll = false;
@@ -2556,6 +2557,10 @@ extern "C" i8 iExtern_HashJoinScanHits(void* aIndexInfo, i8 i, i8* piBuffer, voi
       i8 k = bAll ? j : (i8) aiSel[j];
       if (j + 8 < nSel)
         __builtin_prefetch(&axSlot[uHashAt(bAll ? j + 8 : (i8) aiSel[j + 8]) & uMask]);
+      // (a pair is compared with the stored row of the slot, and the row handler
+      // reads that row next)
+      if (aiPair && j + 4 < nSel)
+        __builtin_prefetch(axSlot[uHashAt(bAll ? j + 4 : (i8) aiSel[j + 4]) & uMask].aFirst + 24);
       i8 iKey = aiKeys[k];
       char* aFirst;
       if (bPrev && iKey == iPrevKey && ! aiPair)
@@ -2610,10 +2615,7 @@ extern "C" i8 iExtern_HashJoinScanHits(void* aIndexInfo, i8 i, i8* piBuffer, voi
     else {
       aFirst = nullptr;
       u8 u = uHashAt(k);
-      u8 v = u >> 32;
-      if ( ! auBloom ||
-           ((auBloom[(u & uBloomMask) >> 6] & (1ull << (u & 63))) &&
-            (auBloom[(v & uBloomMask) >> 6] & (1ull << (v & 63))))) {
+      if (! auBloom || (~auBloom[HashJoin::uBloomWord(u, uBloomMask)] & HashJoin::uBloomBits(u)) == 0) {
         u8 s = u & uMask;
         while (axSlot[s].aFirst) {
           if (bSlotOf(axSlot[s], k)) {
@@ -2718,6 +2720,8 @@ static bool bHashJoinManyHits(IndexInfo* pIndexInfo, HashJoin* pHash, i8 nEntrie
   return nHit * HJ_ROWS_PER_HIT >= nSeen;
 }
 
+static bool bJoinPartsNear(IndexInfo* pIndexInfo, HashJoin* pHash);
+
 extern "C" i8 iExtern_HashJoinMode(void* aIndexInfo, i8 iFlags)
 {
   IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
@@ -2741,6 +2745,14 @@ extern "C" i8 iExtern_HashJoinMode(void* aIndexInfo, i8 iFlags)
   bool bWalk = (iFlags & 1) ||
                (! (iFlags & 2) &&
                 (pRows->nRows + pIndexInfo->m_iHjSeen) * HJ_ENTRIES_PER_ROW >= nEntries);
+  // the rows arrived in the order of the key, as the joined table is stored:
+  // each is looked up next to the one before, and no hash table is made
+  if (bWalk && ! (iFlags & (1 | 4 | 16 | 64 | 256)) && pRows == pHash && bJoinPartsNear(pIndexInfo, pHash)) {
+    if (iFlags & 8)
+      vTrace("hash join: %lld rows stored, %lld index entries: replay in the order of the key\n"_Stz,
+             (long long) pRows->nRows, (long long) nEntries);
+    return 2;
+  }
   // (128: job tag /optimiser_off_hash_join_sample)
   if (! bWalk && ! (iFlags & (2 | 4 | 16 | 128)))
     bWalk = bHashJoinManyHits(pIndexInfo, pHash, nEntries);
@@ -2763,7 +2775,7 @@ extern "C" i8 iExtern_HashJoinMode(void* aIndexInfo, i8 iFlags)
   if (pRows == pHash)
     pHash->vBloom();
   pIndexInfo->m_auHjBloom = pRows->auBloom.data();
-  pIndexInfo->m_uHjBloomMask = (u8) pRows->auBloom.size() * 64 - 1;
+  pIndexInfo->m_uHjBloomMask = (u8) pRows->auBloom.size() - 1;
   // scan the key column of the joined table instead of walking its index
   // (job tag /optimiser_off_hash_join_scan: walk)
   pHash->bScanBatch = ! (iFlags & 32);
@@ -3549,6 +3561,89 @@ namespace {
     pIndexInfo->m_aEntInt = (Ent_int*) aBase;
     pIndexInfo->m_aEntUpper = (Ent_int*) (aBase + n * 8);
   }
+}
+
+// Are the rows a hash join has stored in the order of the key, or nearly, and
+// has the joined table parts? A sample of runs of 16 rows: most have to find
+// their part close to that of the row before. TPC-H Q09 on two nodes at SF100
+// joins 32.6 million lineitem rows to orders: each partition made a hash table
+// of its 680 thousand rows and scanned 3.1 million orders for them, 0.73 s of
+// the 2 s of the query, though they had come in the order of l_orderkey.
+// Job tag /optimiser_off_hash_join_near: the hash table and the scan.
+// The parts are made for it when the table is not large enough to have them
+// anyway (bJoinPartsWanted): they take less than a byte a row, and a join hash,
+// which is faster for keys in any order, stays for the others.
+static std::shared_ptr<JoinHash> pJoinPartsOf(IndexTree* pIndexTree)
+{
+  static std::mutex goLock;
+  static std::map<IndexTree*, std::shared_ptr<JoinHash>> goParts;     // (also those that are of no use)
+  const i8 iEpoch = STORE::iColCacheDataEpoch();
+  auto bCurrent = [&](const JoinHash& x) {
+    return x.iEpoch == iEpoch && x.nInsert == pIndexTree->nTreeInsertCnt() && x.nDelete == pIndexTree->nTreeDeleteCnt();
+  };
+  {
+    std::lock_guard<std::mutex> oGuard(goLock);
+    for (auto it = goParts.begin(); it != goParts.end(); )
+      it = it->second->iEpoch != iEpoch ? goParts.erase(it) : std::next(it);
+    auto it = goParts.find(pIndexTree);
+    if (it != goParts.end() && bCurrent(*it->second))
+      return it->second;
+  }
+  std::shared_ptr<JoinHash> p = pJoinPartsBuild(pIndexTree);
+  std::lock_guard<std::mutex> oGuard(goLock);
+  goParts[pIndexTree] = p;
+  return p;
+}
+
+static bool bJoinPartsNear(IndexInfo* pIndexInfo, HashJoin* pHash)
+{
+  IndexTree* pIndexTree = (IndexTree*) pIndexInfo->m_aIndexTree;
+  IndexDef* pIndexDef = (IndexDef*) pIndexInfo->m_aIndexDef;
+  static const bool bNever = getenv("SE_JOIN_PARTS") && atoll(getenv("SE_JOIN_PARTS")) == 0;
+  if (bNever || pHash->nRows < 4096 || ! pIndexTree || ! pIndexDef || pIndexDef->eKeyKind() != KE_INT || pIndexDef->nColumns() != 1)
+    return false;
+  std::vector<i8> xStep;
+  pHash->vPieces();
+  const size_t nPieces = pHash->vaPiece.size(), nEvery = std::max((size_t) 1, nPieces / 64);
+  i8 nBack = 0;
+  for (size_t i = 0; i < nPieces; i += nEvery) {
+    const char* aRow = pHash->vaPiece[i];
+    for (int k = 0; k < 16; k++) {
+      const char* aNext = *(char* const*) (aRow + 8);
+      if (! aNext)
+        break;
+      xStep.push_back(*(const i8*) (aNext + 16) - *(const i8*) (aRow + 16));
+      nBack += xStep.back() < 0;
+      aRow = aNext;
+    }
+  }
+  if (xStep.empty() || nBack * 8 > (i8) xStep.size())
+    return false;
+  std::shared_ptr<JoinHash> pParts;
+  const JoinHash* pHave = (const JoinHash*) pIndexInfo->m_aJoinHash;
+  if (! pHave || pHave->xPart.empty()) {
+    pParts = pJoinPartsOf(pIndexTree);
+    pHave = pParts.get();
+    if (! pHave->bUse || pHave->xPart.empty())
+      return false;
+  }
+  const std::vector<i8>& aiLo = pHave->aiPartLo;
+  const i8 iSpan = std::max((i8) 1, (aiLo.back() - aiLo.front()) / (i8) aiLo.size());
+  i8 nNear = 0;
+  for (i8 iStep : xStep)
+    nNear += iStep >= -16 * iSpan && iStep <= 64 * iSpan;
+  static const bool bTrace = getenv("SE_JOIN_PARTS_TRACE") != nullptr;
+  if (bTrace)
+    fprintf(stderr, "join parts: %lld of %lld rows near, %lld back, a part spans %lld\n", (long long) nNear, (long long) xStep.size(), (long long) nBack, (long long) iSpan);
+  if (nNear * 8 < (i8) xStep.size() * 7)
+    return false;
+  if (pParts) {
+    delete (std::shared_ptr<JoinHash>*) pIndexInfo->m_aJoinHashPin;
+    pIndexInfo->m_aJoinHashPin = new std::shared_ptr<JoinHash>(pParts);
+    pIndexInfo->m_aJoinHash = pParts.get();
+    pIndexInfo->m_iJoinPart = 0;
+  }
+  return true;
 }
 
 // the bytes of the join hashes of all partitions of a table
@@ -4347,7 +4442,7 @@ extern "C" void* aExtern_PLBeginAnyOrder(void* aIndexInfo)
     return aExtern_PLBegin(aIndexInfo);
   // (in the order they were made, which is the order of their memory: in the
   // order of the slots each group was a cache miss)
-  pHash->xSorted = pHash->xArrive;
+  pHash->xSorted.assign(pHash->xArrive.begin() + pHash->nGone, pHash->xArrive.end());
   pHash->bSorted = true;   // (the traversal list is made: a second traversal reads it)
   pHash->iNext = 0;
   if (pHash->xSorted.empty())
@@ -4520,14 +4615,15 @@ extern "C" void vExtern_GbyMerge(void* aDstT, void* aSrcT, void* aRest)
 // for the groups of the next buffer, so the table stays in the cache. The
 // others stay as before and leave, or are merged with those of the other
 // threads, at the end.
-// The list is found without a table of all keys: the ascending runs of the
-// buffers are cut into parts of 64 rows or so, the parts sorted by their first
-// key, and only parts of two buffers whose ranges overlap are compared (a load
-// fills several buffers in turn, so ranges do overlap).
+// The list is found by a radix sort of the keys of all buffers. (Parts of two
+// buffers whose key ranges overlap were compared instead: a load fills the
+// buffers of a partition from many streams, and with 12 partitions or more so
+// many ranges overlapped that it was given up. On two nodes with 48 partitions
+// Q18 did not get faster for that reason.)
 // Only for a key that is a column of the scanned table, when the order the
 // groups leave in does not matter and the stage may be run by several threads
 // (CombinedSrc::bStageHelp). Not when the table is not stored in the order of
-// the key: its keys go down too often, or too many parts overlap.
+// the key: its keys go down too often.
 namespace {
   struct KeyRuns {
     i8 iEpoch = -1;
@@ -4540,11 +4636,8 @@ namespace {
 
   void vKeyRunsMake(KeyRuns* p, TablePtn* pTablePtn, i8 iCol)
   {
-    struct Part { i8 iLo, iHi; const i8* ai; i8 n; std::vector<i8>* pShared; };
     static const bool bTrace = getenv("SE_GBY_EARLY_TRACE") != nullptr;
-    const i8 C_PART = 64;
-    std::vector<Part> xPart;
-    std::vector<void*> vpPin;
+    std::vector<GbyHash::Slot> xKey;         // (key, the list of its buffer), once for rows that follow each other
     i8 nRows = 0, nDown = 0;
     bool bOk = pTablePtn->pCrwTablePtn() && pTablePtn->pCrwTablePtn()->bForEachCrwBuffer([&](CrwBuffer* pCrwBuffer) {
       std::vector<i8>* pShared = &p->mShared[pCrwBuffer];   // (its address stays)
@@ -4555,56 +4648,35 @@ namespace {
       const i8* ai = aColCacheColumn(pCrwBuffer, iCol, &pPin);
       if (! ai)
         return false;
-      vpPin.push_back(pPin);
-      i8 kLo = 0;
-      nDown++;
-      for (i8 k = 1; k <= nHeads; k++)
-        if (k == nHeads || ai[k] < ai[k - 1] || (ai[k] != ai[k - 1] && k - kLo >= C_PART)) {
-          nDown += k < nHeads && ai[k] < ai[k - 1];
-          xPart.push_back(Part{ai[kLo], ai[k - 1], ai + kLo, k - kLo, pShared});
-          kLo = k;
+      for (i8 k = 0; k < nHeads; k++)
+        if (k == 0 || ai[k] != ai[k - 1]) {
+          nDown += k == 0 || ai[k] < ai[k - 1];
+          xKey.push_back(GbyHash::Slot{ai[k], (char*) pShared});
         }
+      vColCacheUnpin(pPin);
       nRows += nHeads;
-      return nDown * 32 < nRows + 4096;
+      return nDown * 8 < nRows + 4096;
     });
-    i8 nWork = 0;
+    i8 nShared = 0;
     if (bOk) {
-      std::sort(xPart.begin(), xPart.end(), [](const Part& a, const Part& b) { return a.iLo < b.iLo; });
-      for (size_t i = 0; i < xPart.size() && nWork <= 16 * nRows; i++) {
-        const Part& a = xPart[i];
-        for (size_t j = i + 1; j < xPart.size() && xPart[j].iLo <= a.iHi && nWork <= 16 * nRows; j++) {
-          const Part& b = xPart[j];
-          nWork += a.n + b.n;
-          if (b.pShared == a.pShared)
-            continue;
-          for (i8 x = 0, y = 0; x < a.n && y < b.n; )
-            if (a.ai[x] < b.ai[y])
-              x++;
-            else if (a.ai[x] > b.ai[y])
-              y++;
-            else {
-              const i8 iKey = a.ai[x];
-              for (std::vector<i8>* pTo : {a.pShared, b.pShared})
-                if (pTo->empty() || pTo->back() != iKey)
-                  pTo->push_back(iKey);
-              while (x < a.n && a.ai[x] == iKey)
-                x++;
-            }
+      vSortSlotsByKey(xKey);                 // (stable, so it is enough to look at neighbours)
+      for (size_t i = 0, j; i < xKey.size(); i = j) {
+        bool bTwo = false;
+        for (j = i + 1; j < xKey.size() && xKey[j].iKey == xKey[i].iKey; j++)
+          bTwo |= xKey[j].pBlock != xKey[i].pBlock;
+        if (! bTwo)
+          continue;
+        nShared++;
+        for (size_t m = i; m < j; m++) {
+          std::vector<i8>* pTo = (std::vector<i8>*) xKey[m].pBlock;
+          if (pTo->empty() || pTo->back() != xKey[m].iKey)
+            pTo->push_back(xKey[m].iKey);    // (ascending)
         }
       }
-      bOk = nWork <= 16 * nRows;
-    }
-    for (void* pPin : vpPin)
-      vColCacheUnpin(pPin);
-    i8 nShared = 0;
-    for (auto& x : p->mShared) {
-      std::sort(x.second.begin(), x.second.end());
-      x.second.erase(std::unique(x.second.begin(), x.second.end()), x.second.end());
-      nShared += (i8) x.second.size();
     }
     if (bTrace)
-      fprintf(stderr, "groups leaving early: %lld rows in %lld buffers, %lld parts, %lld compared, %lld keys in two buffers%s\n",
-              (long long) nRows, (long long) p->mShared.size(), (long long) xPart.size(), (long long) nWork, (long long) nShared,
+      fprintf(stderr, "groups leaving early: %lld rows in %lld buffers, %lld keys, %lld times down, %lld keys in two buffers%s\n",
+              (long long) nRows, (long long) p->mShared.size(), (long long) xKey.size(), (long long) nDown, (long long) nShared,
               bOk ? "" : ": not used");
     p->bUsable = bOk;
     if (! bOk)
@@ -4732,6 +4804,32 @@ bool STORE::bGbyEarly(void* aDynamicT, void* pBuffer, bool (*afEos)(void*))
   }
   pHash->nUsed = (i8) nKept;
   rPL.m_aEntLast = nullptr;                // (its block is another group's now)
+  return bOk;
+}
+
+// A GROUP BY without aggregates (a DISTINCT) whose groups may leave in any
+// order: a group is complete when it is made. Those made from the buffer just
+// read go through the end-of-rows code at once, while their blocks are still in
+// the cache, and stay in the table to find their duplicates; the end of the
+// rows is left with nothing. TPC-H Q16 at SF100 kept 11.9 million groups
+// (brand, type, size, supplier) until the last row, and the stage that counts
+// them started then. Job tag /optimiser_off_gby_distinct: at the end.
+bool STORE::bGbyNew(void* aDynamicT, bool (*afEos)(void*))
+{
+  Dynamic_T* aT = (Dynamic_T*) aDynamicT;
+  IndexInfo& rPL = aT->m_xIndexInfoPL[0];
+  GbyHash* pHash = (GbyHash*) rPL.m_aGbyHash;
+  if (! pHash || rPL.m_aGbyHash == C_GBYHASH_OFF || ! afEos || pHash->nGone == pHash->xArrive.size())
+    return true;
+  const size_t n = pHash->xArrive.size();
+  void* aEntInt = rPL.m_aEntInt;
+  pHash->xSorted.assign(pHash->xArrive.begin() + pHash->nGone, pHash->xArrive.end());
+  pHash->bSorted = true;
+  const bool bOk = afEos(aT) && aT->m_iErrorCode == (i8) EC_NONE;
+  rPL.m_aEntInt = (Ent_int*) aEntInt;
+  pHash->bSorted = false;
+  pHash->xSorted.clear();
+  pHash->nGone = n;
   return bOk;
 }
 

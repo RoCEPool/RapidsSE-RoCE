@@ -223,10 +223,29 @@ eEC Stencil::eSynthesise(PipelineDef *pPipelineDef) {
       }
       if (iVerdict != 1)
         continue;
+      auto bNoAggregates = [](OpDef* pOpDef) {
+        ArgDef* pExpr = pOpDef->pArgDef("expr"_Stz);
+        const std::string sExpr = pExpr && pExpr->szArgVal() ? (const char*) pExpr->szArgVal()->azChar() : "";
+        const size_t p = sExpr.find("aggregates");
+        // (only the keys come out: $K1, $K2, ...)
+        static const std::regex reKeys("\\s*(type\\s+[A-Za-z]+\\s*(\\([0-9\\s]+\\)\\s*)?(as\\s+[A-Za-z0-9_]+\\s*)?\\$K[0-9]+\\s*,?\\s*)+");
+        return p != std::string::npos && std::regex_match(sExpr.substr(p + 10), reKeys);
+      };
       static const std::string sFrom = "aExtern_PLBegin(&";
       static const std::string sTo = "aExtern_PLBeginAnyOrder(&";
       for (size_t p = vsCode[i_Stage].find(sFrom); p != std::string::npos; p = vsCode[i_Stage].find(sFrom, p + sTo.size()))
         vsCode[i_Stage].replace(p, sFrom.size(), sTo);
+      // no aggregates and nothing but a traversal at the end of the rows: a
+      // group may leave as soon as it is made (IndexTree.cpp, bGbyNew).
+      // Job tag /optimiser_off_gby_distinct: not.
+      const std::string sNm = (const char*) pStageDef->szStageNm()->azChar();
+      static const std::string sLocals = "vFLAT_Parameters.h\"\n";
+      const size_t pFn = vsCode[i_Stage].find("\nint iPdsRowHandler_" + sNm + "(");
+      const size_t pIn = pFn == std::string::npos ? pFn : vsCode[i_Stage].find(sLocals, pFn);
+      if (pIn != std::string::npos && ! AM::JOB::bHasTag("<optimiser_off_gby_distinct>"_Stz) &&
+          iGby == 1 && bNoAggregates(pStageDef->pGet(iGby)) &&
+          vsCode[i_Stage].find("having over the groups") == std::string::npos)
+        vsCode[i_Stage].insert(pIn + sLocals.size(), "  aDynamicT->m_iGbyDistinct = 1;    // (bGbyNew)\n");
     }
   // Stages whose rows idle threads may help with (CombinedSrc::bStageHelp,
   // StageHelp.cpp): the operators of the stage keep nothing from row to row but

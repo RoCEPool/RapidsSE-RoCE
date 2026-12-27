@@ -364,3 +364,61 @@ rows: (8827, 28149, 9500, 718073)
 select count(*), sum(n), max(ok), sum(s) from (select ok, count(*) as n, sum(q) as s from ${testName2}_l where su < 9 group by ok) t;
 rows: (8827, 28149, 9500, 718073)
 
+// distinct groups leave behind the buffer that made them (bGbyNew)
+select count(*), sum(n) from (select su, count(distinct ok) as n from ${testName2}_l group by su) t;
+rows: (9, 26349)
+
+/optimiser_off_gby_distinct
+select count(*), sum(n) from (select su, count(distinct ok) as n from ${testName2}_l group by su) t;
+rows: (9, 26349)
+
+/optimiser_off_hash_gbyagg
+select count(*), sum(n) from (select su, count(distinct ok) as n from ${testName2}_l group by su) t;
+rows: (9, 26349)
+
+/optimiser_off_gby_any_order
+select count(*), sum(n) from (select su, count(distinct ok) as n from ${testName2}_l group by su) t;
+rows: (9, 26349)
+
+select count(*), sum(n) from (select su, q, count(distinct ok) as n from ${testName2}_l group by su, q) t;
+rows: (452, 31465)
+
+/optimiser_off_gby_distinct
+select count(*), sum(n) from (select su, q, count(distinct ok) as n from ${testName2}_l group by su, q) t;
+rows: (452, 31465)
+
+/optimiser_off_hash_gbyagg
+select count(*), sum(n) from (select su, q, count(distinct ok) as n from ${testName2}_l group by su, q) t;
+rows: (452, 31465)
+
+/optimiser_off_gby_any_order
+select count(*), sum(n) from (select su, q, count(distinct ok) as n from ${testName2}_l group by su, q) t;
+rows: (452, 31465)
+
+// stored rows in the order of the key are looked up in that order (bJoinPartsNear)
+select count(*), sum(v), sum(q) from ${testName2}_o o, ${testName2}_l l where o.ok = l.ok and v > 100;
+rows: (25704, 14061361, 655631)
+
+/optimiser_off_join_hash
+select count(*), sum(v), sum(q) from ${testName2}_o o, ${testName2}_l l where o.ok = l.ok and v > 100;
+rows: (25704, 14061361, 655631)
+
+/optimiser_off_join_hash
+/optimiser_off_hash_join_near
+select count(*), sum(v), sum(q) from ${testName2}_o o, ${testName2}_l l where o.ok = l.ok and v > 100;
+rows: (25704, 14061361, 655631)
+
+/optimiser_off_join_hash
+/optimiser_off_hash_join_near
+/optimiser_off_hash_join_bloom
+select count(*), sum(v), sum(q) from ${testName2}_o o, ${testName2}_l l where o.ok = l.ok and v > 100;
+rows: (25704, 14061361, 655631)
+
+/optimiser_off_join_hash
+/optimiser_off_stage_helpers
+select count(*), sum(v), sum(q) from ${testName2}_o o, ${testName2}_l l where o.ok = l.ok and v > 100;
+rows: (25704, 14061361, 655631)
+
+/optimiser_off_hash_join
+select count(*), sum(v), sum(q) from ${testName2}_o o, ${testName2}_l l where o.ok = l.ok and v > 100;
+rows: (25704, 14061361, 655631)
