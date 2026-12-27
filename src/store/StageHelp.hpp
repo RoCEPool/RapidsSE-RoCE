@@ -101,6 +101,10 @@ namespace STORE
     static void vHelp(StageHelp* pHelp);
   };
 
+  // the groups that are complete after the rows of one table buffer leave
+  // (IndexTree.cpp)
+  bool bGbyEarly(void* aDynamicT, void* pBuffer, bool (*afEos)(void*));
+
   namespace STAGEHELP
   {
     i8   nThreads(void);         // the hardware threads the node may keep busy

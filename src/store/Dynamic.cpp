@@ -225,6 +225,9 @@ Dynamic::Dynamic(LogicUnit* pLogicUnit)
     m_xDynamicT.m_xIndexInfoT[iIndex].m_aJoinHash = nullptr;
     m_xDynamicT.m_xIndexInfoT[iIndex].m_aJoinHashPin = nullptr;
     m_xDynamicT.m_xIndexInfoT[iIndex].m_aKeysHerePin = nullptr;
+    m_xDynamicT.m_xIndexInfoT[iIndex].m_auJoinRef = nullptr;
+    m_xDynamicT.m_xIndexInfoT[iIndex].m_nJoinRef = 0;
+    m_xDynamicT.m_xIndexInfoT[iIndex].m_iJoinPart = 0;
     m_xDynamicT.m_xIndexInfoT[iIndex].m_aKeyMemo = nullptr;
     m_xDynamicT.m_xIndexInfoT[iIndex].m_aSortKeep = nullptr;
     m_xDynamicT.m_xIndexInfoT[iIndex].m_bKeyMemoOff = 0;
@@ -270,6 +273,9 @@ Dynamic::Dynamic(LogicUnit* pLogicUnit)
     m_xDynamicT.m_xIndexInfoJ[iIndex].m_aJoinHash = nullptr;
     m_xDynamicT.m_xIndexInfoJ[iIndex].m_aJoinHashPin = nullptr;
     m_xDynamicT.m_xIndexInfoJ[iIndex].m_aKeysHerePin = nullptr;
+    m_xDynamicT.m_xIndexInfoJ[iIndex].m_auJoinRef = nullptr;
+    m_xDynamicT.m_xIndexInfoJ[iIndex].m_nJoinRef = 0;
+    m_xDynamicT.m_xIndexInfoJ[iIndex].m_iJoinPart = 0;
     m_xDynamicT.m_xIndexInfoJ[iIndex].m_aKeyMemo = nullptr;
     m_xDynamicT.m_xIndexInfoJ[iIndex].m_aSortKeep = nullptr;
     m_xDynamicT.m_xIndexInfoJ[iIndex].m_bKeyMemoOff = 0;
@@ -309,6 +315,9 @@ Dynamic::Dynamic(LogicUnit* pLogicUnit)
     m_xDynamicT.m_xIndexInfoPL[iIndex].m_aJoinHash = nullptr;
     m_xDynamicT.m_xIndexInfoPL[iIndex].m_aJoinHashPin = nullptr;
     m_xDynamicT.m_xIndexInfoPL[iIndex].m_aKeysHerePin = nullptr;
+    m_xDynamicT.m_xIndexInfoPL[iIndex].m_auJoinRef = nullptr;
+    m_xDynamicT.m_xIndexInfoPL[iIndex].m_nJoinRef = 0;
+    m_xDynamicT.m_xIndexInfoPL[iIndex].m_iJoinPart = 0;
     m_xDynamicT.m_xIndexInfoPL[iIndex].m_aKeyMemo = nullptr;
     m_xDynamicT.m_xIndexInfoPL[iIndex].m_aSortKeep = nullptr;
     m_xDynamicT.m_xIndexInfoPL[iIndex].m_bKeyMemoOff = 0;
@@ -347,6 +356,7 @@ Dynamic::Dynamic(LogicUnit* pLogicUnit)
   m_xDynamicT.m_afGbyMerge = nullptr;
   m_xDynamicT.m_afSumRest = nullptr;
   m_xDynamicT.m_iHelpKey = 0;
+  m_xDynamicT.m_iGbyKeyCol = 0;
 	m_xDynamicT.m_fp_vExtern_EntPayloadCreate = nullptr;
 	m_xDynamicT.m_fp_vExtern_EntWrkReset = nullptr;
 

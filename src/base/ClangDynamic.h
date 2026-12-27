@@ -67,6 +67,11 @@ struct IndexInfo {
   // the key from it instead of descending the index. Null: the index.
   void* m_aJoinHash;
   void* m_aJoinHashPin;
+  // (when it is a list of parts of the table: the references of the key asked
+  // for last, room for so many, and the part they were in)
+  u8*   m_auJoinRef;
+  i8    m_nJoinRef;
+  i8    m_iJoinPart;
   i8    m_bJoinHashSmall; // it fits the cache: a hash join stores no rows, each is joined as it arrives
   // the keys of this partition of the joined index (IndexTree.cpp,
   // iExtern_IndexKeyHere): an arriving row whose key is not in it is dropped
@@ -219,6 +224,7 @@ struct Dynamic_T
   i8    m_iAggHelp;      // what is merged is the one row of an aggregate (m_xRowInfoAT[0]), not groups
   void* m_afGbyMerge;
   void* m_afSumRest;
+  i8    m_iGbyKeyCol;    // the groups are by one integer column of the table scanned: its number + 1 (iExtern_GbyEarly)
   i8    m_iHelpKey;      // names the stage's code: STAGEHELP::bLabelled (it takes no help)
 };
 

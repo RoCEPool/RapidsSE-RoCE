@@ -3897,6 +3897,16 @@ bool CombinedSrc::bStageHelp(std::string& rsStage, const std::string& rsStageNm,
            (bRest ? "  struct BcdSumRest_T* paxRest = (struct BcdSumRest_T*) aRest;\n  struct BcdSumRest_T* pRest;\n" : "") +
            sMerge + "  aDynamicT->m_iErrorCode = iErr;\n}\n";
     sSet = "  aDynamicT->m_afGbyMerge = (void*) vGbyMerge_" + rsStageNm + ";\n";
+    // the key is a cached column of the table scanned, and no pass over all
+    // groups comes before the traversal (vHavingGroups): the groups no other
+    // buffer has rows of may leave after their buffer (iExtern_GbyEarly).
+    // Job tag /optimiser_off_gby_early: not.
+    static const std::string sKeyCol = "vExtern_GbyHashPrefetchInt(&aDynamicT->m_xIndexInfoPL[0], aDynamicT->m_aaColCache[";
+    size_t pKeyCol = rsStage.find(sKeyCol);
+    if (bGby && pKeyCol != std::string::npos && rsStage.find("having over the groups") == std::string::npos &&
+        ! AM::JOB::bHasTag("<optimiser_off_gby_early>"_Stz) && ! AM::JOB::bHasTag("<optimiser_off_all>"_Stz))
+      sSet += "  aDynamicT->m_iGbyKeyCol = " +
+              std::to_string((long long) atoll(rsStage.c_str() + pKeyCol + sKeyCol.size()) + 1) + ";\n";
     if (bAggreg)
       sSet += "  aDynamicT->m_iAggHelp = 1;\n";
     if (bRest) {
