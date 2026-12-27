@@ -1272,6 +1272,16 @@ bool CombinedSrc::bHashJoinEligible(Stencil* pStencil, i8 iOpSketch, eHK eHandle
       (AM::JOB::bHasTag("<optimiser_off_hash_join_outer>"_Stz) || pOpSketch->m_eLowerIP != IP_GE ||
        pOpSketch->m_pIndexDef->nColumns() != 1))
     return false;
+  // (only with a GROUP BY next, which may let the scan count: vHashJoinCount.
+  // Without that, rows that look their group up one by one lose what the scan
+  // wins, and an index join with a join hash is faster.)
+  if (pOpSketch->m_bLeftOuter) {
+    i8 j = iOpSketch + 1;
+    while (j < pStencil->nItems() && pStencil->pGet(j)->eSketchKind() == SK_PROJECT)
+      j++;
+    if (j >= pStencil->nItems() || pStencil->pGet(j)->eSketchKind() != SK_GBYAGG)
+      return false;
+  }
   if (eHandler != HK_PDSROWBUFFER && eHandler != HK_PDSROWBUFFER_FULL)
     return false;
   if (iOpSketch == 0 || pStencil->pGet(iOpSketch - 1)->eSketchKind() != SK_INFLATE_ROW)
@@ -1364,8 +1374,15 @@ void CombinedSrc::vHashJoinCount(void)
   if (sCount.empty() || sCode.find("_PSH_", sCode.rfind("i8* aiAggPl", pInc)) != sCode.rfind("_PSH_COL(", pInc - 1))
     return;
   // each key cell comes from the arriving row, through the projection
-  auto sFrom = [&sCode](std::string sCell) {
+  auto sFrom = [&sCode, &sPushBefore](std::string sCell) {
     for (int n = 0; n < 3 && sCell.compare(0, 9, "pSR_IT_0-") != 0; n++) {
+      size_t pPop = sCode.find("  _ASSIGN(" + sCell + ")\n");
+      if (pPop != std::string::npos) {
+        sCell = sPushBefore(pPop);
+        if (sCell.empty())
+          return sCell;
+        continue;
+      }
       size_t p = sCode.find("  " + sCell + " = pSR_");
       if (p == std::string::npos)
         return std::string();
@@ -1381,10 +1398,10 @@ void CombinedSrc::vHashJoinCount(void)
   std::string sKeyCell = sFrom(sPushBefore(pKey));
   if (sKeyCell.compare(0, 9, "pSR_IT_0-") != 0 || sFrom(sCount).compare(0, 9, "pSR_IT_0-") == 0)
     return;
-  size_t pNext = sCode.find("    goto L_AdvanceNextRowJ_", pEnd);
+  size_t pNext = sCode.find("\n  L_AdvanceNextRowJ_");
   if (pNext == std::string::npos)
     return;
-  const std::string sNext = sCode.substr(pNext + 4, sCode.find('\n', pNext) - pNext - 4);
+  const std::string sNext = "goto " + sCode.substr(pNext + 3, sCode.find(':', pNext) - pNext - 3) + ";";
 
   // (from the last to the first)
   sCode.insert(pEnd + sEnd.size() - 4,
@@ -1399,6 +1416,12 @@ void CombinedSrc::vHashJoinCount(void)
                "    " + sNext + "\n  }\n");
   sCode.replace(pMark, sMark.size(), "");
   sCode.replace(pSize, sSize.size(), ", sizeof(struct SR_IT_0) + 8);\n    *(i8*)(aHjRow + sizeof(struct SR_IT_0)) = 0;\n    memcpy(");
+  // (counted by the scan, whatever the join hash: idle threads help with it,
+  // not with the rows that arrive)
+  static const std::string sDirect = "    if (aDynamicT->m_xIndexInfoJ[0].m_aJoinHash)\n      goto L_HJPosition";
+  size_t pDirect = sCode.find(sDirect);
+  if (pDirect != std::string::npos)
+    sCode.replace(pDirect, sDirect.size(), "    if (0)\n      goto L_HJPosition");
 
   m_azCodeCrs = azHandler;
   *m_azCodeCrs = '\0';
@@ -1601,6 +1624,7 @@ void CombinedSrc::vAppendCodeHashJoin(OpSketch* pOpSketch, File* pOperatorFile)
     };
     for (size_t p = 0; (p = sCode.find("if (1 && ", p)) != std::string::npos; )
       sCode.replace(p, 9, "if (0 && ");                 // (every row that arrives is needed)
+    vRep("if (aDynamicT->m_xIndexInfoJ[0].m_bJoinHashSmall)", "if (aDynamicT->m_xIndexInfoJ[0].m_aJoinHash)");
     vRep("  if (aDynamicT->m_bHashProbe == 2)\n", "  if (aDynamicT->m_bHashProbe == 4)\n    goto L_HJNullFirst" + sNo +
          ";\n  if (aDynamicT->m_bHashProbe == 2)\n");
     size_t pPos = sCode.find("L_HJPosition" + sNo + ":\n");

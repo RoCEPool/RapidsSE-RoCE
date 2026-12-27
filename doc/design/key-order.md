@@ -41,10 +41,10 @@ still fills it; a hash join that scans the key column does not need it.
 
 # Hash joins
 
-- A left outer join may be a hash join: the scan marks the stored rows it has joined, the others come
-  out with NULLs at the end. Job tag `/optimiser_off_hash_join_outer`.
-- When the joined rows of an outer join are only counted (Q13), the scan counts in the stored row and
-  no group is looked up for them. Job tag `/optimiser_off_hash_join_count`.
+- A left outer join with a GROUP BY behind it may be a hash join: the scan marks the stored rows it has
+  joined, the others come out with NULLs at the end. Job tag `/optimiser_off_hash_join_outer`.
+- When its joined rows are only counted (Q13), the scan counts in the stored row and no group is looked
+  up for them. Job tag `/optimiser_off_hash_join_count`.
 - When the filter behind a hash join has a second equality with a column of the joined table (Q09:
   `ps_suppkey = l_suppkey`), the stored rows are hashed by both. Job tag
   `/optimiser_off_hash_join_pair`.

@@ -176,7 +176,9 @@ doc/design/stage-helpers.md, `SE_STAGE_HELPERS` in the environment of the node: 
 from the filter of a small table joined to the joined table; doc/design/join-filter.md), sort_keep (a sort
 with a limit behind it keeps the best N rows only), topn_late (the best N groups before the wide
 columns; both doc/design/top-n.md), and wire_pack (row buffers go packed between nodes;
-doc/design/wire-pack.md; `SE_WIRE_PACK=0` in the environment of a node: never).
+doc/design/wire-pack.md; `SE_WIRE_PACK=0` in the environment of a node: never),
+gby_early, join_near, hash_join_outer, hash_join_count and hash_join_pair (doc/design/key-order.md;
+`SE_JOIN_PARTS`, `SE_JOINHASH_MB` in the environment of a node).
 
 Between the nodes of a cluster every node opens `SE_DATA_SOCKETS` (environment of the node,
 default one a partition of a node, 0: none) data connections to every other node next to the first connection; see

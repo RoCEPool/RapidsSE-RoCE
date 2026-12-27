@@ -3548,6 +3548,9 @@ extern "C" void vExtern_JoinHashAttach(void* aIndexInfo)
     const size_t nAll = (size_t) std::max((i8) 0, pIndexTree->nEntriesNow()) * 24 * AM::PTNMAP::nPtnsPerNode();
     if (iParts == 1 || (iParts != 0 && nAll > C_JOINHASH_BUDGET / 2))
       pHash = pJoinPartsBuild(pIndexTree);
+    // (all partitions of a table have one or none has: the stage waits for the slowest)
+    if (nAll > C_JOINHASH_BUDGET)
+      nBudget = 0;
     if (pHash && pHash->bUse)
       ;
     else if (pIndexTree->bDeferred()) {
