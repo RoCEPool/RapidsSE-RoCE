@@ -400,6 +400,7 @@ extern "C" void vExtern_IndexTreePositionGE_gen(void* aIndexInfo) {
 /*----------------------------------------------------------------------------*/
 // the range of the key from the join hash of the index (JoinHash, below)
 static void vJoinHashRange(IndexInfo* pIndexInfo);
+static bool bJoinHashNow(IndexInfo* pIndexInfo);
 
 extern "C" void vExtern_IndexTreePositionGE_int(void* aIndexInfo) {
 
@@ -409,6 +410,11 @@ extern "C" void vExtern_IndexTreePositionGE_int(void* aIndexInfo) {
 		return;
 	}
 	IndexTree *pIndexTree = (IndexTree *) pIndexInfo->m_aIndexTree;
+	// a tree that is not filled: a join hash in its place
+	if (pIndexTree->bDeferred() && bJoinHashNow(pIndexInfo)) {
+		vJoinHashRange(pIndexInfo);
+		return;
+	}
 	Key *aKey = (Key *) pIndexInfo->m_aEntKey;
 
 	EntBuffer *pEntBuffer = nullptr;
@@ -2686,8 +2692,6 @@ extern "C" i8 iExtern_HashJoinMode(void* aIndexInfo, i8 iFlags)
     return 0;
   IndexTree* pIndexTree = (IndexTree*) pIndexInfo->m_aIndexTree;
   i8 nEntries = pIndexTree->nEntriesNow();
-  // (no join hash and a tree that is not filled: only the scan reads neither)
-  const bool bNoTree = pIndexTree->bDeferred() && ! pIndexInfo->m_aJoinHash;
   // (64: a left outer join, scanned or looked up row by row, never walked)
   if (iFlags & 64)
     iFlags &= ~(i8) (1 | 16);
@@ -2698,7 +2702,7 @@ extern "C" i8 iExtern_HashJoinMode(void* aIndexInfo, i8 iFlags)
     pHash->iPairCell = (iPair & 0xFF) - 1;
     pHash->iPairCol = (iPair >> 8) - 1;
   }
-  bool bWalk = (iFlags & 1) || (bNoTree && ! (iFlags & 2)) ||
+  bool bWalk = (iFlags & 1) ||
                (! (iFlags & 2) &&
                 (pRows->nRows + pIndexInfo->m_iHjSeen) * HJ_ENTRIES_PER_ROW >= nEntries);
   if (iFlags & 8)
@@ -3160,6 +3164,7 @@ namespace {
     struct Slot { i8 iKey; uint32_t uOff; uint32_t nRows; };
     i8 iEpoch = 0; i8 nInsert = 0; i8 nDelete = 0; void* pRoot = nullptr;
     bool bUse = false;
+    bool bAsked = false;               // made for a lookup, over the budget (bJoinHashNow)
     std::vector<Slot> axSlot;          // nRows 0: empty
     u8 uMask = 0;
     std::vector<u8> auRef;             // row references (Ent_int Rrf), one more at the end
@@ -3536,7 +3541,7 @@ extern "C" void vExtern_JoinHashAttach(void* aIndexInfo)
         if (it->second->iEpoch != iEpoch)
           it = goJoinHash.erase(it);           // of a dropped or changed table
         else {
-          nUsed += it->second->nBytes();
+          nUsed += it->second->bAsked ? 0 : it->second->nBytes();
           ++it;
         }
     }
@@ -3555,9 +3560,10 @@ extern "C" void vExtern_JoinHashAttach(void* aIndexInfo)
       ;
     else if (pIndexTree->bDeferred()) {
       pHash = pJoinHashBuildScan(pIndexTree, nBudget);
-      // Over the budget: no join hash, and the tree is not filled for it. What
-      // looks a key up fills it (vReady), a hash join scans the key column
-      // (iExtern_HashJoinMode) and never needs it. At SF100 the first run of
+      // Over the budget: no join hash, and the tree is not filled for it. A
+      // hash join with many rows scans the key column (iExtern_HashJoinMode)
+      // and needs neither; the first lookup makes one all the same
+      // (bJoinHashNow). At SF100 the first run of
       // TPC-H Q08, Q21 and Q03 filled the trees of lineitem and orders for
       // one to three minutes each, 100 GB, and most joins then scanned.
       if (! pHash->bUse && (size_t) pIndexTree->nEntriesNow() * 24 > nBudget)
@@ -3577,6 +3583,41 @@ extern "C" void vExtern_JoinHashAttach(void* aIndexInfo)
   pIndexInfo->m_aJoinHashPin = new std::shared_ptr<JoinHash>(pHash);
   pIndexInfo->m_aJoinHash = pHash.get();
   pIndexInfo->m_bJoinHashSmall = pHash->nBytes() + (pHash->xPart.empty() ? 0 : (size_t) pIndexTree->nEntriesNow() * 8) <= C_JOINHASH_SMALL;
+}
+
+// A lookup in an index whose tree is not filled and that has no join hash,
+// because it does not fit the budget: it is made now, over the budget. The
+// tree in its place takes several times the memory and the time (a partition
+// of 25 million rows: minutes), and a scan of the key column for a few rows
+// reads all of it for every query. False: not from the key column.
+static bool bJoinHashNow(IndexInfo* pIndexInfo)
+{
+  IndexTree* pIndexTree = (IndexTree*) pIndexInfo->m_aIndexTree;
+  IndexDef* pIndexDef = (IndexDef*) pIndexInfo->m_aIndexDef;
+  if (! pIndexTree || ! pIndexDef || pIndexDef->eKeyKind() != KE_INT || pIndexDef->nColumns() != 1 || pIndexInfo->m_aJoinHashPin)
+    return false;
+  // (one at a time for an index: who comes meanwhile waits and takes it)
+  static std::mutex gaoMake[64];
+  std::lock_guard<std::mutex> oMake(gaoMake[((u8) pIndexTree >> 6) * 0x9E3779B97F4A7C15ull >> 58]);
+  std::shared_ptr<JoinHash> pHash;
+  {
+    std::lock_guard<std::mutex> oGuard(goJoinHashLock);
+    auto it = goJoinHash.find(pIndexTree);
+    if (it != goJoinHash.end() && it->second->bUse && it->second->iEpoch == STORE::iColCacheDataEpoch() &&
+        it->second->nInsert == pIndexTree->nTreeInsertCnt() && it->second->nDelete == pIndexTree->nTreeDeleteCnt())
+      pHash = it->second;
+  }
+  if (! pHash) {
+    pHash = pJoinHashBuildScan(pIndexTree, (size_t) 1 << 62);
+    if (! pHash->bUse)
+      return false;
+    pHash->bAsked = true;
+    std::lock_guard<std::mutex> oGuard(goJoinHashLock);
+    goJoinHash[pIndexTree] = pHash;
+  }
+  pIndexInfo->m_aJoinHashPin = new std::shared_ptr<JoinHash>(pHash);
+  pIndexInfo->m_aJoinHash = pHash.get();
+  return true;
 }
 
 namespace {
