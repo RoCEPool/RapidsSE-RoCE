@@ -2682,6 +2682,42 @@ extern "C" void vExtern_HashJoinScanBloom(void* aIndexInfo, i8 iCol, i8 iCode)
 // 4 /optimiser_off_hash_join_bloom, 8 /hash_join_trace,
 // 16 /optimiser_off_hash_join_scan, 32 /optimiser_off_hash_join_scan_batch.
 // Returns 3 (scan) where a walk would be.
+// How many of the rows of the joined table have a key among the stored rows,
+// by a sample of its cached key column: true when one in HJ_ROWS_PER_HIT has.
+// HJ_ENTRIES_PER_ROW counts the lookups and not what they find. TPC-H Q21 looks
+// the 1 in 25 suppliers of a nation up in lineitem: few lookups, 600 rows
+// each, every one at a random place of the table; and what comes out is in the
+// order of the suppliers, so that the joins behind it, by order key, read at
+// random too. The scan reads one column and keeps the order of the table (SF10,
+// 6 partitions: 245 ms against 500). The scan is prepared and the slots of the
+// stored rows are made when it returns true.
+static const i8 HJ_ROWS_PER_HIT = 50;
+static const i8 HJ_SAMPLE = 2048;
+
+static bool bHashJoinManyHits(IndexInfo* pIndexInfo, HashJoin* pHash, i8 nEntries)
+{
+  if (nEntries < 32 * HJ_SAMPLE || ! bHashJoinScanPrepare(pIndexInfo, pHash))
+    return false;
+  HashJoin* pRows = pHash->pStore();
+  if (pRows == pHash && ! pHash->bBuilt)
+    pHash->vBuild();
+  if (pRows->axSlot.empty())
+    return false;
+  const i8 nStep = nEntries / HJ_SAMPLE;
+  i8 nSeen = 0, nHit = 0, iNext = 0;
+  for (const HashJoin::ScanBuf& x : pHash->vScan) {
+    for (; iNext < x.nHeads; iNext += nStep, nSeen++) {
+      const i8 iKey = x.aiKeys[iNext];
+      u8 u = (pRows->iPairCell < 0 ? HashJoin::uHash(iKey) : HashJoin::uHash2(iKey, x.aiPair[iNext])) & pRows->uMask;
+      while (pRows->axSlot[u].aFirst && pRows->axSlot[u].iKey != iKey)
+        u = (u + 1) & pRows->uMask;
+      nHit += pRows->axSlot[u].aFirst != nullptr;
+    }
+    iNext -= x.nHeads;
+  }
+  return nHit * HJ_ROWS_PER_HIT >= nSeen;
+}
+
 extern "C" i8 iExtern_HashJoinMode(void* aIndexInfo, i8 iFlags)
 {
   IndexInfo* pIndexInfo = (IndexInfo*) aIndexInfo;
@@ -2705,6 +2741,9 @@ extern "C" i8 iExtern_HashJoinMode(void* aIndexInfo, i8 iFlags)
   bool bWalk = (iFlags & 1) ||
                (! (iFlags & 2) &&
                 (pRows->nRows + pIndexInfo->m_iHjSeen) * HJ_ENTRIES_PER_ROW >= nEntries);
+  // (128: job tag /optimiser_off_hash_join_sample)
+  if (! bWalk && ! (iFlags & (2 | 4 | 16 | 128)))
+    bWalk = bHashJoinManyHits(pIndexInfo, pHash, nEntries);
   if (iFlags & 8)
     vTrace("hash join: %lld rows stored%s, %lld index entries: %s\n"_Stz,
            (long long) pRows->nRows, pRows != pHash ? " once for the node" : "", (long long) nEntries, bWalk ? "walk" : "replay");

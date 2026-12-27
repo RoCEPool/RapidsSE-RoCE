@@ -50,3 +50,7 @@ tree in its place takes several times the memory and the time.
 - When the filter behind a hash join has a second equality with a column of the joined table (Q09:
   `ps_suppkey = l_suppkey`), the stored rows are hashed by both. Job tag
   `/optimiser_off_hash_join_pair`.
+- Few stored rows may still find many rows of the joined table (Q21: the suppliers of one nation in
+  lineitem). A sample of 2048 cells of its key column tells: when one row in 50 has a match, the column
+  is scanned, instead of looking each stored row up and reading what it finds at random places. Job tag
+  `/optimiser_off_hash_join_sample`: only the number of stored rows counts.
