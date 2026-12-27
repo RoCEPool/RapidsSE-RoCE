@@ -36,8 +36,9 @@ part of the key before.
 - `SE_JOIN_PARTS=0` in the environment of the node: never parts; `1`: for a table of any size.
   `SE_JOINHASH_MB`: the budget, for tests.
 
-An index tree is no longer filled for a join hash that does not fit. What looks a key up in the tree
-still fills it; a hash join that scans the key column does not need it.
+An index tree is no longer filled for a join hash that does not fit. A hash join that scans the key
+column needs neither. The first lookup of a key makes the join hash all the same, over the budget: the
+tree in its place takes several times the memory and the time.
 
 # Hash joins
 
