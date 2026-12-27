@@ -3443,14 +3443,16 @@ namespace {
     // its part next to the one before. TPC-H Q09 at SF100 stored 33 million
     // rows, made a hash table of them and scanned orders for them, 1.5 us a
     // row; they come in the order of l_orderkey.
-    // Not while threads of the node are idle: they can look stored rows up
-    // (JoinHelpers), and cannot help with rows joined as they arrive. TPC-H Q07
-    // at SF10 with 6 partitions on 12 threads: 370 ms against 249.
+    // Not where the node has more threads than partitions: the others can look
+    // stored rows up (JoinHelpers), and cannot help with rows joined as they
+    // arrive. TPC-H Q07 at SF10 with 6 partitions on 12 threads: 370 ms against
+    // 249. (Whether one is idle at this moment says little: they are often
+    // still at the stage before.)
     // Job tag /optimiser_off_join_near: they are stored.
     if (pIndexInfo->m_nPartSeen < C_PARTS_SEEN) {
       pIndexInfo->m_nPartNear += i >= pIndexInfo->m_iJoinPart - 16 && i <= pIndexInfo->m_iJoinPart + 64;
       if (++pIndexInfo->m_nPartSeen == C_PARTS_SEEN && pIndexInfo->m_nPartNear * 8 >= C_PARTS_SEEN * 7 &&
-          ! STORE::STAGEHELP::bRoom())
+          STORE::STAGEHELP::nThreads() <= AM::PTNMAP::nPtnsPerNode())
         pIndexInfo->m_bJoinHashSmall = 1;
     }
     i8 n = 0;
@@ -3510,6 +3512,21 @@ namespace {
   }
 }
 
+// the bytes of the join hashes of all partitions of a table
+static size_t nJoinHashAll(IndexTree* pIndexTree)
+{
+  return (size_t) std::max((i8) 0, pIndexTree->nEntriesNow()) * 24 * AM::PTNMAP::nPtnsPerNode();
+}
+
+// a table too large for the join hashes of all its partitions to be much less
+// than the budget: parts, when it is in the order of the key
+// (SE_JOIN_PARTS=0: never, 1: whatever its size)
+static bool bJoinPartsWanted(IndexTree* pIndexTree)
+{
+  static const i8 iParts = getenv("SE_JOIN_PARTS") ? atoll(getenv("SE_JOIN_PARTS")) : -1;
+  return iParts == 1 || (iParts != 0 && nJoinHashAll(pIndexTree) > C_JOINHASH_BUDGET / 2);
+}
+
 // Called once by a stage for an index join on an integer key (generated code,
 // after vExtern_IndexFind): attach the join hash of the index, made now if
 // there is none or the index has changed.
@@ -3550,12 +3567,8 @@ extern "C" void vExtern_JoinHashAttach(void* aIndexInfo)
         }
     }
     size_t nBudget = nUsed < C_JOINHASH_BUDGET ? C_JOINHASH_BUDGET - nUsed : 0;
-    // a table too large for the join hashes of all its partitions to be much
-    // less than the budget: parts, when it is in the order of the key
-    // (SE_JOIN_PARTS=0: never, 1: whatever its size)
-    static const i8 iParts = getenv("SE_JOIN_PARTS") ? atoll(getenv("SE_JOIN_PARTS")) : -1;
-    const size_t nAll = (size_t) std::max((i8) 0, pIndexTree->nEntriesNow()) * 24 * AM::PTNMAP::nPtnsPerNode();
-    if (iParts == 1 || (iParts != 0 && nAll > C_JOINHASH_BUDGET / 2))
+    const size_t nAll = nJoinHashAll(pIndexTree);
+    if (bJoinPartsWanted(pIndexTree))
       pHash = pJoinPartsBuild(pIndexTree);
     // (all partitions of a table have one or none has: the stage waits for the slowest)
     if (nAll > C_JOINHASH_BUDGET)
@@ -3612,10 +3625,15 @@ static bool bJoinHashNow(IndexInfo* pIndexInfo)
       pHash = it->second;
   }
   if (! pHash) {
-    pHash = pJoinHashBuildScan(pIndexTree, (size_t) 1 << 62);
-    if (! pHash->bUse)
-      return false;
-    pHash->bAsked = true;
+    // (parts first, as vExtern_JoinHashAttach: it takes what it finds here)
+    if (bJoinPartsWanted(pIndexTree))
+      pHash = pJoinPartsBuild(pIndexTree);
+    if (! pHash || ! pHash->bUse) {
+      pHash = pJoinHashBuildScan(pIndexTree, (size_t) 1 << 62);
+      if (! pHash->bUse)
+        return false;
+      pHash->bAsked = true;
+    }
     std::lock_guard<std::mutex> oGuard(goJoinHashLock);
     goJoinHash[pIndexTree] = pHash;
   }
