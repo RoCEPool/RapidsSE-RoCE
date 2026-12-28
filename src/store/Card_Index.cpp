@@ -276,7 +276,7 @@ void Card_Index::vValidate(CardIter* pCI, i8 iDepth, Card* pParent)
   _precondition_(_ADDRESS_, _MAGIC_, CN_CARD, _FOOTER_);
 
   vValidate_child_mustBe(CK_INDEXNM,CK_NONE);
-  vValidate_child_mayBe(CK_BOUNDS,CK_IDXCOLLIST,CK_INDEXNM,CK_NONE);
+  vValidate_child_mayBe(CK_BOUNDS,CK_IDXCOLLIST,CK_INDEXNM,CK_UNIQUE,CK_NONE);
 
   (void)Card::eValidate_parent_either(pCI, CK_INDEXLIST, CK_NONE);
 

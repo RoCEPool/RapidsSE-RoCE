@@ -6,8 +6,9 @@
 // goes to the partition that holds its key (the partition directory of
 // IndexTree.cpp, Card_Deck) instead of to every partition. The outer, semi and
 // anti joins are right that way too. After a load puts key 5 in more than one
-// partition the directory does not hold and the join broadcasts again. Each
-// query also runs with /optimiser_off_ptn_directory.
+// partition the directory does not hold and the join broadcasts again; the
+// outer join then redistributes b. Each query also runs with
+// /optimiser_off_ptn_directory.
 
 create table ${testName2}_b (id integer not null, g integer not null, name varchar(10)) partition by (g);
 success
@@ -75,6 +76,22 @@ rows: (1, 'n3')
       (7, 'n1')
       (8, 'n14')
 
+// (the outer join was refused here; now the rows of b are redistributed by id: redistJoin.test)
+select a.k, b.name from ${testName2}_a a left outer join ${testName2}_b b on a.x = b.id;
+rows: (1, 'n3')
+      (2, 'n5')
+      (2, 'n5b')
+      (2, 'n5c')
+      (3, 'n5')
+      (3, 'n5b')
+      (3, 'n5c')
+      (4, NULL)
+      (5, NULL)
+      (6, 'n20')
+      (7, 'n1')
+      (8, 'n14')
+
+/optimiser_off_redist
 select a.k, b.name from ${testName2}_a a left outer join ${testName2}_b b on a.x = b.id;
 failure contains: 'EC_NOT_IMPLEMENTED'
 

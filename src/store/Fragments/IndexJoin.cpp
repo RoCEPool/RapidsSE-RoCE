@@ -305,13 +305,18 @@ void vHashJoinPosition_int(Dynamic_T* aDynamicT) {
   if ( ! aDynamicT->m_bHashProbe) {
     // a row with no match in this partition of the joined table is neither
     // looked up nor stored
-    if (__KEYS_HERE__ && ! iExtern_IndexKeyHere(&__INDEX_INFO__[CURRENT_DUP_OP])) {
+    // (m_iRedist: the rows of a key are stored where its hash sends them,
+    // whichever partition of the table they came from)
+    if (__KEYS_HERE__ && ! __INDEX_INFO__[CURRENT_DUP_OP].m_iRedist && ! iExtern_IndexKeyHere(&__INDEX_INFO__[CURRENT_DUP_OP])) {
       aDynamicT->m_bProcessRow = false;
       goto __L_LABEL_OUTER_LOOP__;
     }
     // (with a join hash that fits the cache each row is joined as it
     // arrives and none is stored; with a larger one the rows are stored and
     // the probe is chosen as before, a replay then takes its ranges from it)
+    // (m_iRedist: the stage stores every row for a join of a later stage and
+    // joins none, IndexTree.cpp vExtern_RedistDonate)
+    if ( ! __INDEX_INFO__[CURRENT_DUP_OP].m_iRedist) {
     if (__INDEX_INFO__[CURRENT_DUP_OP].m_bJoinHashSmall)
       goto L_HJPosition__HJ_N__;
     // the first rows, one per 1000 entries of the index, go straight to the
@@ -321,6 +326,7 @@ void vHashJoinPosition_int(Dynamic_T* aDynamicT) {
     if (__INDEX_INFO__[CURRENT_DUP_OP].m_iHjSeen * 1000 < __INDEX_INFO__[CURRENT_DUP_OP].m_iHjEntries) {
       __INDEX_INFO__[CURRENT_DUP_OP].m_iHjSeen++;
       goto L_HJPosition__HJ_N__;
+    }
     }
     char* aHjRow = (char*)aExtern_HashJoinInsert(&__INDEX_INFO__[CURRENT_DUP_OP],
         *(i8*)__INDEX_INFO__[CURRENT_DUP_OP].m_aEntKey, sizeof(struct __STRUCT_FROM___PREV_OP));

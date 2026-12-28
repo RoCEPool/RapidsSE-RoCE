@@ -161,6 +161,7 @@ Job::~Job(void) noexcept(false)
       AM::JLIST::vRemoveJob(this);
 
     STORE::vBloomFreeJob(m_tJobId.iAsI8());
+    STORE::vRedistFreeJob(m_tJobId.iAsI8());
 
     delete m_pJobsSkipNode;
     delete m_pGenericSkipNode;

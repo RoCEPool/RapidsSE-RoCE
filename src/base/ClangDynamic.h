@@ -90,6 +90,7 @@ struct IndexInfo {
   i8    m_bKeyMemoOff;
   // a sort with a limit behind it: the best keys so far (IndexTree.cpp, SortKeep)
   void* m_aSortKeep;
+  i8    m_iRedist;        // the stage only stores its rows, for a join of a later stage (vExtern_RedistDonate)
 };
 
 // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -

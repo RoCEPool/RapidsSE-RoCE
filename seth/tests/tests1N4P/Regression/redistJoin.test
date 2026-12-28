@@ -1,0 +1,78 @@
+/*----------------------------------------------------------------------------*/
+/* redistJoin.test -- outer join, EXISTS and NOT EXISTS over a table that is  */
+/*                    not partitioned on the joined column                    */
+/*----------------------------------------------------------------------------*/
+
+// The inner table (_o) is partitioned on its first column, ok, and joined on ck: the rows of one
+// ck are in every partition. These queries were refused (EC_NOT_IMPLEMENTED: the inner table must
+// be partitioned on the joined column). Now stages in front of the query send the rows of _o by
+// the hash of ck and store them, and the join reads the stored rows in the partition of the hash
+// of its key (Card_Deck.cpp, Steps_Optimiser.cpp, IndexTree.cpp vExtern_RedistDonate;
+// doc/design/stream-join.md). A constraint that reads _o only (ok > 2500) is tested before the
+// rows are sent. With /optimiser_off_redist the query is refused as before.
+// Expected values counted from DATA/ReplCast/c.tbl and o.tbl with a script: 1000 customers
+// (nk 0 to 4, seg 0 to 6), 3000 orders, three for each customer; 500 customers have an order
+// with ok > 2500. Both tables have an index on ck, as customer and orders have in TPC-H.
+
+create table ${testName2}_c (ck integer not null, nk integer not null, seg integer);
+success
+create table ${testName2}_o (ok integer not null, ck integer not null);
+success
+create index ${testName2}_c_ck on ${testName2}_c (ck);
+affected: 0
+create index ${testName2}_o_ck on ${testName2}_o (ck);
+affected: 0
+load ${testName2}_c "../DATA/ReplCast/c.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_o "../DATA/ReplCast/o.tbl" <field_delimiter> = "|";
+success
+
+// NOT EXISTS, the constraint on the inner table goes with the redistributed rows
+select count(*) from ${testName2}_c c where not exists (select * from ${testName2}_o o where o.ck = c.ck and o.ok > 2500);
+rows: (500)
+
+// NOT EXISTS with a filter on the outer table
+select count(*) from ${testName2}_c c where c.nk = 3 and not exists (select * from ${testName2}_o o where o.ck = c.ck and o.ok > 2500);
+rows: (100)
+
+// EXISTS
+select count(*) from ${testName2}_c c where c.nk = 3 and exists (select * from ${testName2}_o o where o.ck = c.ck and o.ok > 2500);
+rows: (100)
+
+// NOT EXISTS over all rows of the inner table: every customer has orders
+select count(*) from ${testName2}_c c where not exists (select * from ${testName2}_o o where o.ck = c.ck);
+rows: (0)
+
+// outer join: the rows of the inner table are read from the stored rows
+select count(*), count(o.ok), sum(o.ok) from ${testName2}_c c left outer join ${testName2}_o o on c.ck = o.ck;
+rows: (3000, 3000, 4501500)
+
+// outer join with a condition on the inner table: 500 customers without a match
+select count(*), count(o.ok), sum(o.ok) from ${testName2}_c c left outer join ${testName2}_o o on c.ck = o.ck and o.ok > 2500;
+rows: (1000, 500, 1375250)
+
+// the shape of TPC-H Q13: orders of each customer, customers by that number
+select n, count(*) from (select c.ck, count(o.ok) from ${testName2}_c c left outer join ${testName2}_o o on c.ck = o.ck and o.ok < 1000 group by c.ck) as t (ck, n) group by n order by n;
+ordered rows:
+  (0, 1)
+  (1, 999)
+
+// the shape of TPC-H Q22: a scalar sub-query in front of the NOT EXISTS
+select count(*) from ${testName2}_c c where c.seg > (select avg(seg) from ${testName2}_c) and not exists (select * from ${testName2}_o o where o.ck = c.ck and o.ok > 2500);
+rows: (214)
+
+// switched off: refused as before
+/optimiser_off_redist
+select count(*) from ${testName2}_c c where not exists (select * from ${testName2}_o o where o.ck = c.ck);
+error: EC_NOT_IMPLEMENTED
+
+CLEANUP {
+  drop table ${testName2}_c;
+  mute
+  drop table ${testName2}_o;
+  mute
+}
+
+/*----------------------------------------------------------------------------*/
+/* end                                                                        */
+/*----------------------------------------------------------------------------*/

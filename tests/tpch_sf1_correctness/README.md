@@ -190,6 +190,11 @@ log (`joCost <number> rows <estimate> network <cost> explodes <0|1> : <tables in
 every connected order, and `/jo_pick = <number>` takes the order with that number.
 `aws/probe.py` (tag_ab.py `--probe <query>`) uses both.
 
+Not in the list: redist (an outer join, EXISTS or NOT EXISTS over a table that is not partitioned
+on the joined column redistributes that table by the hash of the column; see
+doc/design/stream-join.md). Switched off, such a query is refused, and with orders partitioned on
+o_orderkey (schema.sql) that is Q13 and Q22.
+
     python3 tests/tpch_sf1_correctness/scripts/run_optimiser_equivalence.py
 
 runs each of the 22 queries normally and with every switch (22 times the number of switches) and compares the

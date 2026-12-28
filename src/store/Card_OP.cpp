@@ -3,6 +3,7 @@
 /*============================================================================*/
 
 #include "Card_OP.hpp"
+#include "StatementCache.hpp"
 
 #include "Card_Level.hpp"
 #include "Card_Table.hpp"
@@ -722,6 +723,24 @@ void Card_OP::vRpn_having(CardIter* pCI, String* psRpnExpr, Card_Having* p_havin
   pCard_CalcBool->vOntoRpnExpr(psRpnExpr);
 }
 
+// " REDIST_<letter>" when the operator reads the redistributed rows of its
+// table (Card_Deck::eAddStageCast_toPrev_cast noted the synonym of the table)
+static void vRpn_redist(String* psRpnExpr, Card_TablePtn* p_tablePtn)
+{
+  if (STORE::rbRedistNested() || ! p_tablePtn || ! p_tablePtn->pSymbol())
+    return;
+  std::vector<STORE::RedistPlan>* pvPlan = STORE::pRedistPlans(false);
+  if (! pvPlan)
+    return;
+  for (size_t i = 0; i < pvPlan->size(); i++)
+    if ((*pvPlan)[i].sTblSyn.size() == 1 && (*pvPlan)[i].sTblSyn[0] == p_tablePtn->pSymbol()->cTblSyn()) {
+      s256 sTkn;
+      sTkn.vSprint("REDIST_%c"_Stz, (char) ('A' + i));
+      psRpnExpr->vCatSprint(" %s"_Stz, sTkn.szStz());
+      return;
+    }
+}
+
 /*----------------------------------------------------------------------------*/
 /* produce <expr> for indexJoin op                                            */
 /*----------------------------------------------------------------------------*/
@@ -755,6 +774,7 @@ void Card_OP::vRpn_indexJoin(CardIter* pCI, String* psRpnExpr, Card_IndexJoin* p
       psRpnExpr->vCatSprint(" %s"_Stz, "LEFT_OUTER"_Stz);
     }
   }
+  vRpn_redist(psRpnExpr, p_indexJoin->pSub_tablePtn());
 
   psRpnExpr->vCatSprint(" %s"_Stz, "BOUND"_Stz);
 
@@ -914,6 +934,7 @@ void Card_OP::vRpn_keyExists(CardIter* pCI, String* psRpnExpr, Card_KeyExists* p
     if (! p_bound->bIsEBound())
       continue;
 
+    vRpn_redist(psRpnExpr, pSub_tablePtn());
     psRpnExpr->vCatSprint(" %s"_Stz, "BOUND"_Stz);
 
     i8 nSubs = p_bound->nChildCards();
@@ -1008,6 +1029,7 @@ void Card_OP::vRpn_keyNotExists(CardIter* pCI, String* psRpnExpr, Card_KeyNotExi
         (p_tablePtn_ne && p_tablePtn_ne->pSymbol() &&
          st_sNullPasses.find(p_tablePtn_ne->pSymbol()->cTblSyn()) != std::string::npos))
       psRpnExpr->vCatSprint(" %s"_Stz, "NULL_PASSES"_Stz);
+    vRpn_redist(psRpnExpr, p_tablePtn_ne);
     psRpnExpr->vCatSprint(" %s"_Stz, "BOUND"_Stz);
 
     i8 nSubs = p_bound->nChildCards();

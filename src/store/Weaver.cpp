@@ -395,7 +395,7 @@ void Weaver::vOp(Card* pCard, bool bCommented)
   eCK eCard = pCard->eCard();
 
   if (CK_o_SEND == eCard)
-    if (! AM::JOB::bHasTag(C_OPTIMISE_PASSTHRU) && ! STORE::rbPreStagesNested())
+    if (! AM::JOB::bHasTag(C_OPTIMISE_PASSTHRU) && ! STORE::rbPreStagesNested() && ! STORE::rbRedistNested())
       return;
 
   switch (eCard) {
