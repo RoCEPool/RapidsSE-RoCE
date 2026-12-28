@@ -14,11 +14,12 @@ and orders, default 96; the other tables a quarter and an eighth of it).
 
 The tables are the ones StarRocks' own TPC-H kit uses: duplicate key, hash distribution,
 lineitem and orders colocated on the order key, part and partsupp on the part key, one replica.
-The queries are the suite's own (queries/q*.sql), unchanged.
+The queries are the suite's own (queries/q*.sql); two spellings are rewritten (dialect()).
 """
 import decimal
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -152,6 +153,12 @@ def text(v):
     return str(v)
 
 
+def dialect(sql):
+    """The two spellings of the suite's queries StarRocks does not parse; the meaning is the same."""
+    sql = re.sub(r"(interval\s+'\d+'\s+day)\s*\(\d+\)", r'\1', sql, flags=re.I)
+    return re.sub(r'substring\s*\(\s*([\w.]+)\s+from\s+(\d+)\s+for\s+(\d+)\s*\)', r'substring(\1, \2, \3)', sql, flags=re.I)
+
+
 def queries(out_dir, timeout):
     os.makedirs(os.path.join(out_dir, 'results'), exist_ok=True)
     src = json.load(open(os.path.join(c.EXPECTED, 'source.json')))
@@ -164,7 +171,7 @@ def queries(out_dir, timeout):
     cur.execute('select current_version()')
     version = cur.fetchone()[0]
     for q in c.QIDS:
-        sql = open(os.path.join(c.QUERIES, 'q%s.sql' % q)).read().strip().rstrip(';')
+        sql = dialect(open(os.path.join(c.QUERIES, 'q%s.sql' % q)).read().strip().rstrip(';'))
         times, rows = [], None
         try:
             for k in range(4):
