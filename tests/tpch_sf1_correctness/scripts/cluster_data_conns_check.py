@@ -68,7 +68,8 @@ def main():
     # 3. fewer rows to the other node; all of them with the switch off
     for q in ('09', '21'):
         for tags in ('', '/optimiser_off_broadcast_keyed_local\n'):
-            rc, text, dt, st, lines = run_with_stages(stmt_of(q), 600, tags, 'keyedCast ')
+            # (on the table itself: its copy on o_orderkey, orders_by_o_orderkey, needs no broadcast)
+            rc, text, dt, st, lines = run_with_stages(stmt_of(q), 600, '/optimiser_off_table_copy\n' + tags, 'keyedCast ')
             m = [re.search(r'toOtherNodes (\d+) of (\d+)', l) for l in set(lines)]
             kept, of = sum(int(x.group(1)) for x in m if x), sum(int(x.group(2)) for x in m if x)
             same = rows_of(text) == ref[q]

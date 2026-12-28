@@ -22,7 +22,7 @@ SWITCHES = ['all', 'join_rows', 'join_dp', 'local_gbyagg', 'corr_semijoin', 'eq_
             'max_to_top', 'aggreg_to_sort_ordagg', 'sortdesc_limit_to_top', 'sort_limit_all_levels',
             'early_filter', 'late_projection', 'duplicate_filter', 'join_ptn', 'join_bloom', 'repart_gbyagg', 'topn_partitions', 'hash_join_scan_filter', 'broadcast_keyed', 'join_cost_move', 'broadcast_keyed_local', 'single_end', 'direct_end', 'having_two_pass', 'scalar_gbyagg', 'gbyagg_there', 'defer_free', 'hash_join_node', 'scan_cost',
             'having_groups_ptn', 'repart_before_join', 'repart_merge', 'early_not_like', 'key_memo', 'stage_helpers', 'join_bloom_chain', 'sort_keep', 'topn_late', 'wire_pack',
-            'gby_early', 'join_near', 'hash_join_outer', 'hash_join_count', 'hash_join_pair', 'hash_join_sample', 'hash_join_near', 'gby_distinct']
+            'gby_early', 'join_near', 'hash_join_outer', 'hash_join_count', 'hash_join_pair', 'hash_join_sample', 'hash_join_near', 'gby_distinct', 'table_copy']
 
 
 def main():

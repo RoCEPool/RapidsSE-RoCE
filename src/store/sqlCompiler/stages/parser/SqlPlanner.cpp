@@ -11,6 +11,12 @@
 #include "IntegerLiteral.hpp"
 #include "AM.hpp"
 #include "Table.hpp"
+#include "PtnDef.hpp"
+#include "StreamDef.hpp"
+#include "Column.hpp"
+#include "Job.hpp"
+#include <strings.h>
+#include <vector>
 #include <map>
 
 #include "sqlLexer.h"
@@ -865,12 +871,106 @@ static bool bEagerAggregation(sqlParser::StatementContext* pStmt, antlr4::Common
 /*----------------------------------------------------------------------------*/
 
 /*----------------------------------------------------------------------------*/
+/* A second copy of a table, partitioned on another column                    */
+/*----------------------------------------------------------------------------*/
+// A table can be partitioned on one column only, and a join on another column
+// of it is a broadcast (or is refused: an outer join, EXISTS, NOT EXISTS). The
+// schema may hold a second copy of the table, named <table>_by_<column>, with
+// the same columns and partitioned on <column> (TPC-H: orders on o_custkey
+// for the joins with customer, orders_by_o_orderkey for those with lineitem).
+// A SELECT that names <column> and does not name the column the table itself
+// is partitioned on reads the copy: its joins on <column> then stay in the
+// partitions. The name of the table is replaced in the text of the statement,
+// before it is parsed. Job tag /optimiser_off_table_copy: not.
+// SF100, two nodes: Q09 2052 -> 1129 ms, Q04 293 -> 172 ms, Q12 324 -> 254 ms
+// with orders on o_orderkey, while Q03, Q13 and Q22 need it on o_custkey.
+static void vTableCopies(std::string& rsSql)
+{
+  if (AM::JOB::bHasTag("<optimiser_off_table_copy>"_Stz) || AM::JOB::bHasTag("<optimiser_off_all>"_Stz))
+    return;
+  size_t pFirst = rsSql.find_first_not_of(" \t\r\n(");
+  if (pFirst == std::string::npos ||
+      (strncasecmp(rsSql.c_str() + pFirst, "select", 6) != 0 && strncasecmp(rsSql.c_str() + pFirst, "with", 4) != 0))
+    return;
+  // the identifiers of the statement (lower case) and where they are
+  struct Ident { size_t p; size_t n; std::string sLower; };
+  std::vector<Ident> vIdent;
+  std::map<std::string, std::string> mSeen;        // lower case -> as written first
+  for (size_t i = 0; i < rsSql.size(); ) {
+    char ch = rsSql[i];
+    if (ch == '\'' || ch == '"') {
+      size_t e = rsSql.find(ch, i + 1);
+      if (e == std::string::npos)
+        return;
+      i = e + 1;
+    }
+    else if (isalpha((unsigned char) ch) || ch == '_') {
+      size_t e = i;
+      while (e < rsSql.size() && (isalnum((unsigned char) rsSql[e]) || rsSql[e] == '_'))
+        e++;
+      std::string sLower = rsSql.substr(i, e - i);
+      for (char& r : sLower)
+        r = (char) tolower((unsigned char) r);
+      vIdent.push_back({i, e - i, sLower});
+      mSeen.insert({sLower, rsSql.substr(i, e - i)});
+      i = e;
+    }
+    else if (isdigit((unsigned char) ch)) {
+      while (i < rsSql.size() && (isalnum((unsigned char) rsSql[i]) || rsSql[i] == '.'))
+        i++;
+    }
+    else
+      i++;
+  }
+  if (mSeen.size() > 400)
+    return;
+  std::map<std::string, std::string> mCopy;        // table (lower case) -> its copy
+  for (auto& rT : mSeen) {
+    if (rT.first.find("_by_") != std::string::npos)
+      continue;
+    Table* pTable = AM::pTableFind((Stz*) rT.second.c_str());
+    if (! pTable || ! pTable->pPtnDef() || pTable->pPtnDef()->nColumns() != 1 || ! pTable->pStreamDef())
+      continue;
+    std::string sOwn((const char*) pTable->pPtnDef()->pGetColumn(0)->szColNm()->azChar());
+    for (char& r : sOwn)
+      r = (char) tolower((unsigned char) r);
+    if (mSeen.count(sOwn))
+      continue;
+    for (auto& rC : mSeen) {
+      if (rC.first == rT.first || ! pTable->pStreamDef()->pFindColumn((Stz*) rC.second.c_str()))
+        continue;
+      std::string sCopy = rT.second + "_by_" + rC.second;
+      Table* pCopy = AM::pTableFind((Stz*) sCopy.c_str());
+      if (! pCopy || ! pCopy->pPtnDef() || pCopy->pPtnDef()->nColumns() != 1 || ! pCopy->pStreamDef() ||
+          pTable->pStreamDef()->nColumns() != pCopy->pStreamDef()->nColumns())
+        continue;
+      std::string sOther((const char*) pCopy->pPtnDef()->pGetColumn(0)->szColNm()->azChar());
+      for (char& r : sOther)
+        r = (char) tolower((unsigned char) r);
+      if (sOther != rC.first)
+        continue;
+      mCopy[rT.first] = sCopy;
+      break;
+    }
+  }
+  if (mCopy.empty())
+    return;
+  for (size_t i = vIdent.size(); i-- > 0; ) {      // (from the last to the first)
+    auto it = mCopy.find(vIdent[i].sLower);
+    if (it != mCopy.end())
+      rsSql.replace(vIdent[i].p, vIdent[i].n, it->second);
+  }
+}
+
+
+/*----------------------------------------------------------------------------*/
 /* Parse and create an initial plan for a SQL statement                       */
 /*----------------------------------------------------------------------------*/
 PlanNode* SqlPlanner::plan(Stz* pStr, const PlanNode* pTemplate)
 {
   // We need to give the Lexer a CharStream, but that requires an STL-string...
   std::string sqlStr(pStr->azChar());
+  vTableCopies(sqlStr);
   antlr4::ANTLRInputStream stream(sqlStr);
   
   // Create the lexer and get the stream of tokens representing the input command.

@@ -31,6 +31,7 @@ splitOriginGbyAgg.test
 gbyDirectFixed.test
 broadcastKeyed.test
 uniqueDeclared.test
+tableCopy.test
 singleEnd.test
 havingTwoPass.test
 nodeHashJoin.test
