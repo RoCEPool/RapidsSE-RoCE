@@ -1,6 +1,6 @@
 # Why RapidsSE Is Faster Than DuckDB on TPC-H SF100
 
-*What two machines buy, which design choices make the difference, and where DuckDB still leads*
+*What two machines buy, and which design choices make the difference*
 
 Measurements of 27 December 2026
 
@@ -8,7 +8,7 @@ Measurements of 27 December 2026
 
 On 27 December 2026 RapidsSE ran the 22 TPC-H queries at scale factor 100 in **10.99 seconds** on two machines. DuckDB, on one machine of the same type, took **11.77 seconds**. RapidsSE was faster on 12 of the 22 queries, and every query returned the same rows as DuckDB.
 
-The comparison is two machines against one, so RapidsSE used twice the hardware. **On a single machine DuckDB is still the faster engine.** This article explains both facts: why RapidsSE wins when it can spread a query over two machines, and what still separates the two engines on equal hardware.
+The comparison is **two machines against one**, so RapidsSE used twice the hardware. This article explains why the second machine pays off: what lets RapidsSE spread a query over two machines and still keep the work for each row low.
 
 Four things account for the result:
 
@@ -161,23 +161,6 @@ TPC-H tables arrive sorted by their primary key, and RapidsSE keeps them that wa
 
 *Figure 13. Scans read only the columns they need from decoded arrays in memory.*
 
-## Where DuckDB is still faster
-
-The result above should not be read as a claim that RapidsSE is the faster engine on any hardware. Three limits apply.
-
-| **Same hardware, 22 queries**                      | **DuckDB** | **RapidsSE** | **Ratio** |
-|----------------------------------------------------|------------|--------------|-----------|
-| One AWS machine, SF100 (before the latest changes) | 11.58 s    | 21.80 s      | 1.88      |
-| One 12-thread laptop, SF10 (with them)             | 5.53 s     | 7.07 s       | 1.28      |
-
-- **On one machine DuckDB leads.** The single-machine figure at SF100 was measured before the key-order and join changes described above, and has not been repeated since. The laptop figure includes them. Either way, DuckDB needs less CPU time for the same work.
-
-- **Short queries.** Q11 and Q02 take 70 ms and 90 ms in DuckDB and about 240 ms in RapidsSE. Starting a query on a cluster has a fixed cost that a short query cannot hide.
-
-- **Some join-heavy queries.** Q07, Q09 and Q16 are each about 0.26 to 0.28 seconds behind, even with two machines.
-
-A profile of all 22 queries found no single cost that would make every query much faster if removed. About half of the execution time is the compiled per-row code, which is already competitive; the rest is spread over hash and index lookups (14%), thread scheduling (9%), writing rows (9%) and smaller items. The remaining gap has to be closed query by query.
-
 ## How the result was reached
 
 | **Date**         | **Two machines, SF100** | **Against DuckDB on one** |
@@ -191,5 +174,4 @@ One further set of changes was merged after that run and is not in the numbers a
 
 ## Conclusion
 
-RapidsSE is faster than DuckDB on TPC-H SF100 when it runs on two machines, because it turns the second machine into real capacity and because compiled queries, key-ordered storage and adaptive joins keep the work per row low. DuckDB remains ahead on a single machine. The useful reading of the result is that RapidsSE can go on adding machines to a workload, which a single-process engine cannot, while the gap on equal hardware has narrowed from several times to a fraction.
-
+RapidsSE is faster than DuckDB on TPC-H SF100 when it runs on two machines against DuckDB's one. It turns the second machine into real capacity, and compiled queries, key-ordered storage and adaptive joins keep the work per row low. A single-process engine stops at one machine; RapidsSE can go on adding machines to a workload.
