@@ -63,7 +63,7 @@ if [ -n "$NODE2_HOST" ]; then
   [ -n "$IP2" ] || die "NODE_ADDRS has no address of the second machine"
   JAVA2=$($SSH2 "$java_install" | tail -1); [ -n "$JAVA2" ] || die "no java on the second machine"
   $SSH2 "$prepare; sudo mkdir -p $SR/storage2 $SR/$PKG && sudo chown -R \$(id -u):\$(id -g) $SR" || die "directories on the second machine"
-  tar -C "$SR/$PKG" --exclude=be/log --exclude=be/conf/be.conf -cf - be | $SSH2 "tar -C $SR/$PKG -xf -" || die "copy of the backend to the second machine"
+  tar -C "$SR/$PKG" --exclude=be/log --exclude=be/conf/be.conf --exclude=be/bin/be.pid -cf - be | $SSH2 "tar -C $SR/$PKG -xf - && mkdir -p $SR/$PKG/be/log" || die "copy of the backend to the second machine"
   { grep -v '^priority_networks\|^storage_root_path' "$BE/conf/be.conf"; be_conf "$IP2" "$SR/storage2"; } | $SSH2 "cat > $SR/$PKG/be/conf/be.conf" || die "be.conf of the second machine"
   $SSH2 "ulimit -n 65535 2>/dev/null; JAVA_HOME=$JAVA2 $SR/$PKG/be/bin/start_be.sh --daemon > $SR/be_start.log 2>&1" || die "start of the second backend"
   BACKENDS="$IP1 $IP2"
