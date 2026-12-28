@@ -1,0 +1,52 @@
+/*----------------------------------------------------------------------------*/
+/* tableCopy.test -- a second copy of a table, partitioned on another column  */
+/*----------------------------------------------------------------------------*/
+
+// b is partitioned by g. A table named b_by_id with the same columns and
+// partitioned by id is its copy for joins on id: a SELECT that names id and
+// does not name g reads the copy (SqlPlanner.cpp, vTableCopies). To show
+// which of the two a statement reads, the copy of this test is left empty.
+// The data and the expected rows are those of broadcastKeyed.test.
+
+create table ${testName2}_b (id integer not null, g integer not null, w integer) partition by (g);
+success
+create index ${testName2}_b_Ix on ${testName2}_b (id);
+affected: 0
+create table ${testName2}_b_by_id (id integer not null, g integer not null, w integer) partition by (id);
+success
+create index ${testName2}_b_by_id_Ix on ${testName2}_b_by_id (id);
+affected: 0
+create table ${testName2}_a (k integer not null, x integer, s varchar(30), t varchar(4)) partition by (k);
+success
+load ${testName2}_b "../DATA/BcKeyed/b.tbl" <field_delimiter> = "|";
+success
+load ${testName2}_a "../DATA/BcKeyed/a.tbl" <field_delimiter> = "|";
+success
+
+// names id, not g: the copy (empty)
+select count(*) from ${testName2}_a a, ${testName2}_b b where a.x = b.id;
+rows: (0)
+
+// the switch: the table
+/optimiser_off_table_copy
+select count(*), sum(b.w), sum(a.k), count(a.s) from ${testName2}_a a, ${testName2}_b b where a.x = b.id;
+rows: (2570, 124205, 7581202, 2336)
+
+// names g too: the table
+select count(*), sum(b.w), sum(a.k), count(a.s) from ${testName2}_a a, ${testName2}_b b where a.x = b.id and b.g = b.g;
+rows: (2570, 124205, 7581202, 2336)
+
+// does not name id: the table
+select count(*) from ${testName2}_b;
+rows: (40000)
+
+// 'id' in a string is not the column
+select count(*) from ${testName2}_b where 'id' = 'id';
+rows: (40000)
+
+drop table ${testName2}_a;
+success
+drop table ${testName2}_b_by_id;
+success
+drop table ${testName2}_b;
+success
