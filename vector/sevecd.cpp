@@ -1,0 +1,407 @@
+// sevecd -- vector search over vectors held in memory: the fast path, before it is tied to SQL.
+//
+//   sevecd --data base.f32 --dim 768 [--n N] [--metric cos|ip|l2] [--port 9200] [--threads T]
+//          [--sq8 1] [--rerank 4] [--max-batch 256]
+//
+// The vectors are a raw file of float32, row after row; the id of a vector is its row number.
+// A search is exact: every vector that passes the filter is compared.
+//   * Many queries are answered in one pass over the vectors. A tile of rows is brought into the
+//     cache once and compared with every query of the batch, so the memory traffic, which is what
+//     an exact search costs, is paid once per batch and not once per query. Queries that arrive
+//     while a pass runs form the next batch by themselves; nothing waits for a batch to fill.
+//   * --sq8: a copy of one byte per dimension is scanned (a quarter of the bytes), the best
+//     rerank*k rows of every query are then compared exactly.
+//   * A filter "id >= x" limits the rows before anything is compared.
+// Protocol (little endian), one request, one reply, on a connection that stays open:
+//   request  u32 'SEVQ', u32 op (1 search, 2 info), u32 k, u32 nq, u32 dim, i64 id_ge (-1: none), nq*dim float32
+//   reply    u32 nq, u32 k, nq*k i64 ids (-1: none), nq*k float32 distances
+//            (cos: 1 - cosine, ip: -inner product, l2: squared distance; smaller is nearer)
+#include <immintrin.h>
+#include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <cmath>
+#include <deque>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+typedef int64_t i8;
+static int gDim, gThreads = 0, gPort = 9200, gRerank = 4, gMaxBatch = 256;
+static i8 gN = 0;
+static int gMetric = 0;                 // 0 cos, 1 ip, 2 l2
+static bool gSq8 = false;
+static float* gBase = nullptr;          // gN * gDim, 64-byte aligned rows (gDim a multiple of 8 here or padded)
+static uint8_t* gCode = nullptr;        // gN * gDimC (one byte a dimension, padded to 32)
+static int gDimC = 0;
+static std::vector<float> gLo, gStep;   // of the bytes
+static float* gNorm2 = nullptr;         // l2: |x|^2
+
+static inline float fDot(const float* a, const float* b, int n)
+{
+  __m256 s0 = _mm256_setzero_ps(), s1 = s0, s2 = s0, s3 = s0;
+  int i = 0;
+  for (; i + 32 <= n; i += 32) {
+    s0 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i), s0);
+    s1 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i + 8), _mm256_loadu_ps(b + i + 8), s1);
+    s2 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i + 16), _mm256_loadu_ps(b + i + 16), s2);
+    s3 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i + 24), _mm256_loadu_ps(b + i + 24), s3);
+  }
+  for (; i + 8 <= n; i += 8)
+    s0 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i), s0);
+  s0 = _mm256_add_ps(_mm256_add_ps(s0, s1), _mm256_add_ps(s2, s3));
+  __m128 h = _mm_add_ps(_mm256_castps256_ps128(s0), _mm256_extractf128_ps(s0, 1));
+  h = _mm_add_ps(h, _mm_movehl_ps(h, h));
+  h = _mm_add_ss(h, _mm_shuffle_ps(h, h, 1));
+  float r = _mm_cvtss_f32(h);
+  for (; i < n; i++)
+    r += a[i] * b[i];
+  return r;
+}
+
+// sum of (byte of the row) * (signed byte of the query, -63..63): n a multiple of 32
+static inline int iDotU8S8(const uint8_t* c, const int8_t* q, int n)
+{
+  __m256i acc = _mm256_setzero_si256();
+  const __m256i one = _mm256_set1_epi16(1);
+  for (int i = 0; i < n; i += 32) {
+    __m256i p = _mm256_maddubs_epi16(_mm256_loadu_si256((const __m256i*) (c + i)), _mm256_loadu_si256((const __m256i*) (q + i)));
+    acc = _mm256_add_epi32(acc, _mm256_madd_epi16(p, one));
+  }
+  __m128i h = _mm_add_epi32(_mm256_castsi256_si128(acc), _mm256_extracti128_si256(acc, 1));
+  h = _mm_add_epi32(h, _mm_shuffle_epi32(h, 0x4e));
+  h = _mm_add_epi32(h, _mm_shuffle_epi32(h, 0xb1));
+  return _mm_cvtsi128_si32(h);
+}
+
+// the k largest scores seen (a heap with the smallest of them on top)
+struct Top {
+  int k = 0, n = 0;
+  std::vector<float> s;
+  std::vector<i8> id;
+  float fMin = -3.0e38f;
+  void vInit(int kk) { k = kk; n = 0; s.assign(k, 0); id.assign(k, -1); fMin = -3.0e38f; }
+  inline void vPut(float f, i8 i)
+  {
+    if (n < k) {
+      int p = n++;
+      while (p > 0 && s[(p - 1) / 2] > f) { s[p] = s[(p - 1) / 2]; id[p] = id[(p - 1) / 2]; p = (p - 1) / 2; }
+      s[p] = f; id[p] = i;
+      if (n == k) fMin = s[0];
+      return;
+    }
+    if (f <= fMin) return;
+    int p = 0;
+    for (;;) {
+      int c = 2 * p + 1;
+      if (c >= k) break;
+      if (c + 1 < k && s[c + 1] < s[c]) c++;
+      if (s[c] >= f) break;
+      s[p] = s[c]; id[p] = id[c]; p = c;
+    }
+    s[p] = f; id[p] = i; fMin = s[0];
+  }
+};
+
+struct Request {
+  int k = 0, nq = 0;
+  i8 idGe = -1;
+  std::vector<float> q;                 // nq * gDim
+  std::vector<i8> ids;                  // reply
+  std::vector<float> dist;
+  std::atomic<int> done{0};
+};
+
+// one pass: nq queries, rows [r0, gN)
+struct Pass {
+  int nq = 0, k = 0, kScan = 0;
+  i8 r0 = 0;
+  const float* q = nullptr;             // nq * gDim (cos: unit length)
+  std::vector<int8_t> q8;               // nq * gDimC
+  std::vector<float> qn2;               // l2: |q|^2
+  std::vector<float> q8bias, q8scale;   // q.x = bias + scale * (sum of the byte products)
+  std::atomic<i8> next{0};
+  std::vector<std::vector<Top>> top;    // [thread][query]
+};
+static Pass* gPass = nullptr;
+static std::mutex gPoolMu;
+static std::condition_variable gPoolCv, gDoneCv;
+static i8 gPassNo = 0;
+static int gWorking = 0;
+static const i8 TILE = 256;
+
+static void vScan(Pass* p, int t)
+{
+  std::vector<Top>& top = p->top[t];
+  for (;;) {
+    i8 a = p->next.fetch_add(TILE);
+    if (a >= gN) break;
+    i8 b = std::min(a + TILE, gN);
+    if (a < p->r0) a = p->r0;         // (the first tile starts below the filter)
+    if (gSq8) {
+      for (int j = 0; j < p->nq; j++) {
+        const int8_t* q8 = p->q8.data() + (size_t) j * gDimC;
+        Top& T = top[j];
+        if (gMetric == 2) {             // -|q - x|^2 without |q|^2: 2 q.x - |x|^2, q.x from the bytes
+          float bias = p->q8bias[j], sc = p->q8scale[j];
+          for (i8 r = a; r < b; r++)
+            T.vPut(2 * (bias + sc * (float) iDotU8S8(gCode + (size_t) r * gDimC, q8, gDimC)) - gNorm2[r], r);
+        }
+        else
+          for (i8 r = a; r < b; r++)
+            T.vPut((float) iDotU8S8(gCode + (size_t) r * gDimC, q8, gDimC), r);
+      }
+    }
+    else {
+      for (int j = 0; j < p->nq; j++) {
+        const float* q = p->q + (size_t) j * gDim;
+        Top& T = top[j];
+        if (gMetric == 2) {
+          float qn = p->qn2[j];
+          for (i8 r = a; r < b; r++)
+            T.vPut(-(qn + gNorm2[r] - 2 * fDot(gBase + (size_t) r * gDim, q, gDim)), r);
+        }
+        else
+          for (i8 r = a; r < b; r++)
+            T.vPut(fDot(gBase + (size_t) r * gDim, q, gDim), r);
+      }
+    }
+  }
+}
+
+static void vWorker(int t)
+{
+  i8 seen = 0;
+  for (;;) {
+    Pass* p;
+    {
+      std::unique_lock<std::mutex> l(gPoolMu);
+      gPoolCv.wait(l, [&] { return gPassNo != seen; });
+      seen = gPassNo;
+      p = gPass;
+    }
+    vScan(p, t);
+    {
+      std::lock_guard<std::mutex> l(gPoolMu);
+      if (--gWorking == 0) gDoneCv.notify_all();
+    }
+  }
+}
+
+static inline float fScore(const float* q, float qn2, i8 r)
+{
+  float d = fDot(gBase + (size_t) r * gDim, q, gDim);
+  return gMetric == 2 ? -(qn2 + gNorm2[r] - 2 * d) : d;
+}
+
+// the requests of a batch have the same k and filter
+static void vRunBatch(std::vector<Request*>& v)
+{
+  Pass p;
+  p.k = v[0]->k;
+  p.kScan = gSq8 ? std::max(p.k * gRerank, p.k) : p.k;
+  p.r0 = std::max<i8>(0, v[0]->idGe);
+  std::vector<float> q;
+  for (Request* r : v) q.insert(q.end(), r->q.begin(), r->q.end());
+  p.nq = (int) (q.size() / gDim);
+  p.qn2.assign(p.nq, 0);
+  for (int j = 0; j < p.nq; j++) {
+    float* x = q.data() + (size_t) j * gDim;
+    float n2 = fDot(x, x, gDim);
+    if (gMetric == 0 && n2 > 0) { float s = 1.0f / sqrtf(n2); for (int d = 0; d < gDim; d++) x[d] *= s; }
+    p.qn2[j] = n2;
+  }
+  p.q = q.data();
+  if (gSq8) {
+    // score of a row = sum over d of q_d * (lo_d + step_d * c_d): the part with c_d ranks the rows.
+    // (l2 adds |x|^2 of the row to it, vScan)
+    p.q8.assign((size_t) p.nq * gDimC, 0);
+    for (int j = 0; j < p.nq; j++) {
+      const float* x = q.data() + (size_t) j * gDim;
+      float m = 1e-30f;
+      for (int d = 0; d < gDim; d++) m = std::max(m, fabsf(x[d] * gStep[d]));
+      for (int d = 0; d < gDim; d++)
+        p.q8[(size_t) j * gDimC + d] = (int8_t) lrintf(x[d] * gStep[d] * 63.0f / m);
+      float bias = 0;
+      for (int d = 0; d < gDim; d++) bias += x[d] * gLo[d];
+      p.q8bias.push_back(bias); p.q8scale.push_back(m / 63.0f);
+    }
+  }
+  p.top.resize(gThreads);
+  for (auto& t : p.top) { t.resize(p.nq); for (Top& T : t) T.vInit(p.kScan); }
+  p.next = p.r0 - p.r0 % TILE;          // (rows below r0 in the first tile are dropped at the merge)
+  {
+    std::lock_guard<std::mutex> l(gPoolMu);
+    gPass = &p; gPassNo++; gWorking = gThreads - 1;
+  }
+  gPoolCv.notify_all();
+  vScan(&p, gThreads - 1);
+  {
+    std::unique_lock<std::mutex> l(gPoolMu);
+    gDoneCv.wait(l, [] { return gWorking == 0; });
+  }
+  // merge (and compare exactly what the bytes kept)
+  int j = 0;
+  for (Request* r : v) {
+    r->ids.assign((size_t) r->nq * p.k, -1);
+    r->dist.assign((size_t) r->nq * p.k, 0);
+    for (int i = 0; i < r->nq; i++, j++) {
+      std::vector<std::pair<float, i8>> c;
+      for (int t = 0; t < gThreads; t++) {
+        Top& T = p.top[t][j];
+        for (int x = 0; x < T.n; x++)
+          if (T.id[x] >= p.r0)
+            c.push_back({gSq8 ? fScore(q.data() + (size_t) j * gDim, p.qn2[j], T.id[x]) : T.s[x], T.id[x]});
+      }
+      size_t kk = std::min<size_t>(p.k, c.size());
+      std::partial_sort(c.begin(), c.begin() + kk, c.end(), [](const std::pair<float, i8>& a, const std::pair<float, i8>& b) { return a.first > b.first || (a.first == b.first && a.second < b.second); });
+      for (size_t x = 0; x < kk; x++) {
+        r->ids[(size_t) i * p.k + x] = c[x].second;
+        r->dist[(size_t) i * p.k + x] = gMetric == 0 ? 1.0f - c[x].first : -c[x].first;
+      }
+    }
+  }
+}
+
+// the queue of requests, and the thread that makes batches of what waits
+static std::mutex gQMu;
+static std::condition_variable gQCv;
+static std::deque<Request*> gQueue;
+
+static void vDispatcher(void)
+{
+  for (;;) {
+    std::vector<Request*> v;
+    {
+      std::unique_lock<std::mutex> l(gQMu);
+      gQCv.wait(l, [] { return ! gQueue.empty(); });
+      Request* first = gQueue.front();
+      int nq = 0;
+      for (auto it = gQueue.begin(); it != gQueue.end() && nq < gMaxBatch; ) {
+        if ((*it)->k == first->k && (*it)->idGe == first->idGe) { v.push_back(*it); nq += (*it)->nq; it = gQueue.erase(it); }
+        else ++it;
+      }
+    }
+    vRunBatch(v);
+    for (Request* r : v) r->done.store(1, std::memory_order_release);
+  }
+}
+
+static bool bReadAll(int fd, void* p, size_t n)
+{
+  char* c = (char*) p;
+  while (n) { ssize_t r = recv(fd, c, n, 0); if (r <= 0) return false; c += r; n -= (size_t) r; }
+  return true;
+}
+static bool bWriteAll(int fd, const void* p, size_t n)
+{
+  const char* c = (const char*) p;
+  while (n) { ssize_t r = send(fd, c, n, MSG_NOSIGNAL); if (r <= 0) return false; c += r; n -= (size_t) r; }
+  return true;
+}
+
+static void vConnection(int fd)
+{
+  int one = 1;
+  setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+  for (;;) {
+    uint32_t h[5];
+    i8 idGe;
+    if (! bReadAll(fd, h, sizeof(h)) || ! bReadAll(fd, &idGe, 8) || h[0] != 0x51564553u) break;
+    if (h[1] == 2) {
+      i8 info[4] = {gN, gDim, gMetric, gSq8 ? 1 : 0};
+      if (! bWriteAll(fd, info, sizeof(info))) break;
+      continue;
+    }
+    if (h[1] != 1 || (int) h[4] != gDim || h[2] == 0 || h[2] > 10000 || h[3] == 0 || h[3] > 65536) break;
+    Request r;
+    r.k = (int) h[2]; r.nq = (int) h[3]; r.idGe = idGe;
+    r.q.resize((size_t) r.nq * gDim);
+    if (! bReadAll(fd, r.q.data(), r.q.size() * 4)) break;
+    {
+      std::lock_guard<std::mutex> l(gQMu);
+      gQueue.push_back(&r);
+    }
+    gQCv.notify_one();
+    // (the reply is looked for before the thread sleeps: a wake-up through the kernel costs more
+    // than a short pass does)
+    for (int spin = 0; ! r.done.load(std::memory_order_acquire); spin++) {
+      if (spin < 20000) _mm_pause();
+      else std::this_thread::sleep_for(std::chrono::microseconds(50));
+    }
+    uint32_t o[2] = {(uint32_t) r.nq, (uint32_t) r.k};
+    if (! bWriteAll(fd, o, 8) || ! bWriteAll(fd, r.ids.data(), r.ids.size() * 8) || ! bWriteAll(fd, r.dist.data(), r.dist.size() * 4)) break;
+  }
+  close(fd);
+}
+
+int main(int argc, char** argv)
+{
+  std::string data, metric = "cos";
+  for (int i = 1; i + 1 < argc; i += 2) {
+    std::string a = argv[i], b = argv[i + 1];
+    if (a == "--data") data = b; else if (a == "--dim") gDim = atoi(b.c_str()); else if (a == "--n") gN = atoll(b.c_str());
+    else if (a == "--metric") metric = b; else if (a == "--port") gPort = atoi(b.c_str()); else if (a == "--threads") gThreads = atoi(b.c_str());
+    else if (a == "--sq8") gSq8 = atoi(b.c_str()) != 0; else if (a == "--rerank") gRerank = atoi(b.c_str()); else if (a == "--max-batch") gMaxBatch = atoi(b.c_str());
+    else { fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
+  }
+  gMetric = metric == "cos" ? 0 : metric == "ip" ? 1 : 2;
+  if (gThreads <= 0) gThreads = (int) std::thread::hardware_concurrency();
+  struct stat st;
+  int fd = open(data.c_str(), O_RDONLY);
+  if (fd < 0 || fstat(fd, &st) != 0 || gDim <= 0) { fprintf(stderr, "sevecd: --data <file of float32> --dim <d>\n"); return 2; }
+  i8 nFile = st.st_size / ((i8) gDim * 4);
+  if (gN <= 0 || gN > nFile) gN = nFile;
+  size_t bytes = (size_t) gN * gDim * 4;
+  gBase = (float*) mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (gBase == MAP_FAILED) { perror("mmap"); return 1; }
+  madvise(gBase, bytes, MADV_HUGEPAGE);
+  for (size_t o = 0; o < bytes; ) { ssize_t r = pread(fd, (char*) gBase + o, std::min<size_t>(bytes - o, 1 << 30), (off_t) o); if (r <= 0) { perror("read"); return 1; } o += (size_t) r; }
+  close(fd);
+  // (the rows are prepared by all threads: unit length for cos, |x|^2 for l2, the bytes)
+  auto vAll = [](const std::function<void(i8, i8, int)>& f) {
+    std::vector<std::thread> th;
+    for (int t = 0; t < gThreads; t++) th.emplace_back([&, t] { f(gN * t / gThreads, gN * (t + 1) / gThreads, t); });
+    for (auto& x : th) x.join();
+  };
+  if (gMetric == 0)
+    vAll([](i8 a, i8 b, int) { for (i8 r = a; r < b; r++) { float* x = gBase + (size_t) r * gDim; float n2 = fDot(x, x, gDim); if (n2 > 0) { float s = 1.0f / sqrtf(n2); for (int d = 0; d < gDim; d++) x[d] *= s; } } });
+  if (gMetric == 2) {
+    gNorm2 = (float*) malloc((size_t) gN * 4);
+    vAll([](i8 a, i8 b, int) { for (i8 r = a; r < b; r++) { const float* x = gBase + (size_t) r * gDim; gNorm2[r] = fDot(x, x, gDim); } });
+  }
+  if (gSq8) {
+    gDimC = (gDim + 31) / 32 * 32;
+    std::vector<std::vector<float>> lo(gThreads, std::vector<float>(gDim, 3e38f)), hi(gThreads, std::vector<float>(gDim, -3e38f));
+    vAll([&](i8 a, i8 b, int t) { for (i8 r = a; r < b; r++) { const float* x = gBase + (size_t) r * gDim; for (int d = 0; d < gDim; d++) { lo[t][d] = std::min(lo[t][d], x[d]); hi[t][d] = std::max(hi[t][d], x[d]); } } });
+    gLo.assign(gDim, 3e38f); gStep.assign(gDim, 0);
+    for (int d = 0; d < gDim; d++) { float h = -3e38f; for (int t = 0; t < gThreads; t++) { gLo[d] = std::min(gLo[d], lo[t][d]); h = std::max(h, hi[t][d]); } gStep[d] = std::max((h - gLo[d]) / 255.0f, 1e-20f); }
+    size_t cb = (size_t) gN * gDimC;
+    gCode = (uint8_t*) mmap(nullptr, cb, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    madvise(gCode, cb, MADV_HUGEPAGE);
+    vAll([](i8 a, i8 b, int) { for (i8 r = a; r < b; r++) { const float* x = gBase + (size_t) r * gDim; uint8_t* c = gCode + (size_t) r * gDimC; for (int d = 0; d < gDim; d++) { long v = lrintf((x[d] - gLo[d]) / gStep[d]); c[d] = (uint8_t) (v < 0 ? 0 : v > 255 ? 255 : v); } } });
+  }
+  for (int t = 0; t < gThreads - 1; t++) std::thread(vWorker, t).detach();
+  std::thread(vDispatcher).detach();
+  int ls = socket(AF_INET, SOCK_STREAM, 0), one = 1;
+  setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+  sockaddr_in sa{}; sa.sin_family = AF_INET; sa.sin_port = htons((uint16_t) gPort); sa.sin_addr.s_addr = htonl(INADDR_ANY);
+  if (bind(ls, (sockaddr*) &sa, sizeof(sa)) != 0 || listen(ls, 1024) != 0) { perror("listen"); return 1; }
+  printf("sevecd: %lld vectors of %d dimensions, %s, %d threads%s, port %d\n", (long long) gN, gDim, metric.c_str(), gThreads, gSq8 ? ", one byte a dimension and exact rerank" : "", gPort);
+  fflush(stdout);
+  for (;;) { int c = accept(ls, nullptr, nullptr); if (c >= 0) std::thread(vConnection, c).detach(); }
+}
