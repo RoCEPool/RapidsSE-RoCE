@@ -13,6 +13,8 @@
 //     rerank*k rows of every query are then compared exactly.
 //   * A filter "id >= x" limits the rows before anything is compared.
 // Protocol (little endian), one request, one reply, on a connection that stays open:
+//   (a search with --hnsw: the high 16 bits of op are the size of the walk's list, 0 = --ef; a build
+//   request's id_ge: links a row | efc << 16)
 //   (op 3 insert: nq rows, nq i64 ids, nq*dim float32 -> u32 rows taken; op 4 build: k groups, nq 1 = one
 //   byte a dimension, dim = rerank factor -> u32 ok; op 5 drop -> u32 ok; the high 16 bits of op of a
 //   search: groups to read, 0 = --nprobe)
@@ -33,6 +35,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <queue>
 #include <string>
 #include <thread>
 #include <vector>
@@ -288,6 +291,177 @@ static inline float fScore(const float* q, float qn2, i8 r)
   return gMetric == 2 ? -(qn2 + gNorm2[r] - 2 * d) : d;
 }
 
+// --hnsw M: every row is linked to rows near it (a graph with a few upper levels to enter by); a query
+// walks the links from the entry row and scores only the rows it passes. The rows keep their order, so
+// an id filter that keeps few rows is still answered by the exact scan of the kept rows.
+static int gHnswM = 0, gEfC = 200, gEf = 128;
+static uint32_t* gL0 = nullptr;                    // gN * (1 + 2M): count, neighbours
+static size_t gL0Bytes = 0;
+static std::vector<std::vector<uint32_t>> gUp;     // levels 1..: (1 + M) each
+static std::atomic<int> gMaxLevel{-1};
+static std::atomic<uint32_t> gEntry{0};
+static std::unique_ptr<std::atomic<uint8_t>[]> gNodeLock;
+static std::mutex gTopMu;
+
+struct Visited {
+  std::vector<uint32_t> tag;
+  uint32_t cur = 0;
+  void vNext(void) { if (tag.size() != (size_t) gN) { tag.assign((size_t) gN, 0); cur = 0; } if (++cur == 0) { std::fill(tag.begin(), tag.end(), 0); cur = 1; } }
+  inline bool bSeen(uint32_t r) { if (tag[r] == cur) return true; tag[r] = cur; return false; }
+};
+static inline uint32_t* pLinks(uint32_t r, int level) { return level == 0 ? gL0 + (size_t) r * (1 + 2 * gHnswM) : gUp[r].data() + (size_t) (level - 1) * (1 + gHnswM); }
+static inline void vNodeLock(uint32_t r) { while (gNodeLock[r].exchange(1, std::memory_order_acquire)) _mm_pause(); }
+static inline void vNodeUnlock(uint32_t r) { gNodeLock[r].store(0, std::memory_order_release); }
+
+typedef std::pair<float, uint32_t> Cand;           // score (higher is nearer), row
+
+// the ef best rows reachable from the entries at a level; rows below r0 are passed but not kept
+template <class Score>
+static void vSearchLevel(const Score& score, std::vector<Cand>& entries, int ef, int level, Visited& vis, bool bLock, i8 r0, std::vector<Cand>& out)
+{
+  std::priority_queue<Cand> cand;                                             // best first
+  std::priority_queue<Cand, std::vector<Cand>, std::greater<Cand>> res;       // worst on top
+  for (const Cand& e : entries) {
+    if (vis.bSeen(e.second)) continue;
+    cand.push(e);
+    if ((i8) e.second >= r0) res.push(e);
+  }
+  uint32_t nb[512];
+  while (! cand.empty()) {
+    Cand c = cand.top();
+    if ((int) res.size() >= ef && c.first < res.top().first) break;
+    cand.pop();
+    const uint32_t* l = pLinks(c.second, level);
+    uint32_t n;
+    if (bLock) { vNodeLock(c.second); n = l[0]; memcpy(nb, l + 1, n * 4); vNodeUnlock(c.second); }
+    else { n = l[0]; memcpy(nb, l + 1, n * 4); }
+    uint32_t m = 0;
+    for (uint32_t i = 0; i < n; i++)
+      if (! vis.bSeen(nb[i])) {
+        nb[m++] = nb[i];
+        const char* a = gSq8 && ! bLock ? (const char*) (gCode + (size_t) nb[i] * gDimC) : (const char*) (gBase + (size_t) nb[i] * gDim);
+        _mm_prefetch(a, _MM_HINT_T0); _mm_prefetch(a + 64, _MM_HINT_T0); _mm_prefetch(a + 128, _MM_HINT_T0);
+      }
+    for (uint32_t i = 0; i < m; i++) {
+      float f = score(nb[i]);
+      if ((int) res.size() < ef || f > res.top().first) {
+        cand.push({f, nb[i]});
+        if ((i8) nb[i] >= r0) { res.push({f, nb[i]}); if ((int) res.size() > ef) res.pop(); }
+      }
+    }
+  }
+  out.clear();
+  while (! res.empty()) { out.push_back(res.top()); res.pop(); }
+  std::reverse(out.begin(), out.end());                                       // best first
+}
+
+static inline float fSimRows(uint32_t a, uint32_t b)
+{
+  float d = fDot(gBase + (size_t) a * gDim, gBase + (size_t) b * gDim, gDim);
+  return gMetric == 2 ? -(gNorm2[a] + gNorm2[b] - 2 * d) : d;
+}
+
+// of the candidates (best first) those that are nearer to the row than to a neighbour already taken
+static void vSelect(const std::vector<Cand>& c, int m, std::vector<Cand>& sel)
+{
+  sel.clear();
+  for (const Cand& x : c) {
+    if ((int) sel.size() >= m) break;
+    bool ok = true;
+    for (const Cand& s : sel) if (fSimRows(x.second, s.second) > x.first) { ok = false; break; }
+    if (ok) sel.push_back(x);
+  }
+}
+
+static void vHnswInsert(uint32_t r, int level, Visited& vis)
+{
+  const float* x = gBase + (size_t) r * gDim;
+  auto score = [&](uint32_t o) { return fSimRows(r, o); };
+  std::unique_lock<std::mutex> top(gTopMu, std::defer_lock);
+  if (level > gMaxLevel.load()) top.lock();
+  int maxL = gMaxLevel.load();
+  if (maxL < 0) { gEntry = r; gMaxLevel = level; return; }
+  (void) x;
+  uint32_t ep = gEntry.load();
+  float fe = score(ep);
+  for (int lc = maxL; lc > level; lc--) {
+    for (bool moved = true; moved; ) {
+      moved = false;
+      uint32_t nb[512];
+      const uint32_t* l = pLinks(ep, lc);
+      vNodeLock(ep); uint32_t n = l[0]; memcpy(nb, l + 1, n * 4); vNodeUnlock(ep);
+      for (uint32_t i = 0; i < n; i++) { float f = score(nb[i]); if (f > fe) { fe = f; ep = nb[i]; moved = true; } }
+    }
+  }
+  std::vector<Cand> entries{{fe, ep}}, found, sel, c2;
+  for (int lc = std::min(level, maxL); lc >= 0; lc--) {
+    vis.vNext();
+    vis.bSeen(r);
+    vSearchLevel(score, entries, gEfC, lc, vis, true, 0, found);
+    vSelect(found, gHnswM, sel);
+    uint32_t* mine = pLinks(r, lc);
+    vNodeLock(r);
+    mine[0] = (uint32_t) sel.size();
+    for (size_t i = 0; i < sel.size(); i++) mine[1 + i] = sel[i].second;
+    vNodeUnlock(r);
+    uint32_t cap = lc == 0 ? 2 * gHnswM : gHnswM;
+    for (const Cand& s : sel) {
+      uint32_t o = s.second;
+      uint32_t* l = pLinks(o, lc);
+      vNodeLock(o);
+      if (l[0] < cap) l[1 + l[0]++] = r;
+      else {
+        c2.clear();
+        c2.push_back({s.first, r});
+        for (uint32_t i = 0; i < l[0]; i++) c2.push_back({fSimRows(o, l[1 + i]), l[1 + i]});
+        std::sort(c2.begin(), c2.end(), std::greater<Cand>());
+        std::vector<Cand> keep;
+        vSelect(c2, (int) cap, keep);
+        l[0] = (uint32_t) keep.size();
+        for (size_t i = 0; i < keep.size(); i++) l[1 + i] = keep[i].second;
+      }
+      vNodeUnlock(o);
+    }
+    entries = found;
+  }
+  if (level > maxL) { gEntry = r; gMaxLevel = level; }
+}
+
+static bool bHnswBuild(void)
+{
+  auto t0 = std::chrono::steady_clock::now();
+  if (gHnswM > 200) gHnswM = 200;
+  if (gL0) munmap(gL0, gL0Bytes);
+  gL0Bytes = (size_t) gN * (1 + 2 * gHnswM) * 4;
+  gL0 = (uint32_t*) mmap(nullptr, gL0Bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (gL0 == MAP_FAILED) { perror("mmap"); return false; }
+  gUp.assign((size_t) gN, {});
+  gNodeLock.reset(new std::atomic<uint8_t>[gN]);
+  for (i8 r = 0; r < gN; r++) gNodeLock[r].store(0);
+  gMaxLevel = -1;
+  // (the level of a row comes from its number: the same graph shape whatever the thread count)
+  std::vector<uint8_t> level((size_t) gN);
+  double mult = 1.0 / log((double) gHnswM);
+  uint64_t x = 0x9e3779b97f4a7c15ull;
+  for (i8 r = 0; r < gN; r++) {
+    x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+    double u = ((double) (x >> 11) + 1.0) / 9007199254740993.0;
+    int l = (int) (-log(u) * mult);
+    level[r] = (uint8_t) std::min(l, 30);
+    gUp[r].assign((size_t) level[r] * (1 + gHnswM), 0);
+  }
+  std::atomic<i8> next{0};
+  std::vector<std::thread> th;
+  for (int t = 0; t < gThreads; t++) th.emplace_back([&] {
+    Visited vis;
+    for (;;) { i8 r = next.fetch_add(1); if (r >= gN) break; vHnswInsert((uint32_t) r, level[r], vis); }
+  });
+  for (auto& t : th) t.join();
+  gNodeLock.reset();
+  printf("sevecd: graph of %d links a row built in %.1f s (%d levels)\n", gHnswM, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), gMaxLevel.load() + 1);
+  return true;
+}
+
 // all threads work on the items; the caller is one of them
 static void vRunJob(i8 n, const std::function<void(i8, int)>& f)
 {
@@ -353,6 +527,54 @@ static void vRunBatch(std::vector<Request*>& v)
   p.bound.reset(new std::atomic<float>[p.nq]);
   for (int j = 0; j < p.nq; j++) p.bound[j].store(-3.0e38f, std::memory_order_relaxed);
   i8 t1 = iNowUs();
+  if (gHnswM && gN - p.r0 > gN / 20) {
+    // the walk of the graph, one query an item; the bytes rank the rows passed, the floats the best
+    int ef = std::max(v[0]->nprobe > 0 ? v[0]->nprobe : gEf, p.k);
+    double keep = (double) (gN - p.r0) / (double) gN;
+    int efWalk = (int) std::min<double>(ef / keep + 1, 4.0 * ef);
+    std::vector<i8*> oid(p.nq); std::vector<float*> od(p.nq);
+    int j = 0;
+    for (Request* r : v) {
+      r->ids.assign((size_t) r->nq * p.k, -1);
+      r->dist.assign((size_t) r->nq * p.k, 0);
+      for (int i = 0; i < r->nq; i++, j++) { oid[j] = r->ids.data() + (size_t) i * p.k; od[j] = r->dist.data() + (size_t) i * p.k; }
+    }
+    static std::vector<Visited> vis;
+    if ((int) vis.size() != gThreads) vis.assign(gThreads, Visited());
+    vRunJob(p.nq, [&](i8 j, int t) {
+      const float* x = q.data() + (size_t) j * gDim;
+      const int8_t* q8 = gSq8 ? p.q8.data() + (size_t) j * gDimC : nullptr;
+      float qn2 = p.qn2[j], bias = gSq8 ? p.q8bias[j] : 0, scale = gSq8 ? p.q8scale[j] : 0;
+      auto score = [&](uint32_t r) -> float {
+        if (! gSq8) return fScore(x, qn2, r);
+        float f = (float) iDotU8S8(gCode + (size_t) r * gDimC, q8, gDimC);
+        return gMetric == 2 ? 2 * (bias + scale * f) - gNorm2[r] : f;
+      };
+      uint32_t ep = gEntry.load(std::memory_order_relaxed);
+      float fe = score(ep);
+      for (int lc = gMaxLevel.load(std::memory_order_relaxed); lc > 0; lc--)
+        for (bool moved = true; moved; ) {
+          moved = false;
+          const uint32_t* l = pLinks(ep, lc);
+          for (uint32_t i = 0; i < l[0]; i++) { float f = score(l[1 + i]); if (f > fe) { fe = f; ep = l[1 + i]; moved = true; } }
+        }
+      std::vector<Cand> entries{{fe, ep}}, found;
+      vis[t].vNext();
+      vSearchLevel(score, entries, efWalk, 0, vis[t], false, p.r0, found);
+      if (found.size() > (size_t) ef) found.resize(ef);
+      if (gSq8) {
+        for (Cand& c : found) c.first = fScore(x, qn2, c.second);
+        std::sort(found.begin(), found.end(), [](const Cand& a, const Cand& b) { return a.first > b.first || (a.first == b.first && a.second < b.second); });
+      }
+      for (size_t i = 0; i < found.size() && i < (size_t) p.k; i++) {
+        oid[j][i] = found[i].second;
+        od[j][i] = gMetric == 0 ? 1.0f - found[i].first : -found[i].first;
+      }
+    });
+    i8 t2 = iNowUs();
+    gStBatch++; gStQuery += p.nq; gStPrep += t1 - t0; gStScan += t2 - t1;
+    return;
+  }
   if (gNlist) {
     // the groups of every query: its nearest centres. A filter that keeps a part f of the rows reads
     // 1 / f times the groups (all of them when few rows are kept: that is the exact answer).
@@ -554,6 +776,7 @@ static bool bBuild(void)
     madvise(gBits, gBitsBytes, MADV_HUGEPAGE);
     vAll([](i8 a, i8 b, int) { for (i8 r = a; r < b; r++) { const float* x = gBase + (size_t) r * gDim; uint64_t* o = gBits + (size_t) r * gW; for (int d = 0; d < gDim; d++) if (x[d] > gMean[d]) o[d / 64] |= 1ull << (d % 64); } });
   }
+  if (gHnswM > 0 && gNlist == 0 && ! bHnswBuild()) return false;
   gBuilt = true;
   return true;
 }
@@ -574,6 +797,8 @@ static bool bDrop(void)
   if (gCode) { munmap(gCode, gCodeBytes); gCode = nullptr; }
   if (gBits) { munmap(gBits, gBitsBytes); gBits = nullptr; }
   gListStart.clear(); gRowId.clear(); gCent.clear();
+  if (gL0) { munmap(gL0, gL0Bytes); gL0 = nullptr; }
+  gUp.clear(); gMaxLevel = -1;
   gN = 0; gInserted = 0; gBuilt = false; gNlist = 0;
   return bMapBase(gCapacity);
 }
@@ -614,7 +839,7 @@ static void vConnection(int fd)
         std::lock_guard<std::mutex> l(gBuildMu);
         if (h[1] == 5) ok = gCapacity > 0 && bDrop();
         else if (gBuilt) ok = 1;
-        else { gN = gInserted.load(); gNlist = (int) h[2]; gSq8 = (h[3] & 3) != 0; gBq = (h[3] & 2) != 0; if (h[4] & 0xffff) gRerank = (int) (h[4] & 0xffff); if (h[4] >> 16) gBqOver = (int) (h[4] >> 16); ok = gN > 0 && bBuild(); }
+        else { gN = gInserted.load(); gNlist = (int) h[2]; if (idGe > 0) { gHnswM = (int) (idGe & 0xffff); if (idGe >> 16) gEfC = (int) (idGe >> 16); } else gHnswM = 0; gSq8 = (h[3] & 3) != 0; gBq = (h[3] & 2) != 0; if (h[4] & 0xffff) gRerank = (int) (h[4] & 0xffff); if (h[4] >> 16) gBqOver = (int) (h[4] >> 16); ok = gN > 0 && bBuild(); }
       }
       if (! bWriteAll(fd, &ok, 4)) break;
       continue;
@@ -646,6 +871,7 @@ int main(int argc, char** argv)
     std::string a = argv[i], b = argv[i + 1];
     if (a == "--data") data = b; else if (a == "--dim") gDim = atoi(b.c_str()); else if (a == "--n") gN = atoll(b.c_str());
     else if (a == "--metric") metric = b; else if (a == "--port") gPort = atoi(b.c_str()); else if (a == "--threads") gThreads = atoi(b.c_str());
+    else if (a == "--hnsw") gHnswM = atoi(b.c_str()); else if (a == "--efc") gEfC = atoi(b.c_str()); else if (a == "--ef") gEf = atoi(b.c_str());
     else if (a == "--bq") gBq = atoi(b.c_str()) != 0; else if (a == "--bq-over") gBqOver = atoi(b.c_str());
     else if (a == "--capacity") gCapacity = atoll(b.c_str()); else if (a == "--ivf") gNlist = atoi(b.c_str()); else if (a == "--nprobe") gNprobe = atoi(b.c_str()); else if (a == "--kmeans-iter") gKmIter = atoi(b.c_str());
     else if (a == "--sq8") gSq8 = atoi(b.c_str()) != 0; else if (a == "--rerank") gRerank = atoi(b.c_str()); else if (a == "--max-batch") gMaxBatch = atoi(b.c_str());
