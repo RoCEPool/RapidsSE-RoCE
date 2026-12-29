@@ -1,6 +1,6 @@
 // svbench -- load generator for sevecd: C connections send one query each for S seconds.
 //   svbench --queries test.f32 --dim 768 --gt gt.i32 [--gtk 100] [--k 100] [--conc 1] [--secs 20]
-//           [--host 127.0.0.1] [--port 9200] [--id-ge -1] [--label x]
+//           [--host 127.0.0.1] [--port 9200] [--id-ge -1] [--nprobe 0] [--label x]
 // gt.i32 holds gtk int32 row numbers for every query (the true nearest rows, nearest first).
 // Prints one line: label, connections, queries per second, latency (ms) p50 p95 p99, recall@k.
 #include <algorithm>
@@ -42,13 +42,13 @@ static std::vector<char> vFile(const std::string& name) {
 int main(int argc, char** argv) {
   std::string queries, gt, host = "127.0.0.1", label = "run";
   int dim = 0, gtk = 100, k = 100, conc = 1, secs = 20, port = 9200;
-  long long idGe = -1;
+  long long idGe = -1; int nprobe = 0;
   for (int i = 1; i + 1 < argc; i += 2) {
     std::string a = argv[i], b = argv[i + 1];
     if (a == "--queries") queries = b; else if (a == "--gt") gt = b; else if (a == "--dim") dim = atoi(b.c_str());
     else if (a == "--gtk") gtk = atoi(b.c_str()); else if (a == "--k") k = atoi(b.c_str()); else if (a == "--conc") conc = atoi(b.c_str());
     else if (a == "--secs") secs = atoi(b.c_str()); else if (a == "--host") host = b; else if (a == "--port") port = atoi(b.c_str());
-    else if (a == "--id-ge") idGe = atoll(b.c_str()); else if (a == "--label") label = b;
+    else if (a == "--id-ge") idGe = atoll(b.c_str()); else if (a == "--label") label = b; else if (a == "--nprobe") nprobe = atoi(b.c_str());
   }
   if (queries.empty() || dim <= 0) { fprintf(stderr, "svbench: --queries <file> --dim <d>\n"); return 2; }
   std::vector<char> q = vFile(queries), g;
@@ -69,7 +69,7 @@ int main(int argc, char** argv) {
     int one = 1; setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
     if (connect(fd, (sockaddr*) &sa, sizeof sa) != 0) { failed++; return; }
     std::vector<char> req(28 + sizeof(float) * (size_t) dim);
-    uint32_t h[5] = {0x51564553u, 1u, (uint32_t) k, 1u, (uint32_t) dim};
+    uint32_t h[5] = {0x51564553u, 1u | ((uint32_t) nprobe << 16), (uint32_t) k, 1u, (uint32_t) dim};
     memcpy(req.data(), h, 20); memcpy(req.data() + 20, &idGe, 8);
     std::vector<int64_t> ids((size_t) k); std::vector<float> dist((size_t) k);
     size_t i = (nq * (size_t) c) / (size_t) conc;

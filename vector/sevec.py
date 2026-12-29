@@ -25,12 +25,12 @@ class Client:
         n, dim, metric, sq8 = struct.unpack('<4q', self._read(32))
         return {'n': n, 'dim': dim, 'metric': ('cos', 'ip', 'l2')[metric], 'sq8': bool(sq8)}
 
-    def search(self, q, k=100, id_ge=-1):
+    def search(self, q, k=100, id_ge=-1, nprobe=0):
         q = np.ascontiguousarray(q, dtype='<f4')
         if q.ndim == 1:
             q = q[None, :]
         nq, dim = q.shape
-        self.s.sendall(struct.pack('<5Iq', 0x51564553, 1, k, nq, dim, id_ge) + q.tobytes())
+        self.s.sendall(struct.pack('<5Iq', 0x51564553, 1 | (nprobe << 16), k, nq, dim, id_ge) + q.tobytes())
         nq2, k2 = struct.unpack('<2I', self._read(8))
         ids = np.frombuffer(self._read(nq2 * k2 * 8), dtype='<i8').reshape(nq2, k2)
         dist = np.frombuffer(self._read(nq2 * k2 * 4), dtype='<f4').reshape(nq2, k2)
