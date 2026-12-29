@@ -20,6 +20,9 @@ class RapidsSETypedDict(CommonTypedDict):
     rerank: Annotated[int, click.option("--rerank", type=int, help="rows compared exactly, times k", default=4)]
     bq: Annotated[bool, click.option("--bq/--no-bq", help="scan one bit a dimension first", default=False)]
     bq_over: Annotated[int, click.option("--bq-over", type=int, help="rows kept by the bits, times k", default=20)]
+    hnsw_m: Annotated[int, click.option("--hnsw-m", type=int, help="graph: links a row (0: no graph)", default=0)]
+    efc: Annotated[int, click.option("--efc", type=int, help="graph: list size at the build", default=200)]
+    ef: Annotated[int, click.option("--ef", type=int, help="graph: list size of a search", default=0)]
 
 
 @cli.command()
@@ -37,6 +40,9 @@ def RapidsSE(**parameters: Unpack[RapidsSETypedDict]):
             rerank=parameters["rerank"],
             bq=parameters["bq"],
             bq_over=parameters["bq_over"],
+            hnsw_m=parameters["hnsw_m"],
+            efc=parameters["efc"],
+            ef=parameters["ef"],
         ),
         **parameters,
     )

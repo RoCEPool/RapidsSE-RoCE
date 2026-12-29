@@ -85,7 +85,7 @@ class RapidsSE(VectorDB):
     def optimize(self, data_size: int | None = None):
         c = self.case_config
         flags = (1 if c.sq8 or c.bq else 0) | (2 if c.bq else 0)
-        self._send(4, c.nlist, flags, c.rerank | (c.bq_over << 16))
+        self._send(4, c.nlist, flags, c.rerank | (c.bq_over << 16), (c.hnsw_m | (c.efc << 16)) if c.hnsw_m else -1)
         if self._u32() != 1:
             msg = "sevecd: the build failed"
             raise RuntimeError(msg)
@@ -101,7 +101,7 @@ class RapidsSE(VectorDB):
 
     def search_embedding(self, query: list[float], k: int = 100, *args, **kwargs) -> list[int]:
         q = np.asarray(query, dtype="<f4")
-        self._send(1 | (self.case_config.nprobe << 16), k, 1, len(q), self.id_ge, q.tobytes())
+        self._send(1 | ((self.case_config.ef if self.case_config.hnsw_m else self.case_config.nprobe) << 16), k, 1, len(q), self.id_ge, q.tobytes())
         nq, kk = struct.unpack("<2I", self._read(8))
         ids = np.frombuffer(self._read(nq * kk * 8), dtype="<i8")
         self._read(nq * kk * 4)
