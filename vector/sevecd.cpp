@@ -31,6 +31,7 @@
 #include <chrono>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -159,7 +160,13 @@ struct Pass {
   std::vector<int> lists;               // ivf: the groups to read, and the queries of each
   std::vector<std::vector<int>> listQ;
   std::vector<int> allQ;
+  // the lowest score that can still be in a query's answer, as far as any thread knows: a thread whose
+  // own list is full publishes its lowest score, and every thread drops rows below the highest of them
+  std::unique_ptr<std::atomic<float>[]> bound;
 };
+// time of the stages (SEVEC_STATS=1 prints them every 5 s)
+static std::atomic<i8> gStBatch{0}, gStQuery{0}, gStPrep{0}, gStSelect{0}, gStScan{0}, gStMerge{0};
+static inline i8 iNowUs(void) { return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 // the work of the pool: items 0..n-1, each given to one thread
 struct Job {
   std::atomic<i8> next{0};
@@ -181,12 +188,14 @@ static inline void vScanRows(Pass* p, std::vector<Top>& top, i8 a, i8 b, const i
       int j = qi[x];
       const uint64_t* qb = p->qb.data() + (size_t) j * gW;
       Top& T = top[j];
+      float lim = p->bound[j].load(std::memory_order_relaxed);
       for (i8 r = a; r < b; r++) {
         const uint64_t* rb = gBits + (size_t) r * gW;
         int h = 0;
         for (int w = 0; w < gW; w++) h += __builtin_popcountll(rb[w] ^ qb[w]);
-        T.vPut((float) -h, r);
+        if ((float) -h > lim) T.vPut((float) -h, r);
       }
+      if (T.n == T.k && T.fMin > lim) p->bound[j].store(T.fMin, std::memory_order_relaxed);
     }
   }
   else if (gSq8) {
@@ -199,9 +208,14 @@ static inline void vScanRows(Pass* p, std::vector<Top>& top, i8 a, i8 b, const i
         for (i8 r = a; r < b; r++)
           T.vPut(2 * (bias + sc * (float) iDotU8S8(gCode + (size_t) r * gDimC, q8, gDimC)) - gNorm2[r], r);
       }
-      else
-        for (i8 r = a; r < b; r++)
-          T.vPut((float) iDotU8S8(gCode + (size_t) r * gDimC, q8, gDimC), r);
+      else {
+        float lim = p->bound[j].load(std::memory_order_relaxed);
+        for (i8 r = a; r < b; r++) {
+          float f = (float) iDotU8S8(gCode + (size_t) r * gDimC, q8, gDimC);
+          if (f > lim) T.vPut(f, r);
+        }
+        if (T.n == T.k && T.fMin > lim) p->bound[j].store(T.fMin, std::memory_order_relaxed);
+      }
     }
   }
   else {
@@ -214,9 +228,14 @@ static inline void vScanRows(Pass* p, std::vector<Top>& top, i8 a, i8 b, const i
         for (i8 r = a; r < b; r++)
           T.vPut(-(qn + gNorm2[r] - 2 * fDot(gBase + (size_t) r * gDim, q, gDim)), r);
       }
-      else
-        for (i8 r = a; r < b; r++)
-          T.vPut(fDot(gBase + (size_t) r * gDim, q, gDim), r);
+      else {
+        float lim = p->bound[j].load(std::memory_order_relaxed);
+        for (i8 r = a; r < b; r++) {
+          float f = fDot(gBase + (size_t) r * gDim, q, gDim);
+          if (f > lim) T.vPut(f, r);
+        }
+        if (T.n == T.k && T.fMin > lim) p->bound[j].store(T.fMin, std::memory_order_relaxed);
+      }
     }
   }
 }
@@ -288,6 +307,7 @@ static void vRunJob(i8 n, const std::function<void(i8, int)>& f)
 // the requests of a batch have the same k and filter
 static void vRunBatch(std::vector<Request*>& v)
 {
+  i8 t0 = iNowUs();
   Pass p;
   p.k = v[0]->k;
   p.kScan = gSq8 ? std::max(p.k * gRerank, p.k) : p.k;
@@ -330,6 +350,9 @@ static void vRunBatch(std::vector<Request*>& v)
   for (auto& t : p.top) { t.resize(p.nq); for (Top& T : t) T.vInit(gBq ? p.kBits : p.kScan); }
   p.allQ.resize(p.nq);
   for (int j = 0; j < p.nq; j++) p.allQ[j] = j;
+  p.bound.reset(new std::atomic<float>[p.nq]);
+  for (int j = 0; j < p.nq; j++) p.bound[j].store(-3.0e38f, std::memory_order_relaxed);
+  i8 t1 = iNowUs();
   if (gNlist) {
     // the groups of every query: its nearest centres. A filter that keeps a part f of the rows reads
     // 1 / f times the groups (all of them when few rows are kept: that is the exact answer).
@@ -354,8 +377,10 @@ static void vRunBatch(std::vector<Request*>& v)
       if (! ofList[L].empty() && gListStart[L + 1] > gListStart[L]) { p.lists.push_back(L); p.listQ.push_back(std::move(ofList[L])); }
   }
   Pass* pp = &p;
+  i8 t2 = iNowUs();
   i8 items = gNlist ? (i8) p.lists.size() : (gN - (p.r0 - p.r0 % TILE) + TILE - 1) / TILE;
   vRunJob(items, [pp](i8 x, int t) { vScanItem(pp, x, t); });
+  i8 t3 = iNowUs();
   // merge: the best of all threads by the scan's score, then (bytes) compared exactly
   std::vector<i8*> oid(p.nq); std::vector<float*> od(p.nq);
   int j = 0;
@@ -390,6 +415,8 @@ static void vRunBatch(std::vector<Request*>& v)
       od[j][x] = gMetric == 0 ? 1.0f - c[x].first : -c[x].first;
     }
   });
+  i8 t4 = iNowUs();
+  gStBatch++; gStQuery += p.nq; gStPrep += t1 - t0; gStSelect += t2 - t1; gStScan += t3 - t2; gStMerge += t4 - t3;
 }
 
 // the queue of requests, and the thread that makes batches of what waits
@@ -645,6 +672,18 @@ int main(int argc, char** argv)
   }
   for (int t = 0; t < gThreads - 1; t++) std::thread(vWorker, t).detach();
   std::thread(vDispatcher).detach();
+  if (getenv("SEVEC_STATS"))
+    std::thread([] {
+      i8 b0 = 0, q0 = 0, a0 = 0, s0 = 0, c0 = 0, m0 = 0;
+      for (;;) {
+        std::this_thread::sleep_for(std::chrono::seconds(5));
+        i8 b = gStBatch, q = gStQuery, a = gStPrep, s = gStSelect, c = gStScan, m = gStMerge;
+        if (b > b0)
+          fprintf(stderr, "stats: %lld batches, %.1f queries a batch; ms a batch: prepare %.3f, groups %.3f, scan %.3f, merge %.3f\n", (long long) (b - b0), (double) (q - q0) / (double) (b - b0),
+                  (double) (a - a0) / 1000.0 / (double) (b - b0), (double) (s - s0) / 1000.0 / (double) (b - b0), (double) (c - c0) / 1000.0 / (double) (b - b0), (double) (m - m0) / 1000.0 / (double) (b - b0));
+        b0 = b; q0 = q; a0 = a; s0 = s; c0 = c; m0 = m;
+      }
+    }).detach();
   int ls = socket(AF_INET, SOCK_STREAM, 0), one = 1;
   setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
   sockaddr_in sa{}; sa.sin_family = AF_INET; sa.sin_port = htons((uint16_t) gPort); sa.sin_addr.s_addr = htonl(INADDR_ANY);
