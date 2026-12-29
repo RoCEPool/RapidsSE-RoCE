@@ -28,6 +28,8 @@
 #               cheapest order of each starting table run, where the cores are while it runs
 #               <ref>::tags:<...>: the comparison with <ref> (both builds, all 22 queries), then
 #               the tags part on the same machines
+#               starrocks  instead: no second build; after DuckDB and RapidsSE, StarRocks on the same
+#               machines and files (aws/starrocks_run.sh); the three in one table of the report
 #   TAG_EXTRA   with tags:, job tags added to every configuration, comma separated
 #
 # A cluster of two nodes (node 1 is this machine and runs this script, DuckDB and the client):
@@ -211,6 +213,9 @@ run_tags() {
 # <ref>::tags:<...>: the comparison with <ref> first, then the tags part on the same machines
 TAGS_AFTER=
 case "${BASE_REF:-}" in *::tags:*) TAGS_AFTER=${BASE_REF#*::tags:}; BASE_REF=${BASE_REF%%::tags:*};; esac
+# BASE_REF=starrocks: no second build; after the run with DuckDB, StarRocks on the same machines
+STARROCKS=${STARROCKS:-0}
+[ "${BASE_REF:-}" = starrocks ] && { STARROCKS=1; BASE_REF=; }
 
 if [ -n "${BASE_REF:-}" ] && [ "${BASE_REF#tags:}" != "$BASE_REF" ]; then
   run_tags "${BASE_REF#tags:}" "$WORK/matrix.md"
@@ -235,6 +240,23 @@ REPORT=$(ls -td "$REPO_DIR"/tests/tpch_sf1_correctness/reports/*/ 2>/dev/null | 
   on2 "tail -c 2000000 $f" > "$WORK/report/node2_$(basename "$f")" 2>/dev/null; done
 done_ "run_all exit $RC"
 [ -f "$WORK/matrix.md" ] || fail "no report"
+
+if [ "$STARROCKS" = 1 ]; then
+  phase starrocks "StarRocks on $NODES machine(s), the same .tbl files (aws/starrocks_run.sh)"
+  # the memory and the cores are StarRocks' now: RapidsSE's nodes go, with their data in /dev/shm
+  pkill -x rapidsse 2>/dev/null; [ "$NODES" = 2 ] && on2 'pkill -x rapidsse 2>/dev/null; sleep 3; rm -f /dev/shm/SE_* 2>/dev/null; true'
+  sleep 3; rm -f /dev/shm/SE_* 2>/dev/null
+  DATA=$DATA WORK=$WORK NODE2_HOST=$NODE2_HOST NODE_ADDRS=${NODE_ADDRS:-} QTIMEOUT=$QTIMEOUT \
+    bash "$REPO_DIR/tests/tpch_sf1_correctness/aws/starrocks_run.sh" 2>&1 \
+    | while IFS= read -r l; do echo "$l" >> "$WORK/starrocks.log"; status "$l"; done
+  if [ -f "$WORK/starrocks/three.md" ]; then
+    { echo; cat "$WORK/starrocks/three.md"; } >> "$WORK/matrix.md"
+    mkdir -p "$WORK/ab"; cp "$WORK/starrocks/three.md" "$WORK/starrocks/starrocks.json" "$WORK/ab/" 2>/dev/null
+    done_ "three engines in the report"
+  else
+    status "StarRocks did not finish (see starrocks.log)"
+  fi
+fi
 
 if [ -n "${BASE_REF:-}" ]; then
   phase base "build $BASE_REF to compare with"
