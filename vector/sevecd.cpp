@@ -13,6 +13,9 @@
 //     rerank*k rows of every query are then compared exactly.
 //   * A filter "id >= x" limits the rows before anything is compared.
 // Protocol (little endian), one request, one reply, on a connection that stays open:
+//   (op 3 insert: nq rows, nq i64 ids, nq*dim float32 -> u32 rows taken; op 4 build: k groups, nq 1 = one
+//   byte a dimension, dim = rerank factor -> u32 ok; op 5 drop -> u32 ok; the high 16 bits of op of a
+//   search: groups to read, 0 = --nprobe)
 //   request  u32 'SEVQ', u32 op (1 search, 2 info), u32 k, u32 nq, u32 dim, i64 id_ge (-1: none), nq*dim float32
 //   reply    u32 nq, u32 k, nq*k i64 ids (-1: none), nq*k float32 distances
 //            (cos: 1 - cosine, ip: -inner product, l2: squared distance; smaller is nearer)
@@ -334,6 +337,7 @@ static void vRunBatch(std::vector<Request*>& v)
 
 // the queue of requests, and the thread that makes batches of what waits
 static std::mutex gQMu;
+static std::mutex gBuildMu;             // a build or a drop, against the passes
 static std::condition_variable gQCv;
 static std::deque<Request*> gQueue;
 
@@ -351,7 +355,7 @@ static void vDispatcher(void)
         else ++it;
       }
     }
-    vRunBatch(v);
+    { std::lock_guard<std::mutex> l(gBuildMu); vRunBatch(v); }
     for (Request* r : v) r->done.store(1, std::memory_order_release);
   }
 }
@@ -369,67 +373,14 @@ static bool bWriteAll(int fd, const void* p, size_t n)
   return true;
 }
 
-static void vConnection(int fd)
-{
-  int one = 1;
-  setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-  for (;;) {
-    uint32_t h[5];
-    i8 idGe;
-    if (! bReadAll(fd, h, sizeof(h)) || ! bReadAll(fd, &idGe, 8) || h[0] != 0x51564553u) break;
-    int nprobe = (int) (h[1] >> 16);     // (0: the server's --nprobe)
-    h[1] &= 0xffff;
-    if (h[1] == 2) {
-      i8 info[4] = {gN, gDim, gMetric, gSq8 ? 1 : 0};
-      if (! bWriteAll(fd, info, sizeof(info))) break;
-      continue;
-    }
-    if (h[1] != 1 || (int) h[4] != gDim || h[2] == 0 || h[2] > 10000 || h[3] == 0 || h[3] > 65536) break;
-    Request r;
-    r.k = (int) h[2]; r.nq = (int) h[3]; r.idGe = idGe; r.nprobe = nprobe;
-    r.q.resize((size_t) r.nq * gDim);
-    if (! bReadAll(fd, r.q.data(), r.q.size() * 4)) break;
-    {
-      std::lock_guard<std::mutex> l(gQMu);
-      gQueue.push_back(&r);
-    }
-    gQCv.notify_one();
-    // (the reply is looked for before the thread sleeps: a wake-up through the kernel costs more
-    // than a short pass does)
-    for (int spin = 0; ! r.done.load(std::memory_order_acquire); spin++) {
-      if (spin < 20000) _mm_pause();
-      else std::this_thread::sleep_for(std::chrono::microseconds(50));
-    }
-    uint32_t o[2] = {(uint32_t) r.nq, (uint32_t) r.k};
-    if (! bWriteAll(fd, o, 8) || ! bWriteAll(fd, r.ids.data(), r.ids.size() * 8) || ! bWriteAll(fd, r.dist.data(), r.dist.size() * 4)) break;
-  }
-  close(fd);
-}
+static size_t gBaseBytes = 0, gCodeBytes = 0;
+static i8 gCapacity = 0;                // rows that can be inserted (no --data)
+static std::atomic<i8> gInserted{0};    // highest id + 1
+static bool gBuilt = false;
 
-int main(int argc, char** argv)
+// what a search needs from the rows [0, gN) of gBase
+static bool bBuild(void)
 {
-  std::string data, metric = "cos";
-  for (int i = 1; i + 1 < argc; i += 2) {
-    std::string a = argv[i], b = argv[i + 1];
-    if (a == "--data") data = b; else if (a == "--dim") gDim = atoi(b.c_str()); else if (a == "--n") gN = atoll(b.c_str());
-    else if (a == "--metric") metric = b; else if (a == "--port") gPort = atoi(b.c_str()); else if (a == "--threads") gThreads = atoi(b.c_str());
-    else if (a == "--ivf") gNlist = atoi(b.c_str()); else if (a == "--nprobe") gNprobe = atoi(b.c_str()); else if (a == "--kmeans-iter") gKmIter = atoi(b.c_str());
-    else if (a == "--sq8") gSq8 = atoi(b.c_str()) != 0; else if (a == "--rerank") gRerank = atoi(b.c_str()); else if (a == "--max-batch") gMaxBatch = atoi(b.c_str());
-    else { fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
-  }
-  gMetric = metric == "cos" ? 0 : metric == "ip" ? 1 : 2;
-  if (gThreads <= 0) gThreads = (int) std::thread::hardware_concurrency();
-  struct stat st;
-  int fd = open(data.c_str(), O_RDONLY);
-  if (fd < 0 || fstat(fd, &st) != 0 || gDim <= 0) { fprintf(stderr, "sevecd: --data <file of float32> --dim <d>\n"); return 2; }
-  i8 nFile = st.st_size / ((i8) gDim * 4);
-  if (gN <= 0 || gN > nFile) gN = nFile;
-  size_t bytes = (size_t) gN * gDim * 4;
-  gBase = (float*) mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-  if (gBase == MAP_FAILED) { perror("mmap"); return 1; }
-  madvise(gBase, bytes, MADV_HUGEPAGE);
-  for (size_t o = 0; o < bytes; ) { ssize_t r = pread(fd, (char*) gBase + o, std::min<size_t>(bytes - o, 1 << 30), (off_t) o); if (r <= 0) { perror("read"); return 1; } o += (size_t) r; }
-  close(fd);
   // (the rows are prepared by all threads: unit length for cos, |x|^2 for l2, the bytes)
   auto vAll = [](const std::function<void(i8, i8, int)>& f) {
     std::vector<std::thread> th;
@@ -439,7 +390,7 @@ int main(int argc, char** argv)
   if (gMetric == 0)
     vAll([](i8 a, i8 b, int) { for (i8 r = a; r < b; r++) { float* x = gBase + (size_t) r * gDim; float n2 = fDot(x, x, gDim); if (n2 > 0) { float s = 1.0f / sqrtf(n2); for (int d = 0; d < gDim; d++) x[d] *= s; } } });
   if (gMetric == 2) {
-    gNorm2 = (float*) malloc((size_t) gN * 4);
+    free(gNorm2); gNorm2 = (float*) malloc((size_t) gN * 4);
     vAll([](i8 a, i8 b, int) { for (i8 r = a; r < b; r++) { const float* x = gBase + (size_t) r * gDim; gNorm2[r] = fDot(x, x, gDim); } });
   }
   if (gNlist > 0) {
@@ -484,11 +435,12 @@ int main(int argc, char** argv)
     std::vector<i8> at(gListStart.begin(), gListStart.end() - 1);
     gRowId.resize(gN);
     for (i8 r = 0; r < gN; r++) gRowId[at[list[r]]++] = (int32_t) r;
+    size_t bytes = (size_t) gN * gDim * 4;
     float* nb = (float*) mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (nb == MAP_FAILED) { perror("mmap"); return 1; }
+    if (nb == MAP_FAILED) { perror("mmap"); return false; }
     madvise(nb, bytes, MADV_HUGEPAGE);
     vPar(gN, [&](i8 a, i8 b, int) { for (i8 r = a; r < b; r++) memcpy(nb + (size_t) r * gDim, gBase + (size_t) gRowId[r] * gDim, (size_t) gDim * 4); });
-    munmap(gBase, bytes); gBase = nb;
+    munmap(gBase, gBaseBytes); gBase = nb; gBaseBytes = bytes;
     if (gNorm2) vPar(gN, [](i8 a, i8 b, int) { for (i8 r = a; r < b; r++) { const float* x = gBase + (size_t) r * gDim; gNorm2[r] = fDot(x, x, gDim); } });
     i8 big = 0; for (int L = 0; L < gNlist; L++) big = std::max(big, gListStart[L + 1] - gListStart[L]);
     printf("sevecd: %d groups (largest %lld rows) in %.1f s, %d read by default\n", gNlist, (long long) big, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), gNprobe);
@@ -500,9 +452,126 @@ int main(int argc, char** argv)
     gLo.assign(gDim, 3e38f); gStep.assign(gDim, 0);
     for (int d = 0; d < gDim; d++) { float h = -3e38f; for (int t = 0; t < gThreads; t++) { gLo[d] = std::min(gLo[d], lo[t][d]); h = std::max(h, hi[t][d]); } gStep[d] = std::max((h - gLo[d]) / 255.0f, 1e-20f); }
     size_t cb = (size_t) gN * gDimC;
+    if (gCode) munmap(gCode, gCodeBytes);
+    gCodeBytes = cb;
     gCode = (uint8_t*) mmap(nullptr, cb, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     madvise(gCode, cb, MADV_HUGEPAGE);
     vAll([](i8 a, i8 b, int) { for (i8 r = a; r < b; r++) { const float* x = gBase + (size_t) r * gDim; uint8_t* c = gCode + (size_t) r * gDimC; for (int d = 0; d < gDim; d++) { long v = lrintf((x[d] - gLo[d]) / gStep[d]); c[d] = (uint8_t) (v < 0 ? 0 : v > 255 ? 255 : v); } } });
+  }
+  gBuilt = true;
+  return true;
+}
+
+static bool bMapBase(i8 rows)
+{
+  gBaseBytes = (size_t) rows * gDim * 4;
+  gBase = (float*) mmap(nullptr, gBaseBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+  if (gBase == MAP_FAILED) { perror("mmap"); return false; }
+  madvise(gBase, gBaseBytes, MADV_HUGEPAGE);
+  return true;
+}
+
+// the rows are forgotten (the insert starts again)
+static bool bDrop(void)
+{
+  if (gBase) munmap(gBase, gBaseBytes);
+  if (gCode) { munmap(gCode, gCodeBytes); gCode = nullptr; }
+  gListStart.clear(); gRowId.clear(); gCent.clear();
+  gN = 0; gInserted = 0; gBuilt = false; gNlist = 0;
+  return bMapBase(gCapacity);
+}
+
+static void vConnection(int fd)
+{
+  int one = 1;
+  setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+  for (;;) {
+    uint32_t h[5];
+    i8 idGe;
+    if (! bReadAll(fd, h, sizeof(h)) || ! bReadAll(fd, &idGe, 8) || h[0] != 0x51564553u) break;
+    int nprobe = (int) (h[1] >> 16);     // (0: the server's --nprobe)
+    h[1] &= 0xffff;
+    if (h[1] == 2) {
+      i8 info[4] = {gN, gDim, gMetric, gSq8 ? 1 : 0};
+      if (! bWriteAll(fd, info, sizeof(info))) break;
+      continue;
+    }
+    if (h[1] == 3) {                    // insert: nq rows, their ids, their vectors (before the build)
+      i8 nr = h[3];
+      std::vector<i8> ids((size_t) nr);
+      std::vector<float> x((size_t) nr * gDim);
+      if ((int) h[4] != gDim || ! bReadAll(fd, ids.data(), ids.size() * 8) || ! bReadAll(fd, x.data(), x.size() * 4)) break;
+      uint32_t ok = 0;
+      if (! gBuilt && gCapacity > 0) {
+        i8 top = 0;
+        for (i8 i = 0; i < nr; i++)
+          if (ids[i] >= 0 && ids[i] < gCapacity) { memcpy(gBase + (size_t) ids[i] * gDim, x.data() + (size_t) i * gDim, (size_t) gDim * 4); top = std::max(top, ids[i] + 1); ok++; }
+        for (i8 cur = gInserted.load(); cur < top && ! gInserted.compare_exchange_weak(cur, top); ) { }
+      }
+      if (! bWriteAll(fd, &ok, 4)) break;
+      continue;
+    }
+    if (h[1] == 4 || h[1] == 5) {       // build (k: groups, nq: one byte a dimension, dim: rerank factor), drop
+      uint32_t ok;
+      {
+        std::lock_guard<std::mutex> l(gBuildMu);
+        if (h[1] == 5) ok = gCapacity > 0 && bDrop();
+        else if (gBuilt) ok = 1;
+        else { gN = gInserted.load(); gNlist = (int) h[2]; gSq8 = h[3] != 0; if (h[4]) gRerank = (int) h[4]; ok = gN > 0 && bBuild(); }
+      }
+      if (! bWriteAll(fd, &ok, 4)) break;
+      continue;
+    }
+    if (h[1] != 1 || (int) h[4] != gDim || ! gBuilt || h[2] == 0 || h[2] > 10000 || h[3] == 0 || h[3] > 65536) break;
+    Request r;
+    r.k = (int) h[2]; r.nq = (int) h[3]; r.idGe = idGe; r.nprobe = nprobe;
+    r.q.resize((size_t) r.nq * gDim);
+    if (! bReadAll(fd, r.q.data(), r.q.size() * 4)) break;
+    {
+      std::lock_guard<std::mutex> l(gQMu);
+      gQueue.push_back(&r);
+    }
+    gQCv.notify_one();
+    // (the reply is looked for before the thread sleeps: a wake-up through the kernel costs more
+    // than a short pass does)
+    for (int spin = 0; ! r.done.load(std::memory_order_acquire); spin++) {
+      if (spin < 20000) _mm_pause();
+      else std::this_thread::sleep_for(std::chrono::microseconds(50));
+    }
+    uint32_t o[2] = {(uint32_t) r.nq, (uint32_t) r.k};
+    if (! bWriteAll(fd, o, 8) || ! bWriteAll(fd, r.ids.data(), r.ids.size() * 8) || ! bWriteAll(fd, r.dist.data(), r.dist.size() * 4)) break;
+  }
+  close(fd);
+}
+
+int main(int argc, char** argv)
+{
+  std::string data, metric = "cos";
+  for (int i = 1; i + 1 < argc; i += 2) {
+    std::string a = argv[i], b = argv[i + 1];
+    if (a == "--data") data = b; else if (a == "--dim") gDim = atoi(b.c_str()); else if (a == "--n") gN = atoll(b.c_str());
+    else if (a == "--metric") metric = b; else if (a == "--port") gPort = atoi(b.c_str()); else if (a == "--threads") gThreads = atoi(b.c_str());
+    else if (a == "--capacity") gCapacity = atoll(b.c_str()); else if (a == "--ivf") gNlist = atoi(b.c_str()); else if (a == "--nprobe") gNprobe = atoi(b.c_str()); else if (a == "--kmeans-iter") gKmIter = atoi(b.c_str());
+    else if (a == "--sq8") gSq8 = atoi(b.c_str()) != 0; else if (a == "--rerank") gRerank = atoi(b.c_str()); else if (a == "--max-batch") gMaxBatch = atoi(b.c_str());
+    else { fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
+  }
+  gMetric = metric == "cos" ? 0 : metric == "ip" ? 1 : 2;
+  if (gThreads <= 0) gThreads = (int) std::thread::hardware_concurrency();
+  if (data.empty()) {
+    if (gDim <= 0 || gCapacity <= 0) { fprintf(stderr, "sevecd: --data <file of float32> --dim <d>, or --dim <d> --capacity <rows> and the rows are inserted\n"); return 2; }
+    if (! bMapBase(gCapacity)) return 1;
+  }
+  else {
+    struct stat st;
+    int fd = open(data.c_str(), O_RDONLY);
+    if (fd < 0 || fstat(fd, &st) != 0 || gDim <= 0) { fprintf(stderr, "sevecd: --data <file of float32> --dim <d>\n"); return 2; }
+    i8 nFile = st.st_size / ((i8) gDim * 4);
+    if (gN <= 0 || gN > nFile) gN = nFile;
+    if (! bMapBase(gN)) return 1;
+    size_t bytes = gBaseBytes;
+    for (size_t o = 0; o < bytes; ) { ssize_t r = pread(fd, (char*) gBase + o, std::min<size_t>(bytes - o, 1 << 30), (off_t) o); if (r <= 0) { perror("read"); return 1; } o += (size_t) r; }
+    close(fd);
+    if (! bBuild()) return 1;
   }
   for (int t = 0; t < gThreads - 1; t++) std::thread(vWorker, t).detach();
   std::thread(vDispatcher).detach();

@@ -1,4 +1,4 @@
-"""Client of sevecd: search(queries, k, id_ge) -> (ids, distances)."""
+"""Client of sevecd: search(queries, k, id_ge, nprobe) -> (ids, distances); insert, build, drop."""
 import socket
 import struct
 
@@ -35,6 +35,20 @@ class Client:
         ids = np.frombuffer(self._read(nq2 * k2 * 8), dtype='<i8').reshape(nq2, k2)
         dist = np.frombuffer(self._read(nq2 * k2 * 4), dtype='<f4').reshape(nq2, k2)
         return ids, dist
+
+    def insert(self, ids, x):
+        x = np.ascontiguousarray(x, dtype='<f4')
+        ids = np.ascontiguousarray(ids, dtype='<i8')
+        self.s.sendall(struct.pack('<5Iq', 0x51564553, 3, 0, len(ids), x.shape[1], -1) + ids.tobytes() + x.tobytes())
+        return struct.unpack('<I', self._read(4))[0]
+
+    def build(self, nlist=0, sq8=False, rerank=4):
+        self.s.sendall(struct.pack('<5Iq', 0x51564553, 4, nlist, 1 if sq8 else 0, rerank, -1))
+        return struct.unpack('<I', self._read(4))[0] == 1
+
+    def drop(self):
+        self.s.sendall(struct.pack('<5Iq', 0x51564553, 5, 0, 0, 0, -1))
+        return struct.unpack('<I', self._read(4))[0] == 1
 
     def close(self):
         self.s.close()
