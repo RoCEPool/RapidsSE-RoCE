@@ -339,7 +339,7 @@ static void vSearchLevel(const Score& score, std::vector<Cand>& entries, int ef,
     for (uint32_t i = 0; i < n; i++)
       if (! vis.bSeen(nb[i])) {
         nb[m++] = nb[i];
-        const char* a = gSq8 && ! bLock ? (const char*) (gCode + (size_t) nb[i] * gDimC) : (const char*) (gBase + (size_t) nb[i] * gDim);
+        const char* a = gSq8 ? (const char*) (gCode + (size_t) nb[i] * gDimC) : (const char*) (gBase + (size_t) nb[i] * gDim);
         _mm_prefetch(a, _MM_HINT_T0); _mm_prefetch(a + 64, _MM_HINT_T0); _mm_prefetch(a + 128, _MM_HINT_T0);
       }
     for (uint32_t i = 0; i < m; i++) {
@@ -375,13 +375,26 @@ static void vSelect(const std::vector<Cand>& c, int m, std::vector<Cand>& sel)
 
 static void vHnswInsert(uint32_t r, int level, Visited& vis)
 {
+  // the walk scores rows by their bytes (a quarter of the memory read), the floats choose the links
   const float* x = gBase + (size_t) r * gDim;
-  auto score = [&](uint32_t o) { return fSimRows(r, o); };
+  std::vector<int8_t> q8;
+  float bias = 0, scale = 0;
+  if (gSq8) {
+    q8.assign(gDimC, 0);
+    float m = 1e-30f;
+    for (int d = 0; d < gDim; d++) m = std::max(m, fabsf(x[d] * gStep[d]));
+    for (int d = 0; d < gDim; d++) { q8[d] = (int8_t) lrintf(x[d] * gStep[d] * 63.0f / m); bias += x[d] * gLo[d]; }
+    scale = m / 63.0f;
+  }
+  auto score = [&](uint32_t o) -> float {
+    if (! gSq8) return fSimRows(r, o);
+    float f = (float) iDotU8S8(gCode + (size_t) o * gDimC, q8.data(), gDimC);
+    return gMetric == 2 ? 2 * (bias + scale * f) - gNorm2[o] : f;
+  };
   std::unique_lock<std::mutex> top(gTopMu, std::defer_lock);
   if (level > gMaxLevel.load()) top.lock();
   int maxL = gMaxLevel.load();
   if (maxL < 0) { gEntry = r; gMaxLevel = level; return; }
-  (void) x;
   uint32_t ep = gEntry.load();
   float fe = score(ep);
   for (int lc = maxL; lc > level; lc--) {
@@ -397,7 +410,12 @@ static void vHnswInsert(uint32_t r, int level, Visited& vis)
   for (int lc = std::min(level, maxL); lc >= 0; lc--) {
     vis.vNext();
     vis.bSeen(r);
+    if (gSq8) for (Cand& e : entries) e.first = score(e.second);
     vSearchLevel(score, entries, gEfC, lc, vis, true, 0, found);
+    if (gSq8) {
+      for (Cand& e : found) e.first = fSimRows(r, e.second);
+      std::sort(found.begin(), found.end(), std::greater<Cand>());
+    }
     vSelect(found, gHnswM, sel);
     uint32_t* mine = pLinks(r, lc);
     vNodeLock(r);
