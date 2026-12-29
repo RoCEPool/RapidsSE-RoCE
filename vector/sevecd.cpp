@@ -54,6 +54,13 @@ static uint8_t* gCode = nullptr;        // gN * gDimC (one byte a dimension, pad
 static int gDimC = 0;
 static std::vector<float> gLo, gStep;   // of the bytes
 static float* gNorm2 = nullptr;         // l2: |x|^2
+// --bq: one bit a dimension (the value against the mean of the dimension) is scanned first; the best
+// gBqOver * k rows by the number of equal bits go on to the bytes, the best of those to the floats
+static bool gBq = false;
+static int gBqOver = 20, gW = 0;        // 64-bit words a row
+static uint64_t* gBits = nullptr;
+static size_t gBitsBytes = 0;
+static std::vector<float> gMean;
 // --ivf: the rows are grouped by their nearest centre (in a group: by id), a query reads the groups of
 // its nearest centres only
 static int gNlist = 0, gNprobe = 16, gKmIter = 10;
@@ -144,6 +151,8 @@ struct Pass {
   const float* q = nullptr;             // nq * gDim (cos: unit length)
   std::vector<int8_t> q8;               // nq * gDimC
   std::vector<float> qn2;               // l2: |q|^2
+  std::vector<uint64_t> qb;             // nq * gW
+  int kBits = 0;
   std::vector<float> q8bias, q8scale;   // q.x = bias + scale * (sum of the byte products)
   std::atomic<i8> next{0};
   std::vector<std::vector<Top>> top;    // [thread][query]
@@ -167,7 +176,20 @@ static const i8 TILE = 256;
 // rows [a, b) against the queries qi[0..nqi)
 static inline void vScanRows(Pass* p, std::vector<Top>& top, i8 a, i8 b, const int* qi, int nqi)
 {
-  if (gSq8) {
+  if (gBq) {
+    for (int x = 0; x < nqi; x++) {
+      int j = qi[x];
+      const uint64_t* qb = p->qb.data() + (size_t) j * gW;
+      Top& T = top[j];
+      for (i8 r = a; r < b; r++) {
+        const uint64_t* rb = gBits + (size_t) r * gW;
+        int h = 0;
+        for (int w = 0; w < gW; w++) h += __builtin_popcountll(rb[w] ^ qb[w]);
+        T.vPut((float) -h, r);
+      }
+    }
+  }
+  else if (gSq8) {
     for (int x = 0; x < nqi; x++) {
       int j = qi[x];
       const int8_t* q8 = p->q8.data() + (size_t) j * gDimC;
@@ -296,8 +318,16 @@ static void vRunBatch(std::vector<Request*>& v)
       p.q8bias.push_back(bias); p.q8scale.push_back(m / 63.0f);
     }
   }
+  if (gBq) {
+    p.kBits = p.k * gBqOver;
+    p.qb.assign((size_t) p.nq * gW, 0);
+    for (int j = 0; j < p.nq; j++) {
+      const float* x = q.data() + (size_t) j * gDim;
+      for (int d = 0; d < gDim; d++) if (x[d] > gMean[d]) p.qb[(size_t) j * gW + d / 64] |= 1ull << (d % 64);
+    }
+  }
   p.top.resize(gThreads);
-  for (auto& t : p.top) { t.resize(p.nq); for (Top& T : t) T.vInit(p.kScan); }
+  for (auto& t : p.top) { t.resize(p.nq); for (Top& T : t) T.vInit(gBq ? p.kBits : p.kScan); }
   p.allQ.resize(p.nq);
   for (int j = 0; j < p.nq; j++) p.allQ[j] = j;
   if (gNlist) {
@@ -341,6 +371,14 @@ static void vRunBatch(std::vector<Request*>& v)
       for (int x = 0; x < T.n; x++) c.push_back({T.s[x], T.id[x]});
     }
     auto better = [](const std::pair<float, i8>& a, const std::pair<float, i8>& b) { return a.first > b.first || (a.first == b.first && (gNlist ? gRowId[a.second] < gRowId[b.second] : a.second < b.second)); };
+    if (gBq) {                          // the best by bits, scored by the bytes
+      if (c.size() > (size_t) p.kBits) { std::nth_element(c.begin(), c.begin() + p.kBits, c.end(), better); c.resize(p.kBits); }
+      const int8_t* q8 = p.q8.data() + (size_t) j * gDimC;
+      for (auto& e : c) {
+        float f = (float) iDotU8S8(gCode + (size_t) e.second * gDimC, q8, gDimC);
+        e.first = gMetric == 2 ? 2 * (p.q8bias[j] + p.q8scale[j] * f) - gNorm2[e.second] : f;
+      }
+    }
     if (gSq8) {
       if (c.size() > (size_t) p.kScan) { std::nth_element(c.begin(), c.begin() + p.kScan, c.end(), better); c.resize(p.kScan); }
       for (auto& e : c) e.first = fScore(q.data() + (size_t) j * gDim, p.qn2[j], e.second);
@@ -477,6 +515,18 @@ static bool bBuild(void)
     madvise(gCode, cb, MADV_HUGEPAGE);
     vAll([](i8 a, i8 b, int) { for (i8 r = a; r < b; r++) { const float* x = gBase + (size_t) r * gDim; uint8_t* c = gCode + (size_t) r * gDimC; for (int d = 0; d < gDim; d++) { long v = lrintf((x[d] - gLo[d]) / gStep[d]); c[d] = (uint8_t) (v < 0 ? 0 : v > 255 ? 255 : v); } } });
   }
+  if (gBq) {
+    gW = (gDim + 63) / 64;
+    std::vector<std::vector<double>> sum(gThreads, std::vector<double>(gDim, 0));
+    vAll([&](i8 a, i8 b, int t) { for (i8 r = a; r < b; r++) { const float* x = gBase + (size_t) r * gDim; for (int d = 0; d < gDim; d++) sum[t][d] += x[d]; } });
+    gMean.assign(gDim, 0);
+    for (int d = 0; d < gDim; d++) { double m = 0; for (int t = 0; t < gThreads; t++) m += sum[t][d]; gMean[d] = (float) (m / (double) gN); }
+    if (gBits) munmap(gBits, gBitsBytes);
+    gBitsBytes = (size_t) gN * gW * 8;
+    gBits = (uint64_t*) mmap(nullptr, gBitsBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    madvise(gBits, gBitsBytes, MADV_HUGEPAGE);
+    vAll([](i8 a, i8 b, int) { for (i8 r = a; r < b; r++) { const float* x = gBase + (size_t) r * gDim; uint64_t* o = gBits + (size_t) r * gW; for (int d = 0; d < gDim; d++) if (x[d] > gMean[d]) o[d / 64] |= 1ull << (d % 64); } });
+  }
   gBuilt = true;
   return true;
 }
@@ -495,6 +545,7 @@ static bool bDrop(void)
 {
   if (gBase) munmap(gBase, gBaseBytes);
   if (gCode) { munmap(gCode, gCodeBytes); gCode = nullptr; }
+  if (gBits) { munmap(gBits, gBitsBytes); gBits = nullptr; }
   gListStart.clear(); gRowId.clear(); gCent.clear();
   gN = 0; gInserted = 0; gBuilt = false; gNlist = 0;
   return bMapBase(gCapacity);
@@ -536,7 +587,7 @@ static void vConnection(int fd)
         std::lock_guard<std::mutex> l(gBuildMu);
         if (h[1] == 5) ok = gCapacity > 0 && bDrop();
         else if (gBuilt) ok = 1;
-        else { gN = gInserted.load(); gNlist = (int) h[2]; gSq8 = h[3] != 0; if (h[4]) gRerank = (int) h[4]; ok = gN > 0 && bBuild(); }
+        else { gN = gInserted.load(); gNlist = (int) h[2]; gSq8 = (h[3] & 3) != 0; gBq = (h[3] & 2) != 0; if (h[4] & 0xffff) gRerank = (int) (h[4] & 0xffff); if (h[4] >> 16) gBqOver = (int) (h[4] >> 16); ok = gN > 0 && bBuild(); }
       }
       if (! bWriteAll(fd, &ok, 4)) break;
       continue;
@@ -568,10 +619,12 @@ int main(int argc, char** argv)
     std::string a = argv[i], b = argv[i + 1];
     if (a == "--data") data = b; else if (a == "--dim") gDim = atoi(b.c_str()); else if (a == "--n") gN = atoll(b.c_str());
     else if (a == "--metric") metric = b; else if (a == "--port") gPort = atoi(b.c_str()); else if (a == "--threads") gThreads = atoi(b.c_str());
+    else if (a == "--bq") gBq = atoi(b.c_str()) != 0; else if (a == "--bq-over") gBqOver = atoi(b.c_str());
     else if (a == "--capacity") gCapacity = atoll(b.c_str()); else if (a == "--ivf") gNlist = atoi(b.c_str()); else if (a == "--nprobe") gNprobe = atoi(b.c_str()); else if (a == "--kmeans-iter") gKmIter = atoi(b.c_str());
     else if (a == "--sq8") gSq8 = atoi(b.c_str()) != 0; else if (a == "--rerank") gRerank = atoi(b.c_str()); else if (a == "--max-batch") gMaxBatch = atoi(b.c_str());
     else { fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
   }
+  if (gBq) gSq8 = true;
   gMetric = metric == "cos" ? 0 : metric == "ip" ? 1 : 2;
   if (gThreads <= 0) gThreads = (int) std::thread::hardware_concurrency();
   if (data.empty()) {

@@ -42,8 +42,8 @@ class Client:
         self.s.sendall(struct.pack('<5Iq', 0x51564553, 3, 0, len(ids), x.shape[1], -1) + ids.tobytes() + x.tobytes())
         return struct.unpack('<I', self._read(4))[0]
 
-    def build(self, nlist=0, sq8=False, rerank=4):
-        self.s.sendall(struct.pack('<5Iq', 0x51564553, 4, nlist, 1 if sq8 else 0, rerank, -1))
+    def build(self, nlist=0, sq8=False, rerank=4, bq=False, bq_over=20):
+        self.s.sendall(struct.pack('<5Iq', 0x51564553, 4, nlist, (1 if sq8 else 0) | (2 if bq else 0), rerank | (bq_over << 16), -1))
         return struct.unpack('<I', self._read(4))[0] == 1
 
     def drop(self):
