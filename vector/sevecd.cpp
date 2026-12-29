@@ -427,10 +427,48 @@ static void vHnswInsert(uint32_t r, int level, Visited& vis)
   if (level > maxL) { gEntry = r; gMaxLevel = level; }
 }
 
+// --graph-file: the graph is kept in a file and read back when it fits the rows (a build takes minutes)
+static std::string gGraphFile;
+static bool bGraphLoad(void)
+{
+  FILE* f = gGraphFile.empty() ? nullptr : fopen(gGraphFile.c_str(), "rb");
+  if (! f) return false;
+  i8 h[6];
+  bool ok = fread(h, 8, 6, f) == 6 && h[0] == 0x4853564553ll && h[1] == gN && h[2] == gHnswM && h[5] == gDim;
+  if (ok) {
+    gL0Bytes = (size_t) gN * (1 + 2 * gHnswM) * 4;
+    gL0 = (uint32_t*) mmap(nullptr, gL0Bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    ok = gL0 != MAP_FAILED && fread(gL0, 1, gL0Bytes, f) == gL0Bytes;
+    gUp.assign((size_t) gN, {});
+    uint32_t e[2];
+    while (ok && fread(e, 4, 2, f) == 2) {
+      if (e[0] >= (uint32_t) gN) { ok = false; break; }
+      gUp[e[0]].resize(e[1]);
+      ok = fread(gUp[e[0]].data(), 4, e[1], f) == e[1];
+    }
+    if (ok) { gMaxLevel = (int) h[3]; gEntry = (uint32_t) h[4]; printf("sevecd: graph read from %s\n", gGraphFile.c_str()); }
+  }
+  fclose(f);
+  return ok;
+}
+static void vGraphSave(void)
+{
+  FILE* f = gGraphFile.empty() ? nullptr : fopen((gGraphFile + ".tmp").c_str(), "wb");
+  if (! f) return;
+  i8 h[6] = {0x4853564553ll, gN, gHnswM, gMaxLevel.load(), gEntry.load(), gDim};
+  bool ok = fwrite(h, 8, 6, f) == 6 && fwrite(gL0, 1, gL0Bytes, f) == gL0Bytes;
+  for (i8 r = 0; ok && r < gN; r++)
+    if (! gUp[r].empty()) { uint32_t e[2] = {(uint32_t) r, (uint32_t) gUp[r].size()}; ok = fwrite(e, 4, 2, f) == 2 && fwrite(gUp[r].data(), 4, e[1], f) == e[1]; }
+  ok = fclose(f) == 0 && ok;
+  if (ok) rename((gGraphFile + ".tmp").c_str(), gGraphFile.c_str());
+}
+
 static bool bHnswBuild(void)
 {
   auto t0 = std::chrono::steady_clock::now();
   if (gHnswM > 200) gHnswM = 200;
+  if (gL0) { munmap(gL0, gL0Bytes); gL0 = nullptr; }
+  if (bGraphLoad()) return true;
   if (gL0) munmap(gL0, gL0Bytes);
   gL0Bytes = (size_t) gN * (1 + 2 * gHnswM) * 4;
   gL0 = (uint32_t*) mmap(nullptr, gL0Bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -458,6 +496,7 @@ static bool bHnswBuild(void)
   });
   for (auto& t : th) t.join();
   gNodeLock.reset();
+  vGraphSave();
   printf("sevecd: graph of %d links a row built in %.1f s (%d levels)\n", gHnswM, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), gMaxLevel.load() + 1);
   return true;
 }
@@ -871,7 +910,7 @@ int main(int argc, char** argv)
     std::string a = argv[i], b = argv[i + 1];
     if (a == "--data") data = b; else if (a == "--dim") gDim = atoi(b.c_str()); else if (a == "--n") gN = atoll(b.c_str());
     else if (a == "--metric") metric = b; else if (a == "--port") gPort = atoi(b.c_str()); else if (a == "--threads") gThreads = atoi(b.c_str());
-    else if (a == "--hnsw") gHnswM = atoi(b.c_str()); else if (a == "--efc") gEfC = atoi(b.c_str()); else if (a == "--ef") gEf = atoi(b.c_str());
+    else if (a == "--graph-file") gGraphFile = b; else if (a == "--hnsw") gHnswM = atoi(b.c_str()); else if (a == "--efc") gEfC = atoi(b.c_str()); else if (a == "--ef") gEf = atoi(b.c_str());
     else if (a == "--bq") gBq = atoi(b.c_str()) != 0; else if (a == "--bq-over") gBqOver = atoi(b.c_str());
     else if (a == "--capacity") gCapacity = atoll(b.c_str()); else if (a == "--ivf") gNlist = atoi(b.c_str()); else if (a == "--nprobe") gNprobe = atoi(b.c_str()); else if (a == "--kmeans-iter") gKmIter = atoi(b.c_str());
     else if (a == "--sq8") gSq8 = atoi(b.c_str()) != 0; else if (a == "--rerank") gRerank = atoi(b.c_str()); else if (a == "--max-batch") gMaxBatch = atoi(b.c_str());
