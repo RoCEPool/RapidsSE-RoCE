@@ -57,6 +57,7 @@ namespace PRIMITIVES
     void vSignalAndUnlock(Object* pLockedBy);
     void vUnlock(Object* pLockedBy);
     void vWait(Object* pLockedBy);
+    void vWaitSpin(Object* pLockedBy, i8 nSpinUsec);
     void vWaitForSignalLoop(Object* pLockedBy);
 
     void vOutline(s4K& sOutline);

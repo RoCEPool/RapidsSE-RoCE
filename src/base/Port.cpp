@@ -2,6 +2,7 @@
 /* Port.cpp - tcp/ip sockets                                                  */
 /*============================================================================*/
 
+#include "LatTrace.h"
 #include "BASE.h"
 
 #include "Port.hpp"
@@ -856,6 +857,7 @@ bool Port::bBytesRecv(void* aBytes, i8 nBytes, SysCall& roSysCall)
 #endif
     
     i8 nRecvBytes = recv(m_iSocketFd,pSoFar,nMore,0);
+    vLatTrace("recv", (long) m_iSocketFd, (long) nRecvBytes);
 
     // A client sends a command as a small header and then its body, and holds
     // the body back until the header is acknowledged; the acknowledgement was
@@ -925,6 +927,7 @@ bool Port::bBytesSend(void* aBytes, i8 nBytes, SysCall& roSysCall)
   // 2026-12-21, when stacks were taken with gdb: "sendto() less bytes sent").
   i8 nSentBytes = 0;
   while (nSentBytes < nBytes) {
+    vLatTrace("send", (long) m_iSocketFd, (long) nBytes);
     i8 n = sendto(m_iSocketFd
                   ,(char*) aBytes + nSentBytes
                   ,nBytes - nSentBytes

@@ -2,6 +2,7 @@
 /* Mutex.cpp -- Mutex (posix pthread mutex and condition variable)            */
 /*============================================================================*/
 
+#include "LatTrace.h"
 #include "BASE.h"
 
 #include "MY.hpp"
@@ -304,6 +305,7 @@ eMS Mutex::eMutex(void)
 /*----------------------------------------------------------------------------*/
 void Mutex::vPause(Object* pLockedBy, i8 iMicroSeconds)
 {
+  vLatTrace("pause", (long) iMicroSeconds, 0);
   _precondition_(_ADDRESS_,_MAGIC_,CN_MUTEX,_FOOTER_);
   
   //!
@@ -488,8 +490,66 @@ void Mutex::vUnlock(Object* pLockedBy)
 /*----------------------------------------------------------------------------*/
 /* calling thread waits indefinitely to be signalled          (blocking call) */
 /*----------------------------------------------------------------------------*/
+/* as vWait, but the thread looks for the signal for a short time before it   */
+/* sleeps                                                                     */
+/*----------------------------------------------------------------------------*/
+// A thread that sleeps here is woken through the kernel, and under a
+// hypervisor that takes 0.1 to 0.2 ms. A short statement hands a task to an
+// idle thread some hundreds of times (260 for "select count(*)" of a small
+// table on 12 threads): 30 ms of waking for 7 ms of work. A thread that has
+// just become idle is likely to get its next task soon, so it looks for the
+// signal for nSpinUsec first; when none came it sleeps as before.
+void Mutex::vWaitSpin(Object* pLockedBy, i8 nSpinUsec)
+{
+  _precondition_(_ADDRESS_,_MAGIC_,CN_MUTEX,_FOOTER_);
+  ASSERT(pLockedBy == m_pLockedBy);
+  ASSERT(! m_pWaitedBy);
+  UNUSED(pLockedBy);
+
+  if (nSpinUsec <= 0) {
+    vWait(pLockedBy);
+    return;
+  }
+  ++ m_ixWaitIndef;
+  m_pWaitedBy = m_pLockedBy;
+  m_pLockedBy = nullptr;
+  m_bSignalled = false;
+
+  // (the mutex is free while the thread looks: the signaller takes it, as it
+  // does when the thread sleeps in pthread_cond_wait)
+  pthread_mutex_unlock(&m_xMutex);
+  struct timespec xNow;
+  clock_gettime(CLOCK_MONOTONIC, &xNow);
+  i8 iUntil = (i8) xNow.tv_sec * 1000000 + xNow.tv_nsec / 1000 + nSpinUsec;
+  while (! __atomic_load_n(&m_bSignalled, __ATOMIC_ACQUIRE)) {
+    for (int i = 0; i < 64; i++)
+      __builtin_ia32_pause();
+    clock_gettime(CLOCK_MONOTONIC, &xNow);
+    if ((i8) xNow.tv_sec * 1000000 + xNow.tv_nsec / 1000 >= iUntil)
+      break;
+  }
+  pthread_mutex_lock(&m_xMutex);
+  // (the signal is given under the mutex: none is lost between this test and
+  // the sleep)
+  i8 iRetVal = 0;
+  if (! m_bSignalled) {
+    vLatTrace("sleep", 0, 0);
+    iRetVal = pthread_cond_wait(&m_xCond,&m_xMutex);                 // BLOCKING
+  }
+  if (0 == iRetVal) {
+    m_pLockedBy = m_pWaitedBy;
+    m_pWaitedBy = nullptr;
+    m_eMutex = MS_LOCKED;
+    ++ m_ixSignaled;
+    return;
+  }
+  ++ gixMutex_err;
+}
+
+/*----------------------------------------------------------------------------*/
 void Mutex::vWait(Object* pLockedBy)
 {
+  vLatTrace("wait", 0, 0);
   _precondition_(_ADDRESS_,_MAGIC_,CN_MUTEX,_FOOTER_);
   
   //!

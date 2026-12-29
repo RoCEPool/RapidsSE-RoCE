@@ -3,6 +3,7 @@
 /*============================================================================*/
 
 
+#include "LatTrace.h"
 #include "BASE.h"
 
 
@@ -4399,6 +4400,7 @@ void AM::vWriteTrace_vargs(Stz* aFormat, va_list xArgs)
 /*----------------------------------------------------------------------------*/
 void AM::vNapMsec(i8 nMilliSeconds, eCN eCallingClass)
 {
+  vLatTrace("napMs", (long) nMilliSeconds, (long) eCallingClass);
   UNUSED(eCallingClass);
 
   struct timespec xReq;
@@ -4432,6 +4434,7 @@ void AM::vNapMsec(i8 nMilliSeconds, eCN eCallingClass)
 /*----------------------------------------------------------------------------*/
 void AM::vNapUsec(i8 nMicroSeconds, eCN eCallingClass)
 {
+  vLatTrace("napUs", (long) nMicroSeconds, (long) eCallingClass);
   UNUSED(eCallingClass);
 
   struct timespec xReq;

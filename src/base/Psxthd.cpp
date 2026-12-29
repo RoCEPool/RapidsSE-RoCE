@@ -2,6 +2,7 @@
 /* PsxThd.cpp - a posix thread                                                */
 /*============================================================================*/
 
+#include "LatTrace.h"
 #include "BASE.h"
 
 #include "PsxThd.hpp"
@@ -653,6 +654,7 @@ void PsxThd::vSleepInfinite(void)
 /*----------------------------------------------------------------------------*/
 void PsxThd::vSleepMsec(i8 nMilliSeconds, eCN eCallingClass)
 {
+  vLatTrace("sleepMs", (long) nMilliSeconds, (long) eCallingClass);
   UNUSED(eCallingClass);
   
   struct timespec xReq;
@@ -686,6 +688,7 @@ void PsxThd::vSleepMsec(i8 nMilliSeconds, eCN eCallingClass)
 /*----------------------------------------------------------------------------*/
 void PsxThd::vSleepNsec(i8 nNanoSeconds, eCN eCallingClass)
 {
+  vLatTrace("sleepNs", (long) nNanoSeconds, (long) eCallingClass);
   UNUSED(eCallingClass);
   
   struct timespec xReq;
@@ -736,6 +739,7 @@ void PsxThd::vSleepSsec(i8 nSeconds, eCN eCallingClass)
 /*----------------------------------------------------------------------------*/
 void PsxThd::vSleepUsec(i8 nMicroSeconds, eCN eCallingClass)
 {
+  vLatTrace("sleepUs", (long) nMicroSeconds, (long) eCallingClass);
   UNUSED(eCallingClass);
   
   struct timespec xReq;

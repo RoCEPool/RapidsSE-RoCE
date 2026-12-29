@@ -1005,6 +1005,20 @@ bool Scheduler::bThread_AssignIdle(Task* pKnownTask)
   return true;
 }
 
+// how long a thread that became idle looks for its next task before it sleeps
+// (Mutex::vWaitSpin); SE_IDLE_SPIN_US, 0: it sleeps at once, as before
+static i8 nIdleSpinUsec(void)
+{
+  static i8 n = -1;
+  if (n < 0) {
+    const char* sz = getenv("SE_IDLE_SPIN_US");
+    n = sz && *sz ? atoll(sz) : 200;
+    if (n < 0) n = 0;
+    if (n > 20000) n = 20000;
+  }
+  return n;
+}
+
 /*----------------------------------------------------------------------------*/
 /* append unassigned general thread onto idle queue, wait for task assignment */
 /*----------------------------------------------------------------------------*/
@@ -1055,7 +1069,7 @@ void Scheduler::vThread_WaitAssignment(Thread* pThread)
     pSchedule->vDropThreadIdleQueue();
 
     ASSERT(pThread->pMutex()->bIsLockedByCaller(pThread));
-    pThread->pMutex()->vWait(pThread);
+    pThread->pMutex()->vWaitSpin(pThread, nIdleSpinUsec());
     ASSERT(pThread->pMutex()->bIsLockedByCaller(pThread));
 
     if (pThread->pTask())
