@@ -11,6 +11,7 @@
 
 //#include <pcap/pcap.h>
 #include <arpa/inet.h>
+#include <netinet/tcp.h>
 //#include <netinet/in.h>
 
 Stz* C_LOOPBACK_IP  = "127.0.0.1"_Stz;
@@ -211,6 +212,13 @@ bool Port::bAcceptClient(int& iSocketId, SysCall& roSysCall)
   if (C_UNKNOWN == iSocketId) {
     roSysCall.vError(errno);
     return false;
+  }
+  // A reply goes out in several small writes. Without this the second waits
+  // for the acknowledgement of the first, which the client delays: 40 ms on
+  // every statement (a statement answered in 7 ms took 44 ms at the client).
+  {
+    int iOne = 1;
+    (void) setsockopt(iSocketId, IPPROTO_TCP, TCP_NODELAY, (const char*) &iOne, sizeof(iOne));
   }
 
   s256 sServerAddr;
@@ -848,6 +856,15 @@ bool Port::bBytesRecv(void* aBytes, i8 nBytes, SysCall& roSysCall)
 #endif
     
     i8 nRecvBytes = recv(m_iSocketFd,pSoFar,nMore,0);
+
+    // A client sends a command as a small header and then its body, and holds
+    // the body back until the header is acknowledged; the acknowledgement was
+    // delayed by 40 ms. It is sent at once (the setting lasts for one receive
+    // only). Not for large receives: those are streams of rows between nodes.
+    if (nRecvBytes > 0 && nBytes <= 16384) {
+      int iOne = 1;
+      (void) setsockopt(m_iSocketFd, IPPROTO_TCP, TCP_QUICKACK, (const char*) &iOne, sizeof(iOne));
+    }
 
     // (interrupted by a signal before anything came: the call is made again)
     if (C_UNKNOWN == nRecvBytes && EINTR == errno)

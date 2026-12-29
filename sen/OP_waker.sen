@@ -23,7 +23,9 @@
 
     waker::activity
 
-    10 thread::sleepMsec
+    // (every 10 ms before: a task that slept, as the ones that wait for a job to start do,
+    // went on only at the next 10 ms; a short statement took 30 ms longer at the client)
+    250 thread::sleepUsec
 
   again
 

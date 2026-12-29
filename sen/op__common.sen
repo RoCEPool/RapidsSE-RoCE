@@ -515,7 +515,7 @@
     //[job].jobList@ "Job list %v" .printf
 
     thread.dedicated@ if
-      10 thread::sleepMsec
+      100 thread::sleepUsec
     else
       [task].yield
     then
@@ -534,7 +534,7 @@
       //[job].phase@ "Job phase %v" .printf
 
       thread.dedicated@ if
-        10 thread::sleepMsec
+        100 thread::sleepUsec
       else
         [task].yield
       then
@@ -550,7 +550,7 @@
       //pPipelineTask task.isWaiting? "task waiting %v" .printf
 
       thread.dedicated@ if
-        10 thread::sleepMsec
+        100 thread::sleepUsec
       else
         [task].yield
       then

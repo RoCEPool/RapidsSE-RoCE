@@ -56,10 +56,22 @@ void Step::vPipeinBide(void)
   bool bPageIn = false;
   if (m_pThread->eDedicated()) {
         
+    // A thread of its own waits for its next message. It looked every 10 ms,
+    // and a command of a client passes several such threads: a statement
+    // answered in 7 ms took 35 to 45 ms. It looks often for the first
+    // milliseconds after a message, then less and less often.
+    i8 nNaps = 0;
     while ( ! (pOperand = pOp->pPopOoOLeft(this, &bPageIn)) ) {
       vDropTaskLock((Stz*)__func__);
-      m_pThread->pPsxThd()->vSleepMsec(10,CN_TASK);
-
+      if (nNaps < 200)              // 10 ms
+        m_pThread->pPsxThd()->vSleepNsec(50 * 1000, CN_TASK);
+      else if (nNaps < 400)         // 50 ms more
+        m_pThread->pPsxThd()->vSleepNsec(250 * 1000, CN_TASK);
+      else if (nNaps < 900)         // half a second more
+        m_pThread->pPsxThd()->vSleepMsec(1, CN_TASK);
+      else
+        m_pThread->pPsxThd()->vSleepMsec(10, CN_TASK);
+      nNaps++;
     }
 
     m_pLogicUnit->vSetPipein(pOperand);

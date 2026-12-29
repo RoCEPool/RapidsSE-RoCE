@@ -260,8 +260,23 @@ void SePrompt::vPromptLoop(void)
       vMutexWaitAndUnlock(this);
 
       if (!m_pInpTagSet->bHasName(C_TAG_NOWAIT)) {
-        while (!m_pCurrentDeputy->bAvailable())
-          AM::vNapMsec(10, CN_SEPROMPT);
+        // The end of the job is looked for often at first: a short statement
+        // (a lookup, a search for the nearest vectors) is answered in a few
+        // milliseconds, and a nap of 10 ms after every command of a client
+        // (a JDBC query is three or four) made it 35 to 45 ms. A long job
+        // goes back to 10 ms naps.
+        i8 nNaps = 0;
+        while (!m_pCurrentDeputy->bAvailable()) {
+          if (nNaps < 100)            // the first 5 ms
+            AM::vNapUsec(50, CN_SEPROMPT);
+          else if (nNaps < 200)       // to about 25 ms
+            AM::vNapUsec(200, CN_SEPROMPT);
+          else if (nNaps < 400)       // to about 225 ms
+            AM::vNapMsec(1, CN_SEPROMPT);
+          else
+            AM::vNapMsec(10, CN_SEPROMPT);
+          nNaps++;
+        }
       }
 
       eEC eError = m_pCurrentDeputy->eError();

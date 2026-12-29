@@ -180,12 +180,17 @@ Job::~Job(void) noexcept(false)
     //! this assert may fail if a job completes before its references
     //! are completely returned
     // NOTE: TaskState can be TS_NONE for 2PC jobs that never got triggered eg CANCELLED
+    i8 nJobNaps = 0;
     while (nReferences() ||
            (m_pTask &&
              (TS_RETIRED != m_pTask->eState() &&
               TS_NONE != m_pTask->eState()))) {
       //vTrace("Napping ... job still has references???\n"_Stz);
-      AM::vNapMsec(10, eGetClassNo());
+      if (nJobNaps < 200)             // (short naps first: see Steps_Pipein.cpp)
+        AM::vNapUsec(50, eGetClassNo());
+      else
+        AM::vNapMsec(nJobNaps < 700 ? 1 : 10, eGetClassNo());
+      nJobNaps++;
     }
 
     //RASSERT(m_bReapable);
