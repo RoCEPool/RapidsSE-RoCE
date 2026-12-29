@@ -151,7 +151,13 @@ struct Pass {
   std::vector<std::vector<int>> listQ;
   std::vector<int> allQ;
 };
-static Pass* gPass = nullptr;
+// the work of the pool: items 0..n-1, each given to one thread
+struct Job {
+  std::atomic<i8> next{0};
+  i8 n = 0;
+  std::function<void(i8, int)> f;
+};
+static Job* gJob = nullptr;
 static std::mutex gPoolMu;
 static std::condition_variable gPoolCv;
 static std::atomic<i8> gPassNo{0};
@@ -193,30 +199,26 @@ static inline void vScanRows(Pass* p, std::vector<Top>& top, i8 a, i8 b, const i
   }
 }
 
-static void vScan(Pass* p, int t)
+static void vScanItem(Pass* p, i8 x, int t)
 {
   std::vector<Top>& top = p->top[t];
   if (gNlist) {
-    for (;;) {
-      i8 x = p->next.fetch_add(1);
-      if (x >= (i8) p->lists.size()) break;
-      int L = p->lists[x];
-      i8 a = gListStart[L], e = gListStart[L + 1];
-      if (p->r0 > 0)                    // (in a group the rows are in the order of their id)
-        a = std::lower_bound(gRowId.begin() + a, gRowId.begin() + e, (int32_t) std::min<i8>(p->r0, 0x7fffffff)) - gRowId.begin();
-      const std::vector<int>& lq = p->listQ[x];
-      for (; a < e; a += TILE)
-        vScanRows(p, top, a, std::min(a + TILE, e), lq.data(), (int) lq.size());
-    }
+    int L = p->lists[x];
+    i8 a = gListStart[L], e = gListStart[L + 1];
+    if (p->r0 > 0)                      // (in a group the rows are in the order of their id)
+      a = std::lower_bound(gRowId.begin() + a, gRowId.begin() + e, (int32_t) std::min<i8>(p->r0, 0x7fffffff)) - gRowId.begin();
+    const std::vector<int>& lq = p->listQ[x];
+    for (; a < e; a += TILE)
+      vScanRows(p, top, a, std::min(a + TILE, e), lq.data(), (int) lq.size());
     return;
   }
-  for (;;) {
-    i8 a = p->next.fetch_add(TILE);
-    if (a >= gN) break;
-    i8 b = std::min(a + TILE, gN);
-    if (a < p->r0) a = p->r0;         // (the first tile starts below the filter)
-    vScanRows(p, top, a, b, p->allQ.data(), p->nq);
-  }
+  i8 a = std::max(p->r0, p->r0 - p->r0 % TILE + x * TILE), b = std::min(p->r0 - p->r0 % TILE + (x + 1) * TILE, gN);
+  if (a < b) vScanRows(p, top, a, b, p->allQ.data(), p->nq);
+}
+
+static inline void vJobWork(Job* j, int t)
+{
+  for (;;) { i8 x = j->next.fetch_add(1); if (x >= j->n) break; j->f(x, t); }
 }
 
 // (a thread that became idle looks for the next pass for a short time before it sleeps: at a few
@@ -234,7 +236,7 @@ static void vWorker(int t)
       gSleepers--;
     }
     seen = gPassNo.load(std::memory_order_acquire);
-    vScan(gPass, t);
+    vJobWork(gJob, t);
     gWorking.fetch_sub(1, std::memory_order_release);
   }
 }
@@ -243,6 +245,22 @@ static inline float fScore(const float* q, float qn2, i8 r)
 {
   float d = fDot(gBase + (size_t) r * gDim, q, gDim);
   return gMetric == 2 ? -(qn2 + gNorm2[r] - 2 * d) : d;
+}
+
+// all threads work on the items; the caller is one of them
+static void vRunJob(i8 n, const std::function<void(i8, int)>& f)
+{
+  if (n <= 0) return;
+  if (n == 1) { f(0, gThreads - 1); return; }
+  Job j; j.n = n; j.f = f;
+  gJob = &j;
+  gWorking.store(gThreads - 1, std::memory_order_release);
+  gPassNo.fetch_add(1, std::memory_order_release);
+  if (gSleepers.load() > 0) { std::lock_guard<std::mutex> l(gPoolMu); gPoolCv.notify_all(); }
+  vJobWork(&j, gThreads - 1);
+  for (int spin = 0; gWorking.load(std::memory_order_acquire) != 0; spin++) {
+    if (spin < 20000) _mm_pause(); else std::this_thread::yield();
+  }
 }
 
 // the requests of a batch have the same k and filter
@@ -288,51 +306,52 @@ static void vRunBatch(std::vector<Request*>& v)
     double keep = (double) std::max<i8>(1, gN - p.r0) / (double) gN;
     int np = v[0]->nprobe > 0 ? v[0]->nprobe : gNprobe;
     np = (int) std::min<double>(gNlist, ceil(np / keep));
-    std::vector<std::vector<int>> ofList(gNlist);
-    std::vector<std::pair<float, int>> sc(gNlist);
+    std::vector<std::vector<int>> pick(p.nq), ofList(gNlist);
+    if (np < gNlist)
+      vRunJob(p.nq, [&](i8 j, int) {
+        std::vector<std::pair<float, int>> sc(gNlist);
+        const float* x = q.data() + (size_t) j * gDim;
+        for (int L = 0; L < gNlist; L++) sc[L] = {fDot(gCent.data() + (size_t) L * gDim, x, gDim) - gCentHalf[L], L};
+        std::partial_sort(sc.begin(), sc.begin() + np, sc.end(), [](const std::pair<float, int>& a, const std::pair<float, int>& b) { return a.first > b.first; });
+        pick[j].resize(np);
+        for (int i = 0; i < np; i++) pick[j][i] = sc[i].second;
+      });
     for (int j = 0; j < p.nq; j++) {
       if (np >= gNlist) { for (int L = 0; L < gNlist; L++) ofList[L].push_back(j); continue; }
-      const float* x = q.data() + (size_t) j * gDim;
-      for (int L = 0; L < gNlist; L++) sc[L] = {fDot(gCent.data() + (size_t) L * gDim, x, gDim) - gCentHalf[L], L};
-      std::partial_sort(sc.begin(), sc.begin() + np, sc.end(), [](const std::pair<float, int>& a, const std::pair<float, int>& b) { return a.first > b.first; });
-      for (int i = 0; i < np; i++) ofList[sc[i].second].push_back(j);
+      for (int L : pick[j]) ofList[L].push_back(j);
     }
     for (int L = 0; L < gNlist; L++)
       if (! ofList[L].empty() && gListStart[L + 1] > gListStart[L]) { p.lists.push_back(L); p.listQ.push_back(std::move(ofList[L])); }
-    p.next = 0;
   }
-  else
-    p.next = p.r0 - p.r0 % TILE;
-  gPass = &p;
-  gWorking.store(gThreads - 1, std::memory_order_release);
-  gPassNo.fetch_add(1, std::memory_order_release);
-  if (gSleepers.load() > 0) { std::lock_guard<std::mutex> l(gPoolMu); gPoolCv.notify_all(); }
-  vScan(&p, gThreads - 1);
-  for (int spin = 0; gWorking.load(std::memory_order_acquire) != 0; spin++) {
-    if (spin < 20000) _mm_pause(); else std::this_thread::yield();
-  }
-  i8 r0Keep = gNlist ? -1 : p.r0;       // (ivf: the scan started at the first kept row of every group)
-  // merge (and compare exactly what the bytes kept)
+  Pass* pp = &p;
+  i8 items = gNlist ? (i8) p.lists.size() : (gN - (p.r0 - p.r0 % TILE) + TILE - 1) / TILE;
+  vRunJob(items, [pp](i8 x, int t) { vScanItem(pp, x, t); });
+  // merge: the best of all threads by the scan's score, then (bytes) compared exactly
+  std::vector<i8*> oid(p.nq); std::vector<float*> od(p.nq);
   int j = 0;
   for (Request* r : v) {
     r->ids.assign((size_t) r->nq * p.k, -1);
     r->dist.assign((size_t) r->nq * p.k, 0);
-    for (int i = 0; i < r->nq; i++, j++) {
-      std::vector<std::pair<float, i8>> c;
-      for (int t = 0; t < gThreads; t++) {
-        Top& T = p.top[t][j];
-        for (int x = 0; x < T.n; x++)
-          if (T.id[x] >= r0Keep)
-            c.push_back({gSq8 ? fScore(q.data() + (size_t) j * gDim, p.qn2[j], T.id[x]) : T.s[x], T.id[x]});
-      }
-      size_t kk = std::min<size_t>(p.k, c.size());
-      std::partial_sort(c.begin(), c.begin() + kk, c.end(), [](const std::pair<float, i8>& a, const std::pair<float, i8>& b) { return a.first > b.first || (a.first == b.first && (gNlist ? gRowId[a.second] < gRowId[b.second] : a.second < b.second)); });
-      for (size_t x = 0; x < kk; x++) {
-        r->ids[(size_t) i * p.k + x] = gNlist ? (i8) gRowId[c[x].second] : c[x].second;
-        r->dist[(size_t) i * p.k + x] = gMetric == 0 ? 1.0f - c[x].first : -c[x].first;
-      }
-    }
+    for (int i = 0; i < r->nq; i++, j++) { oid[j] = r->ids.data() + (size_t) i * p.k; od[j] = r->dist.data() + (size_t) i * p.k; }
   }
+  vRunJob(p.nq, [&](i8 j, int) {
+    std::vector<std::pair<float, i8>> c;
+    for (int t = 0; t < gThreads; t++) {
+      Top& T = p.top[t][j];
+      for (int x = 0; x < T.n; x++) c.push_back({T.s[x], T.id[x]});
+    }
+    auto better = [](const std::pair<float, i8>& a, const std::pair<float, i8>& b) { return a.first > b.first || (a.first == b.first && (gNlist ? gRowId[a.second] < gRowId[b.second] : a.second < b.second)); };
+    if (gSq8) {
+      if (c.size() > (size_t) p.kScan) { std::nth_element(c.begin(), c.begin() + p.kScan, c.end(), better); c.resize(p.kScan); }
+      for (auto& e : c) e.first = fScore(q.data() + (size_t) j * gDim, p.qn2[j], e.second);
+    }
+    size_t kk = std::min<size_t>(p.k, c.size());
+    std::partial_sort(c.begin(), c.begin() + kk, c.end(), better);
+    for (size_t x = 0; x < kk; x++) {
+      oid[j][x] = gNlist ? (i8) gRowId[c[x].second] : c[x].second;
+      od[j][x] = gMetric == 0 ? 1.0f - c[x].first : -c[x].first;
+    }
+  });
 }
 
 // the queue of requests, and the thread that makes batches of what waits
@@ -356,7 +375,7 @@ static void vDispatcher(void)
       }
     }
     { std::lock_guard<std::mutex> l(gBuildMu); vRunBatch(v); }
-    for (Request* r : v) r->done.store(1, std::memory_order_release);
+    for (Request* r : v) { r->done.store(1, std::memory_order_release); r->done.notify_one(); }
   }
 }
 
@@ -534,10 +553,8 @@ static void vConnection(int fd)
     gQCv.notify_one();
     // (the reply is looked for before the thread sleeps: a wake-up through the kernel costs more
     // than a short pass does)
-    for (int spin = 0; ! r.done.load(std::memory_order_acquire); spin++) {
-      if (spin < 20000) _mm_pause();
-      else std::this_thread::sleep_for(std::chrono::microseconds(50));
-    }
+    for (int spin = 0; spin < 300 && ! r.done.load(std::memory_order_acquire); spin++) _mm_pause();
+    while (! r.done.load(std::memory_order_acquire)) r.done.wait(0);
     uint32_t o[2] = {(uint32_t) r.nq, (uint32_t) r.k};
     if (! bWriteAll(fd, o, 8) || ! bWriteAll(fd, r.ids.data(), r.ids.size() * 8) || ! bWriteAll(fd, r.dist.data(), r.dist.size() * 4)) break;
   }
