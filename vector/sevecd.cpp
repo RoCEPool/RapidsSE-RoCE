@@ -537,7 +537,16 @@ static bool bHnswBuild(void)
   std::vector<std::thread> th;
   for (int t = 0; t < gThreads; t++) th.emplace_back([&] {
     Visited vis;
-    for (;;) { i8 r = next.fetch_add(1); if (r >= gN) break; vHnswInsert((uint32_t) r, level[r], vis); }
+    for (;;) {
+      i8 r = next.fetch_add(1);
+      if (r >= gN) break;
+      vHnswInsert((uint32_t) r, level[r], vis);
+      if (r > 0 && r % std::max<i8>(1, gN / 20) == 0) {     // (a build can take an hour: say where it is)
+        double el = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        printf("sevecd: graph %lld of %lld rows, %.0f s, about %.0f s to go\n", (long long) r, (long long) gN, el, el * (double) (gN - r) / (double) r);
+        fflush(stdout);
+      }
+    }
   });
   for (auto& t : th) t.join();
   gNodeLock.reset();
