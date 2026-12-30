@@ -85,7 +85,8 @@ def main():
     p.add_argument('--gt-cache', default=None)
     p.add_argument('--output-dir', required=True)
     A = p.parse_args()
-    mp.set_start_method('fork')
+    if mp.get_start_method(allow_none=True) != 'fork':
+        mp.set_start_method('fork', force=True)
     sb.connect_to_milvus = lambda host, port: True
     sb.Collection = _Collection
     sb.connections = _Connections()
