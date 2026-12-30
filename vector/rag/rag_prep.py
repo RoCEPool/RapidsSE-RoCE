@@ -36,19 +36,20 @@ def main():
         need |= rel[i]
     row = {}
     offs = [0]
+    missing = len(need)                 # needed passages not yet seen: room is kept for them
     with open(os.path.join(out, 'texts.bin'), 'wb') as tb:
         for line in open(col, encoding='utf-8'):
             i, _, t = line.rstrip('\n').partition('\t')
-            if not t:
+            if not t or i in row:
                 continue
-            if i in need or len(row) + len(need - row.keys()) < n:
-                if i in row:
-                    continue
+            wanted = i in need
+            if wanted or len(row) + missing < n:
                 row[i] = len(row)
+                missing -= wanted
                 b = t.encode('utf-8')
                 tb.write(b)
                 offs.append(offs[-1] + len(b))
-            if len(row) >= n and need <= row.keys():
+            if missing == 0 and len(row) >= n:
                 break
     np.save(os.path.join(out, 'offsets.npy'), np.asarray(offs, dtype='<i8'))
     questions = [{'id': i, 'text': t, 'rows': sorted(row[p] for p in rel[i] if p in row)} for i, t in qs]
