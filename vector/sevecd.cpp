@@ -109,6 +109,30 @@ static inline int iDotU8S8(const uint8_t* c, const int8_t* q, int n)
   return _mm_cvtsi128_si32(h);
 }
 
+// --lowmem: the floats stay in the file (mapped, read only when the answer is reranked); memory holds
+// the bytes, and the graph is built from the bytes alone. One step for all dimensions, so that two
+// rows can be compared by their bytes:  a.b = C0 + step (T_a + T_b) + step^2 sum(c_a c_b)
+static bool gLowMem = false;
+static float* gInv = nullptr;            // 1 / |x| of the row in the file
+static float* gRowT = nullptr;           // sum of lo_d c_d
+static int32_t* gRowS = nullptr;         // sum of c_d
+static float gC0 = 0, gStepU = 0;
+
+// sum of (byte of a) * ((byte of b) / 2 - 64): n a multiple of 32
+static inline int iDotSym(const uint8_t* a, const uint8_t* b, int n)
+{
+  __m256i acc = _mm256_setzero_si256();
+  const __m256i one = _mm256_set1_epi16(1), m7 = _mm256_set1_epi8(0x7f), c64 = _mm256_set1_epi8(64);
+  for (int i = 0; i < n; i += 32) {
+    __m256i h = _mm256_sub_epi8(_mm256_and_si256(_mm256_srli_epi16(_mm256_loadu_si256((const __m256i*) (b + i)), 1), m7), c64);
+    acc = _mm256_add_epi32(acc, _mm256_madd_epi16(_mm256_maddubs_epi16(_mm256_loadu_si256((const __m256i*) (a + i)), h), one));
+  }
+  __m128i x = _mm_add_epi32(_mm256_castsi256_si128(acc), _mm256_extracti128_si256(acc, 1));
+  x = _mm_add_epi32(x, _mm_shuffle_epi32(x, 0x4e));
+  x = _mm_add_epi32(x, _mm_shuffle_epi32(x, 0xb1));
+  return _mm_cvtsi128_si32(x);
+}
+
 // the k largest scores seen (a heap with the smallest of them on top)
 struct Top {
   int k = 0, n = 0;
@@ -288,6 +312,7 @@ static void vWorker(int t)
 static inline float fScore(const float* q, float qn2, i8 r)
 {
   float d = fDot(gBase + (size_t) r * gDim, q, gDim);
+  if (gLowMem) d *= gInv[r];
   return gMetric == 2 ? -(qn2 + gNorm2[r] - 2 * d) : d;
 }
 
@@ -357,6 +382,8 @@ static void vSearchLevel(const Score& score, std::vector<Cand>& entries, int ef,
 
 static inline float fSimRows(uint32_t a, uint32_t b)
 {
+  if (gLowMem)
+    return gC0 + gStepU * (gRowT[a] + gRowT[b]) + gStepU * gStepU * (2.0f * (float) iDotSym(gCode + (size_t) a * gDimC, gCode + (size_t) b * gDimC, gDimC) + 128.0f * (float) gRowS[a]);
   float d = fDot(gBase + (size_t) a * gDim, gBase + (size_t) b * gDim, gDim);
   return gMetric == 2 ? -(gNorm2[a] + gNorm2[b] - 2 * d) : d;
 }
@@ -379,7 +406,7 @@ static void vHnswInsert(uint32_t r, int level, Visited& vis)
   const float* x = gBase + (size_t) r * gDim;
   std::vector<int8_t> q8;
   float bias = 0, scale = 0;
-  if (gSq8) {
+  if (gSq8 && ! gLowMem) {
     q8.assign(gDimC, 0);
     float m = 1e-30f;
     for (int d = 0; d < gDim; d++) m = std::max(m, fabsf(x[d] * gStep[d]));
@@ -387,7 +414,7 @@ static void vHnswInsert(uint32_t r, int level, Visited& vis)
     scale = m / 63.0f;
   }
   auto score = [&](uint32_t o) -> float {
-    if (! gSq8) return fSimRows(r, o);
+    if (! gSq8 || gLowMem) return fSimRows(r, o);
     float f = (float) iDotU8S8(gCode + (size_t) o * gDimC, q8.data(), gDimC);
     return gMetric == 2 ? 2 * (bias + scale * f) - gNorm2[o] : f;
   };
@@ -410,9 +437,9 @@ static void vHnswInsert(uint32_t r, int level, Visited& vis)
   for (int lc = std::min(level, maxL); lc >= 0; lc--) {
     vis.vNext();
     vis.bSeen(r);
-    if (gSq8) for (Cand& e : entries) e.first = score(e.second);
+    if (gSq8 && ! gLowMem) for (Cand& e : entries) e.first = score(e.second);
     vSearchLevel(score, entries, gEfC, lc, vis, true, 0, found);
-    if (gSq8) {
+    if (gSq8 && ! gLowMem) {
       for (Cand& e : found) e.first = fSimRows(r, e.second);
       std::sort(found.begin(), found.end(), std::greater<Cand>());
     }
@@ -619,7 +646,8 @@ static void vRunBatch(std::vector<Request*>& v)
       vis[t].vNext();
       vSearchLevel(score, entries, efWalk, 0, vis[t], false, p.r0, found);
       if (found.size() > (size_t) ef) found.resize(ef);
-      if (gSq8) {
+      if (gSq8 && gRerank <= 0) { if (gMetric != 2) for (Cand& c : found) c.first = bias + scale * c.first; }
+      else if (gSq8) {
         for (Cand& c : found) c.first = fScore(x, qn2, c.second);
         std::sort(found.begin(), found.end(), [](const Cand& a, const Cand& b) { return a.first > b.first || (a.first == b.first && a.second < b.second); });
       }
@@ -683,7 +711,8 @@ static void vRunBatch(std::vector<Request*>& v)
         e.first = gMetric == 2 ? 2 * (p.q8bias[j] + p.q8scale[j] * f) - gNorm2[e.second] : f;
       }
     }
-    if (gSq8) {
+    if (gSq8 && gRerank <= 0) { if (gMetric != 2) for (auto& e : c) e.first = p.q8bias[j] + p.q8scale[j] * e.first; }
+    else if (gSq8) {
       if (c.size() > (size_t) p.kScan) { std::nth_element(c.begin(), c.begin() + p.kScan, c.end(), better); c.resize(p.kScan); }
       for (auto& e : c) e.first = fScore(q.data() + (size_t) j * gDim, p.qn2[j], e.second);
     }
@@ -838,6 +867,52 @@ static bool bBuild(void)
   return true;
 }
 
+static bool bBuildLowMem(void)
+{
+  auto t0 = std::chrono::steady_clock::now();
+  if (gMetric != 0) { fprintf(stderr, "sevecd: --lowmem is for cos\n"); return false; }
+  gSq8 = true; gNlist = 0; gBq = false;
+  gDimC = (gDim + 31) / 32 * 32;
+  auto vAll = [](const std::function<void(i8, i8, int)>& f) {
+    std::vector<std::thread> th;
+    for (int t = 0; t < gThreads; t++) th.emplace_back([&, t] { f(gN * t / gThreads, gN * (t + 1) / gThreads, t); });
+    for (auto& x : th) x.join();
+  };
+  gInv = (float*) malloc((size_t) gN * 4); gRowT = (float*) malloc((size_t) gN * 4); gRowS = (int32_t*) malloc((size_t) gN * 4);
+  std::vector<std::vector<float>> lo(gThreads, std::vector<float>(gDim, 3e38f)), hi(gThreads, std::vector<float>(gDim, -3e38f));
+  vAll([&](i8 a, i8 b, int t) {
+    for (i8 r = a; r < b; r++) {
+      const float* x = gBase + (size_t) r * gDim;
+      float n2 = fDot(x, x, gDim), s = n2 > 0 ? 1.0f / sqrtf(n2) : 0;
+      gInv[r] = s;
+      for (int d = 0; d < gDim; d++) { float v = x[d] * s; lo[t][d] = std::min(lo[t][d], v); hi[t][d] = std::max(hi[t][d], v); }
+    }
+  });
+  gLo.assign(gDim, 3e38f); gStep.assign(gDim, 0);
+  float range = 1e-20f;
+  for (int d = 0; d < gDim; d++) { float h = -3e38f; for (int t = 0; t < gThreads; t++) { gLo[d] = std::min(gLo[d], lo[t][d]); h = std::max(h, hi[t][d]); } range = std::max(range, h - gLo[d]); }
+  gStepU = range / 255.0f; gC0 = 0;
+  for (int d = 0; d < gDim; d++) { gStep[d] = gStepU; gC0 += gLo[d] * gLo[d]; }
+  gCodeBytes = (size_t) gN * gDimC;
+  gCode = (uint8_t*) mmap(nullptr, gCodeBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (gCode == MAP_FAILED) { perror("mmap"); return false; }
+  madvise(gCode, gCodeBytes, MADV_HUGEPAGE);
+  vAll([](i8 a, i8 b, int) {
+    for (i8 r = a; r < b; r++) {
+      const float* x = gBase + (size_t) r * gDim; uint8_t* c = gCode + (size_t) r * gDimC;
+      float s = gInv[r], T = 0; int S = 0;
+      for (int d = 0; d < gDim; d++) { long v = lrintf((x[d] * s - gLo[d]) / gStepU); v = v < 0 ? 0 : v > 255 ? 255 : v; c[d] = (uint8_t) v; T += gLo[d] * (float) v; S += (int) v; }
+      gRowT[r] = T; gRowS[r] = S;
+    }
+  });
+  madvise(gBase, gBaseBytes, MADV_RANDOM);
+  printf("sevecd: bytes of %lld rows from the file in %.1f s\n", (long long) gN, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+  fflush(stdout);
+  if (gHnswM > 0 && ! bHnswBuild()) return false;
+  gBuilt = true;
+  return true;
+}
+
 static bool bMapBase(i8 rows)
 {
   gBaseBytes = (size_t) rows * gDim * 4;
@@ -928,7 +1003,7 @@ int main(int argc, char** argv)
     std::string a = argv[i], b = argv[i + 1];
     if (a == "--data") data = b; else if (a == "--dim") gDim = atoi(b.c_str()); else if (a == "--n") gN = atoll(b.c_str());
     else if (a == "--metric") metric = b; else if (a == "--port") gPort = atoi(b.c_str()); else if (a == "--threads") gThreads = atoi(b.c_str());
-    else if (a == "--graph-file") gGraphFile = b; else if (a == "--hnsw") gHnswM = atoi(b.c_str()); else if (a == "--efc") gEfC = atoi(b.c_str()); else if (a == "--ef") gEf = atoi(b.c_str());
+    else if (a == "--lowmem") gLowMem = atoi(b.c_str()) != 0; else if (a == "--graph-file") gGraphFile = b; else if (a == "--hnsw") gHnswM = atoi(b.c_str()); else if (a == "--efc") gEfC = atoi(b.c_str()); else if (a == "--ef") gEf = atoi(b.c_str());
     else if (a == "--bq") gBq = atoi(b.c_str()) != 0; else if (a == "--bq-over") gBqOver = atoi(b.c_str());
     else if (a == "--capacity") gCapacity = atoll(b.c_str()); else if (a == "--ivf") gNlist = atoi(b.c_str()); else if (a == "--nprobe") gNprobe = atoi(b.c_str()); else if (a == "--kmeans-iter") gKmIter = atoi(b.c_str());
     else if (a == "--sq8") gSq8 = atoi(b.c_str()) != 0; else if (a == "--rerank") gRerank = atoi(b.c_str()); else if (a == "--max-batch") gMaxBatch = atoi(b.c_str());
@@ -947,11 +1022,20 @@ int main(int argc, char** argv)
     if (fd < 0 || fstat(fd, &st) != 0 || gDim <= 0) { fprintf(stderr, "sevecd: --data <file of float32> --dim <d>\n"); return 2; }
     i8 nFile = st.st_size / ((i8) gDim * 4);
     if (gN <= 0 || gN > nFile) gN = nFile;
+    if (gLowMem) {
+      gBaseBytes = (size_t) gN * gDim * 4;
+      gBase = (float*) mmap(nullptr, gBaseBytes, PROT_READ, MAP_SHARED, fd, 0);
+      if (gBase == MAP_FAILED) { perror("mmap"); return 1; }
+      madvise(gBase, gBaseBytes, MADV_SEQUENTIAL);
+      if (! bBuildLowMem()) return 1;
+    }
+    else {
     if (! bMapBase(gN)) return 1;
     size_t bytes = gBaseBytes;
     for (size_t o = 0; o < bytes; ) { ssize_t r = pread(fd, (char*) gBase + o, std::min<size_t>(bytes - o, 1 << 30), (off_t) o); if (r <= 0) { perror("read"); return 1; } o += (size_t) r; }
     close(fd);
     if (! bBuild()) return 1;
+    }
   }
   for (int t = 0; t < gThreads - 1; t++) std::thread(vWorker, t).detach();
   std::thread(vDispatcher).detach();
