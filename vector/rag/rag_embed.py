@@ -24,7 +24,7 @@ def main():
     dev = 'cuda' if torch.cuda.is_available() else 'cpu'
     m = SentenceTransformer(name, device=dev)
     m.max_seq_length = maxlen
-    if dev == 'cuda':
+    if dev == 'cuda' and os.environ.get('RAG_HALF', '1') == '1':     # (RAG_HALF=0: 32-bit floats on the GPU)
         m.half()
     dim = m.get_sentence_embedding_dimension()
     path = os.path.join(d, 'base.f32')

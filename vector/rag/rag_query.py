@@ -11,6 +11,7 @@ import argparse
 import json
 import os
 import sys
+import queue
 import threading
 import time
 
@@ -43,10 +44,10 @@ def main():
     a = ap.parse_args()
     dev = 'cuda' if torch.cuda.is_available() else 'cpu'
     m = SentenceTransformer(a.model, device=dev)
-    if dev == 'cuda':
+    if dev == 'cuda' and os.environ.get('RAG_HALF', '1') == '1':
         m.half()
     rr = CrossEncoder(a.rerank, device=dev, max_length=384) if a.rerank else None
-    if rr is not None and dev == 'cuda':
+    if rr is not None and dev == 'cuda' and os.environ.get('RAG_HALF', '1') == '1':
         rr.model.half()
     offs = np.load(os.path.join(a.dir, 'offsets.npy'))
     fd = os.open(os.path.join(a.dir, 'texts.bin'), os.O_RDONLY)
@@ -56,6 +57,29 @@ def main():
         m.encode([a.prefix + 'warm up'], normalize_embeddings=True)
         if rr is not None:
             rr.predict([('warm up', 'warm up')])
+    # questions that arrive while the GPU is busy are embedded together in its next call
+    waiting = queue.Queue()
+
+    def embedder():
+        while True:
+            items = [waiting.get()]
+            if items[0] is None:
+                return
+            while len(items) < 64:
+                try:
+                    items.append(waiting.get_nowait())
+                except queue.Empty:
+                    break
+            live = [x for x in items if x is not None]
+            with gpu, torch.inference_mode():
+                v = m.encode([a.prefix + x[0] for x in live], normalize_embeddings=True, convert_to_numpy=True, batch_size=64)
+            for j, x in enumerate(live):
+                x[1].append(v[j:j + 1])
+                x[2].set()
+            if len(live) < len(items):
+                return
+
+    threading.Thread(target=embedder, daemon=True).start()
     rows = [None] * len(qs)
     nxt = [0]
     pick = threading.Lock()
@@ -71,8 +95,10 @@ def main():
                 return
             q = qs[i]
             t0 = time.perf_counter()
-            with gpu, torch.inference_mode():
-                v = m.encode([a.prefix + q['text']], normalize_embeddings=True, convert_to_numpy=True)
+            got, ev = [], threading.Event()
+            waiting.put((q['text'], got, ev))
+            ev.wait()
+            v = got[0]
             t1 = time.perf_counter()
             ids, _ = c.search(v.astype('<f4'), k=want, nprobe=a.ef)
             ids = [int(x) for x in ids[0] if x >= 0]
