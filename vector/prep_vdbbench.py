@@ -19,18 +19,6 @@ def emb(col):
     return values.reshape(len(flat), -1)
 
 
-def vBase(out, base, n):
-    base.flush()
-    del base
-    # sevecd reads raw float32: strip the npy header by copying the payload
-    m = np.load(os.path.join(out, 'base.npy'), mmap_mode='r')
-    with open(os.path.join(out, 'base.f32'), 'wb') as o:
-        for a in range(0, n, 100000):
-            o.write(np.ascontiguousarray(m[a:a + 100000]).tobytes())
-    del m
-    os.remove(os.path.join(out, 'base.npy'))
-
-
 def main():
     src, out = sys.argv[1], sys.argv[2]
     os.makedirs(out, exist_ok=True)
@@ -45,12 +33,13 @@ def main():
             v = emb(batch.column('emb'))
             if base is None:
                 dim = v.shape[1]
-                base = np.lib.format.open_memmap(os.path.join(out, 'base.npy'), mode='w+', dtype='<f4', shape=(n, dim))
+                base = np.memmap(os.path.join(out, 'base.f32'), mode='w+', dtype='<f4', shape=(n, dim))
             base[ids] = v
     if only_gt:
         n = dim = 0
     else:
-        vBase(out, base, n)
+        base.flush()
+        del base
     t = pq.read_table(os.path.join(src, 'test.parquet')).sort_by('id')
     emb(t.column('emb')).tofile(os.path.join(out, 'test.f32'))
     for g in sorted(glob.glob(os.path.join(src, 'neighbors*.parquet'))):
