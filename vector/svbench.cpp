@@ -100,7 +100,9 @@ int main(int argc, char** argv) {
   if (all.empty()) { printf("%s conc=%d FAILED\n", label.c_str(), conc); return 1; }
   std::sort(all.begin(), all.end());
   auto pc = [&](double p) { return all[std::min(all.size() - 1, (size_t) (p * (double) all.size()))]; };
-  printf("%s conc=%d qps=%.1f p50=%.2f p95=%.2f p99=%.2f recall=%.4f n=%zu failed=%d\n", label.c_str(), conc, (double) all.size() / el,
-         pc(0.50), pc(0.95), pc(0.99), aa ? (double) hh / (double) aa : -1.0, all.size(), failed.load());
+  double sum = 0; for (float f : all) sum += f;
+  // (the names of MLPerf Storage's vector database summary: throughput_qps, mean / p95 / p99 / p999 latency in ms)
+  printf("%s conc=%d k=%d throughput_qps=%.1f mean_latency_ms=%.3f p50=%.2f p95_latency_ms=%.2f p99_latency_ms=%.2f p999_latency_ms=%.2f recall=%.4f n=%zu total_time_seconds=%.1f failed=%d\n",
+         label.c_str(), conc, k, (double) all.size() / el, sum / (double) all.size(), pc(0.50), pc(0.95), pc(0.99), pc(0.999), aa ? (double) hh / (double) aa : -1.0, all.size(), el, failed.load());
   return 0;
 }
