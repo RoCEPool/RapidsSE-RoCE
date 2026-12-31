@@ -15,5 +15,4 @@ as its high-speed foundation.
     and never receive commits from this project.
 - **Taking upstream changes.** Open a pull request from `master` into `main`.
 
-The original upstream README follows.
 
